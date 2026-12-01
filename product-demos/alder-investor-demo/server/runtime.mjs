@@ -75,6 +75,7 @@ export async function queryBrain(
   query,
   signal,
   transport = fetch,
+  availableInformation = {},
 ) {
   if (!config.configured)
     throw Object.assign(
@@ -103,6 +104,7 @@ export async function queryBrain(
           applicationId: session.application.id,
           experience: "alder-investor-workspace",
           syntheticData: true,
+          availableInformation,
           declaredUserIntent:
             "Investor application assistance; no investment execution",
         },

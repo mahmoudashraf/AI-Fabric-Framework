@@ -31,6 +31,11 @@ const documented = {
   sourceOfFunds: "Retained company earnings",
   investmentHorizon: "5-10 years",
 };
+export const sampleDocumentValues = () => ({
+  ...documented,
+  phone: "+44 20 0000 4821",
+  ownershipPercent: "100",
+});
 export function assertDocumentedFields(application) {
   for (const [key, value] of Object.entries(documented))
     assert.equal(application[key], value, `Actual document value for ${key}`);

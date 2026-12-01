@@ -32,6 +32,25 @@ An investor has an existing corporate application with many inputs. They switch 
 11. Open Review. Read the attached documents and personally tick the demonstration declaration. The AI has no declaration or submission tool.
 12. Choose **Request demo review**, inspect the confirmation and confirm. This records a demo receipt only. It sends no email, approves no compliance, signs nothing and moves no money.
 
+## Questions Follow The Available Information
+
+The sample's two unanswered investment choices are not a prompt checklist.
+Required inputs and allowed choices come from the live application/tool schema.
+The assistant uses the requested goal, saved draft, authorized documents and
+conversation to decide which capabilities to call and what it genuinely needs
+to ask. A field missing from the form may already be available in a document.
+
+Answering only part of a question is supported: known answers should be saved,
+unanswered values left unset and only the remainder requested. There is no fixed
+tool order or requirement to provide every missing value before useful draft
+progress can be saved. New business fields belong in the capability/schema
+contract, not individual missing-field instructions in a prompt.
+
+For a variation, upload a fictional record that supplies the investment choices
+but omits contact, tax or signatory details. Check the actual saved values after
+each reply; a statement that information was saved is not sufficient proof.
+Declarations, compliance and financial actions retain their separate boundaries.
+
 ![Real autonomous preparation and the applicant's missing decisions](guide-assets/ai-preparation.png)
 
 ![The same original forms, now populated with saved application data](guide-assets/saved-forms.png)

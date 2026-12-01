@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { brainDraft, actions } from "../brain/configuration.mjs";
+import {
+  brainDraft,
+  actions,
+  assistantPrompts,
+  assistantGoalInstructions,
+} from "../brain/configuration.mjs";
+import { fields } from "../shared/application.mjs";
 import {
   runtimeConfiguration,
   runtimeHeaders,
@@ -56,6 +62,47 @@ test("Brain package uses supported READs and one scoped partial-draft WRITE", ()
     ),
   );
   assert.ok(JSON.stringify(draft).includes("${ALDER_DEMO_INTERNAL_KEY}"));
+});
+
+test("generic goal guidance keeps requirements in capability schemas and preserves unrelated configuration", () => {
+  const draft = brainDraft({
+    existing: {
+      promptConfig: { unrelatedPrompt: "Keep existing configuration" },
+      providerConfig: { unrelatedSetting: { keep: true } },
+    },
+    deploymentId: "dep-test",
+    upstreamUrl: "https://alder.example.test",
+  });
+  assert.deepEqual(draft.promptConfig, {
+    unrelatedPrompt: "Keep existing configuration",
+    ...assistantPrompts,
+  });
+  assert.equal(
+    draft.providerConfig.conversationalAutonomy.instructions,
+    assistantGoalInstructions,
+  );
+  assert.deepEqual(draft.providerConfig.unrelatedSetting, { keep: true });
+  assert.deepEqual(
+    actions
+      .find((a) => a.name === "alder_update_application")
+      .params.map((p) => p.name),
+    fields.map((f) => f.name),
+  );
+  const guidance = JSON.stringify([
+    assistantPrompts,
+    assistantGoalInstructions,
+  ]);
+  for (const action of actions)
+    assert.equal(guidance.includes(action.name), false);
+  for (const name of [
+    "Northfield",
+    "275000",
+    "commitmentAmount",
+    "distributionPreference",
+    "taxId",
+    "signatoryEmail",
+  ])
+    assert.equal(guidance.includes(name), false);
 });
 
 test("unsafe upstream and runtime origins cannot inject credentials or request paths", () => {

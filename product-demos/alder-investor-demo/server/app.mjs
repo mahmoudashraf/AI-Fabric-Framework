@@ -132,6 +132,18 @@ export function createApp({
         : "Staging connection pending",
     },
   });
+  const availableInformation = (session) => {
+    const uploads = store.uploads(session.id);
+    return {
+      uploadedDocuments: {
+        count: uploads.length,
+        textReady: uploads.filter(
+          (upload) => upload.status === "TEXT_READY_UNVERIFIED",
+        ).length,
+        verification: "UNVERIFIED",
+      },
+    };
+  };
 
   app.post("/api/session", sameOrigin, (req, res) => {
     exactKeys(req.body, ["code"]);
@@ -366,6 +378,7 @@ export function createApp({
         req.body.query.trim(),
         controller.signal,
         transport,
+        availableInformation(req.session),
       );
       const session = store.session(req.session.id);
       const answer =
@@ -496,6 +509,7 @@ export function createApp({
           application: session.application,
           readiness: readiness(session.application),
           fieldSchema: fields,
+          availableInformation: availableInformation(session),
           manualOnly: [
             "declarationsConfirmed",
             "requestReview",

@@ -454,6 +454,81 @@ test("real HTTP assistant adapter uses the configured endpoint, preserves histor
   }
 });
 
+test("available-source context is current, owner-scoped metadata rather than document text or client claims", async () => {
+  const captured = [];
+  const f = await fixture({
+    transport: async (_url, options) => {
+      const body = JSON.parse(options.body);
+      captured.push(body);
+      return Response.json({
+        success: true,
+        type: "INFORMATION",
+        answer: "Controlled transport only.",
+        conversationId: body.conversationId,
+      });
+    },
+  });
+  try {
+    const owner = await f.session(),
+      other = await f.session();
+    await f.request("/api/uploads/registry", {
+      method: "POST",
+      headers: {
+        ...owner.headers,
+        "Content-Type": "text/plain",
+        "X-File-Name": "owned-record.txt",
+      },
+      body: "Owner-only document contents",
+      raw: true,
+    });
+    const ready = {
+      uploadedDocuments: { count: 1, textReady: 1, verification: "UNVERIFIED" },
+    };
+    const empty = {
+      uploadedDocuments: { count: 0, textReady: 0, verification: "UNVERIFIED" },
+    };
+    assert.deepEqual(
+      (await f.action(owner, "alder_read_application")).data.data
+        .availableInformation,
+      ready,
+    );
+    assert.deepEqual(
+      (await f.action(other, "alder_read_application")).data.data
+        .availableInformation,
+      empty,
+    );
+    for (const session of [owner, other]) {
+      const result = await f.request("/api/assistant/messages", {
+        method: "POST",
+        headers: session.headers,
+        body: { query: "Help with my draft" },
+      });
+      assert.equal(result.status, 200);
+      assert.equal(result.data.readiness.fields.completed, 0);
+    }
+    assert.deepEqual(captured[0].context.availableInformation, ready);
+    assert.deepEqual(captured[1].context.availableInformation, empty);
+    assert.equal(
+      JSON.stringify(captured).includes("Owner-only document contents"),
+      false,
+    );
+    assert.equal(JSON.stringify(captured).includes("owned-record.txt"), false);
+    assert.equal(
+      (
+        await f.request("/api/assistant/messages", {
+          method: "POST",
+          headers: other.headers,
+          body: { query: "Help", context: { availableInformation: ready } },
+        })
+      ).status,
+      400,
+    );
+    assert.equal(captured.length, 2);
+  } finally {
+    await f.close();
+  }
+});
+
 test("provider failure does not add a fabricated successful turn", async () => {
   const f = await fixture({
     transport: async () => new Response("", { status: 503 }),
