@@ -30,14 +30,15 @@ if (args.has("--plan")) {
         ],
         requiredEnvironment: [
           "ALDER_STAGING_PLATFORM_URL",
-          "PLATFORM_API_KEY",
+          "PLATFORM_API_KEY or ALDER_PLATFORM_SESSION_FILE",
           "ALDER_CUSTOMER_ID",
           "ALDER_TEMPLATE_ID",
           "ALDER_UPSTREAM_URL",
+          "ALDER_SERVICE_SECRET_REF",
         ],
         stages: [
           "Create a dedicated draft",
-          "Bind ALDER_DEMO_INTERNAL_KEY and model credentials",
+          "Bind an owned deployment integration secret and model credentials",
           "Validate",
           "Publish",
           "Apply compatible staging runtime",
@@ -60,6 +61,7 @@ for (const key of [
   "ALDER_CUSTOMER_ID",
   "ALDER_TEMPLATE_ID",
   "ALDER_UPSTREAM_URL",
+  "ALDER_SERVICE_SECRET_REF",
 ])
   if (!process.env[key]) throw new Error(`Missing ${key}`);
 if (!process.env.PLATFORM_API_KEY && !process.env.ALDER_PLATFORM_SESSION_FILE)
@@ -186,6 +188,7 @@ if (!state.versionId) {
     existing: draft,
     upstreamUrl: process.env.ALDER_UPSTREAM_URL,
     deploymentId: id,
+    serviceSecretRef: process.env.ALDER_SERVICE_SECRET_REF,
   });
   await api(`/api/deployment-drafts/${draft.id}`, "PUT", config);
   const validation = await api(

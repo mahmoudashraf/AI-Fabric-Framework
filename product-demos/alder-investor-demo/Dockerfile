@@ -17,5 +17,5 @@ COPY --chown=node:node server ./server
 RUN mkdir -p /app/data && chown node:node /app/data
 USER node
 EXPOSE 4381
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD node -e "fetch('http://127.0.0.1:4381/api/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD node server/healthcheck.mjs
 CMD ["node", "server/index.mjs"]

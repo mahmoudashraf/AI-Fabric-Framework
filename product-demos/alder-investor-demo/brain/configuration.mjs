@@ -84,7 +84,9 @@ export const actions = [
   ),
 ];
 
-export function brainDraft({ existing = {}, upstreamUrl, deploymentId }) {
+export function brainDraft({ existing = {}, upstreamUrl, deploymentId, serviceSecretRef = "ALDER_DEMO_INTERNAL_KEY" }) {
+  if (!/^[A-Z][A-Z0-9_]{0,254}$/.test(serviceSecretRef))
+    throw new Error("Use an owned deployment-secret reference, not a raw credential.");
   const upstream = new URL(upstreamUrl);
   if (
     upstream.protocol !== "https:" ||
@@ -98,7 +100,7 @@ export function brainDraft({ existing = {}, upstreamUrl, deploymentId }) {
   const internalAuth = {
     type: "API_KEY",
     header: "X-ALDER-INTERNAL-KEY",
-    value: "${ALDER_DEMO_INTERNAL_KEY}",
+    value: "${" + serviceSecretRef + "}",
   };
   return {
     actionsConfig: { actions },
