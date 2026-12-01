@@ -22,6 +22,21 @@ const waiting = { id: 'external-release', deploymentId: 'brain', targetProfileId
   status: 'CUSTOMER_INSTALLATION_PENDING', provisioningStatus: 'AWAITING_CUSTOMER', verificationStatus: 'NOT_RUN', deploymentVersionId: 'v1', createdAt: '2026-12-01T10:00:00Z' }
 const verified = { ...waiting, status: 'APPLIED_VERIFIED', provisioningStatus: 'ACTIVE', verificationStatus: 'PASSED' }
 
+test('external draft header stays neutral without changing managed status or editor/footer truth', async () => {
+  for (const changed of [true, false]) {
+    assert.deepEqual(presentation.draftHeaderStatus('CUSTOMER_HOSTED_COMPOSE', changed), { label: 'For next export', color: 'text.secondary' })
+  }
+  for (const provider of ['COOLIFY', 'RAILWAY_API', 'RAILWAY_STUB', undefined]) {
+    assert.deepEqual(presentation.draftHeaderStatus(provider, true), { label: 'Changes not applied', color: 'warning.main' })
+    assert.deepEqual(presentation.draftHeaderStatus(provider, false), { label: 'Saved configuration', color: 'text.secondary' })
+  }
+  const shell = await readFile(new URL('../src/brain/SmartBrainShell.tsx', import.meta.url), 'utf8')
+  assert.match(shell, /draftHeaderStatus\(targetProfile\?\.providerType, changed\)/)
+  assert.match(shell, /<Typography fontSize=\{11\} color=\{headerDraftStatus.color\}>\{headerDraftStatus.label\}<\/Typography>/)
+  assert.match(shell, /Shared draft\{workspace.workspace\?\.draft \? ` r\$\{workspace.workspace.draft.revisionNumber\}` : ''\}/)
+  assert.match(shell, /editor\?\.message \?\? \(dirty \? 'Unsaved changes'/)
+})
+
 test('Brain target visibility matches external Brain/customer/tenant metadata and preserves managed choices', () => {
   const binding = { customerId: 'customer', tenantId: 'tenant' }
   const own = { ...hosted, providerConfig: { customerHosted: { deploymentId: 'brain', ...binding } } }

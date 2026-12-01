@@ -5,6 +5,11 @@ export function environmentLabel(value: string) {
   return value ? value.charAt(0).toUpperCase() + value.slice(1) : 'Environment'
 }
 
+export function draftHeaderStatus(providerType: string | undefined, changed: boolean) {
+  if (providerType === 'CUSTOMER_HOSTED_COMPOSE') return { label: 'For next export', color: 'text.secondary' }
+  return { label: changed ? 'Changes not applied' : 'Saved configuration', color: changed ? 'warning.main' : 'text.secondary' }
+}
+
 export function releaseInProgress(release: DeploymentReleaseSummary) {
   return ['APPLY_REQUESTED', 'PRE_APPLY_VERIFYING', 'PROVISIONING', 'VERIFYING'].includes(release.status)
     || ['QUEUED', 'RUNNING', 'AWAITING_CONFIRMATION'].includes(release.provisioningStatus)

@@ -35,6 +35,7 @@ import { brainAdvancedSections, brainIdFromPath, brainPath, brainSections, brain
 import { deploymentTerm } from '../deploymentTerminology'
 import { accountPath } from '../account/accountNavigation'
 import { BrainEnvironmentSwitch } from './BrainEnvironmentSwitch'
+import { draftHeaderStatus } from './brainReleasePresentation'
 import { environmentAllowed, stagingOnly } from '../developer/deploymentPolicy'
 import { AssistantWorkspace } from '../assistant/AssistantWorkspace'
 import { brainPageAssistantScope } from '../assistant/scope'
@@ -169,6 +170,7 @@ function SmartBrainFrame({ session, onSignOut, children }: Props) {
     href }), [brainId, targetProfileId, targetProfile, release, href])
   const changed = Boolean(workspace.workspace && (!workspace.workspace.lifecycle.savedDraftMatchesLatestPublished
     || (workspace.workspace.latestVersion && workspace.workspace.latestVersion.id !== applied?.deploymentVersionId)))
+  const headerDraftStatus = draftHeaderStatus(targetProfile?.providerType, changed)
   const nav = <Box component="nav" aria-label={`${deploymentTerm.singular} navigation`} sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, overflow: 'hidden', py: 2 }}>
     <Box sx={{ flexShrink: 0 }}>
     <Button component={RouterLink} to="/deployments" startIcon={<ArrowBackRounded />} sx={{ alignSelf: 'flex-start', mx: 1.5, color: 'text.primary', mb: 2 }}>All {deploymentTerm.plural}</Button>
@@ -255,7 +257,7 @@ function SmartBrainFrame({ session, onSignOut, children }: Props) {
               emptyLabel={customerHostedSetup && workspace.workspace?.access.canAdmin && ['staging', 'production'].some(environment => environmentAllowed(brain?.deploymentPolicy, environment)) ? 'Choose installation environment below' : undefined}
               disabled={busy} onChange={id => { const next = new URLSearchParams(location.search); next.set('targetProfileId', id); next.delete('releaseId'); navigate({ pathname: location.pathname, search: next.toString() }) }} />
             <Stack spacing={0.25} sx={{ ml: { sm: 'auto' } }}><Tooltip title={stagingOnly(brain?.deploymentPolicy) ? 'This developer Brain can only run in staging. Publishing saves a version; applying updates its staging environment.' : 'Saved configuration is shared by Staging and Production; published versions are applied separately.'}><Typography fontSize={12} fontWeight={600}>Shared draft{workspace.workspace?.draft ? ` r${workspace.workspace.draft.revisionNumber}` : ''}</Typography></Tooltip>
-              <Typography fontSize={11} color={changed ? 'warning.main' : 'text.secondary'}>{changed ? 'Changes not applied' : 'Saved configuration'}</Typography></Stack>
+              <Typography fontSize={11} color={headerDraftStatus.color}>{headerDraftStatus.label}</Typography></Stack>
             {!customer && <Typography sx={{ ml: 'auto', fontSize: 11, color: 'text.secondary' }}>{brain?.binding?.customerName ? `Assisting ${brain.binding.customerName}` : 'Staff access'}</Typography>}
           </Stack>
           {targetProfile?.providerType === 'CUSTOMER_HOSTED_COMPOSE' && <Stack data-customer-managed-runtime direction={{ xs: 'column', sm: 'row' }} gap={1} alignItems={{ sm: 'center' }} sx={{ px: { xs: 2, md: 3 }, py: 1, flexShrink: 0, borderBottom: 1, borderColor: 'divider' }}>
