@@ -136,6 +136,7 @@ public class RuntimeRequestAuthResolver {
         RuntimeAuthContext authContext = runtimePrivateAssertionService.validateAssertionHeader(authorizationHeader);
         validateConfiguredVerifiedIssuer(authContext.getIssuer());
         validateConfiguredVerifiedAudiences(authContext.getAudiences());
+        validateConfiguredTarget(authContext);
 
         return RuntimeResolvedIdentity.builder()
             .authContext(authContext)
@@ -153,6 +154,7 @@ public class RuntimeRequestAuthResolver {
             return null;
         }
         RuntimeAuthContext authContext = runtimePublicTokenService.validateBearerToken(authorizationHeader);
+        validateConfiguredTarget(authContext);
         return RuntimeResolvedIdentity.builder()
             .authContext(authContext)
             .warnings(List.of())
@@ -213,6 +215,22 @@ public class RuntimeRequestAuthResolver {
         String normalizedIssuer = trimToNull(issuer);
         if (!StringUtils.hasText(normalizedIssuer) || !acceptedIssuers.contains(normalizedIssuer)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Runtime verified auth issuer is not allowed.");
+        }
+    }
+
+    private void validateConfiguredTarget(RuntimeAuthContext context) {
+        // A target-owned credential cannot assert another customer's runtime scope.
+        RuntimeAuthProperties.Defaults target = properties.getPublicTokens().getDefaults();
+        requireTargetClaim(target.getDeploymentId(), context.getDeploymentId());
+        requireTargetClaim(target.getCustomerId(), context.getCustomerId());
+        requireTargetClaim(target.getTenantId(), context.getTenantId());
+    }
+
+    private void requireTargetClaim(String configured, String claimed) {
+        String expected = trimToNull(configured);
+        if (expected != null && !expected.equals(trimToNull(claimed))) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,
+                "Runtime verified auth context does not match this target.");
         }
     }
 
