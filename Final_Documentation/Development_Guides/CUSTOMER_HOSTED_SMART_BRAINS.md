@@ -103,6 +103,16 @@ Never use `docker compose down -v` as an upgrade. Register and verify a new
 immutable version before an explicit consumer cutover. Data migration, external
 vector providers, offline/air-gapped licensing, HA and managed remote-host
 administration are separate features, not implicit guarantees of this bundle.
+Each registration receives new target authority. This flow copies configuration
+to a new installation; it is not a same-target, state-preserving upgrade service.
+Do not attach old encrypted state volumes to new target keys. State continuity
+requires a separately qualified migration with compatible encryption keys.
+
+Platform rollback is separate from customer-container rollback. Once external
+registrations exist, keep a provider-aware backend (the exporter release or
+later): older binaries cannot interpret `CUSTOMER_HOSTED_COMPOSE` records.
+A UI-only rollback can retain that backend. Do not undo V249 or delete records
+by hand to force an older backend to start; use a reviewed recovery plan.
 
 ## API
 

@@ -431,3 +431,20 @@ The old `verification-support/developer-ui-profile/README.md` is historical
 evidence only. Current work is tracked in 010.67, `verification-support/developer-entry/`
 and the latest `LLM-guides/CODEX_WORKING_CONTEXT.md` entry. Source and plan text
 are not proof of a completed hosted rollout.
+
+## Customer-Hosted Smart Brains
+
+Updates owns **Run on your infrastructure**, at
+`/smart-brains/:brainId/updates?panel=customer-hosted`. It creates a new
+customer-owned target/release from a published version, not an editor copy or a
+move of existing infrastructure. No managed target is required first; the
+installation environment selector must retain resource staging-only policy.
+Keep administrator-only credential retrieval separate from the secret-free ZIP,
+retain exact Brain/customer/tenant ownership in target choices, and distinguish
+downloaded, awaiting installation and connection-verified states. External hosts
+do not use managed apply/restart or legacy Console runtime/indexing proxies.
+Engage assignment is explicit and uses the verified destination release and its
+frozen authority, never a deployment-global endpoint/key. Follow
+`CUSTOMER_HOSTED_SMART_BRAINS.md` and its acceptance record for scope and release
+evidence. Do not enable anonymous access, copy provider keys or transfer funded
+usage merely to make a bundle work.
