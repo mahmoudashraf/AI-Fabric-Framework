@@ -54,7 +54,7 @@ jobs:
         working-directory: Platfrom/ui
         run: |
           npm ci
-          node --test scripts/customer-hosted-brain-export.test.mjs scripts/customer-hosted-brain-api.test.mjs scripts/customer-hosted-brain-selectors.test.mjs scripts/brain-updates.test.mjs scripts/brain-release-presentation.test.mjs
+          node --test scripts/customer-hosted-brain-export.test.mjs scripts/customer-hosted-brain-api.test.mjs scripts/customer-hosted-brain-selectors.test.mjs scripts/customer-hosted-document-upload.test.mjs scripts/brain-updates.test.mjs scripts/brain-release-presentation.test.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:

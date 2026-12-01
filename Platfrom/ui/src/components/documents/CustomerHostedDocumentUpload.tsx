@@ -53,7 +53,8 @@ export function CustomerHostedDocumentUpload({ target, datasetId, canManage, dis
           setFile(event.target.files?.[0] ?? null); operation.current = crypto.randomUUID(); setError(''); setReceipt(null); event.target.value = ''
         }} />
       </Button>
-      <Typography variant="body2">{file ? file.name : 'No document selected'} / Up to {Math.floor(status.data.maxBytes / 1024 / 1024)} MiB</Typography>
+      <Typography variant="body2">{file ? file.name : 'No document selected'} / Up to {status.data.maxBytes < 1024 * 1024
+        ? `${Math.floor(status.data.maxBytes / 1024)} KiB` : `${Math.round(status.data.maxBytes / 1024 / 1024 * 10) / 10} MiB`}</Typography>
       {file && (!file.size || file.size > status.data.maxBytes) && <Alert severity="error">Choose a nonempty document within the upload limit.</Alert>}
       <Box><Button variant="contained" startIcon={busy ? <CircularProgress size={16} /> : <CloudUploadOutlined />} disabled={!canManage || busy || !file || !file.size || file.size > status.data.maxBytes} onClick={() => void upload()}>
         {busy ? 'Uploading...' : 'Upload document'}

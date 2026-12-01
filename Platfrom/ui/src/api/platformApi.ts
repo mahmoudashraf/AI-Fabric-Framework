@@ -5776,6 +5776,7 @@ export type DeploymentTargetReference = {
 }
 
 export type DeploymentTargetContextSummary = DeploymentTargetReference & {
+  publicDocumentAudience?: boolean
   versionId: string
   environmentName: string
   releaseStatus: string

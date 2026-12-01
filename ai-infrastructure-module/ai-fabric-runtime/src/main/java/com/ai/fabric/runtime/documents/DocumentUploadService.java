@@ -32,7 +32,7 @@ public class DocumentUploadService {
             && properties.getConnector().getType() == DocumentKnowledgeProperties.ConnectorType.MOUNTED_FOLDER;
         boolean writable = false;
         if (enabled) try { writable = Files.isWritable(root()); } catch (RuntimeException ignored) { }
-        return new Status(enabled && writable, MAX_BYTES, properties.getPolicy().getAllowedExtensions(),
+        return new Status(enabled && writable, (int)Math.min(MAX_BYTES, properties.getPolicy().getMaxSourceBytes()), properties.getPolicy().getAllowedExtensions(),
             enabled && writable ? null : "Install a compatible bundle with its dedicated document-upload volume, or upload files to your configured source directly.");
     }
 

@@ -316,10 +316,11 @@ export function DocumentKnowledgePage({ initialReleaseId = '', initialSourceId =
     enabled: Boolean(install),
     retry: false,
   })
-  const documentContractReady = Boolean(install && documentVersionQuery.isSuccess
-    && documentVersionQuery.data.id === install.pluginVersionId)
-  const publicAudiencePackage = documentContractReady
-    && hasApprovedAnonymousDocumentSource(documentVersionQuery.data?.manifest, datasetId)
+  const documentContractReady = customerHosted
+    ? Boolean(selectedRelease && targetQuery.data?.documentDatasetIds.length)
+    : Boolean(install && documentVersionQuery.isSuccess && documentVersionQuery.data.id === install.pluginVersionId)
+  const publicAudiencePackage = customerHosted ? Boolean(targetQuery.data?.publicDocumentAudience)
+    : documentContractReady && hasApprovedAnonymousDocumentSource(documentVersionQuery.data?.manifest, datasetId)
   const configuredBindingRef = asRecord(install?.config).documentStorageBindingRef
   const customerDeployment = (customerPortfolioQuery.data ?? [])
     .find((deployment) => deployment.deploymentId === selectedDeploymentId) ?? null

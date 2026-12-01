@@ -69,4 +69,9 @@ class DocumentUploadServiceTest {
         service.upload(caller("customer"), request("first.txt", "approved"), "operation-key-1");
         assertThatThrownBy(() -> service.upload(caller("customer"), request("second.txt", "approved"), "operation-key-2")).hasMessageContaining("STORAGE_LIMIT");
     }
+    @Test void readinessAdvertisesTheStricterPublishedSourceSizeLimit() {
+        properties.getPolicy().setMaxSourceBytes(1024);
+        assertThat(service.status(caller("customer")).maxBytes()).isEqualTo(1024);
+        assertThatThrownBy(() -> service.upload(caller("customer"), request("large.txt", "a".repeat(1025)), "operation-key-123")).hasMessageContaining("ENCODING_INVALID");
+    }
 }

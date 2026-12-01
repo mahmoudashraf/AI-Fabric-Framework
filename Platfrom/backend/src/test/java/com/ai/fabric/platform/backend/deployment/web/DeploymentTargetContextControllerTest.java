@@ -48,6 +48,15 @@ class DeploymentTargetContextControllerTest {
             .hasMessageContaining("capability configuration is invalid");
     }
 
+    @Test void documentApprovalAudienceComesFromSelectedPublishedSourcesNotAnotherDataset() {
+        var version = version("{\"datasets\":[{\"datasetId\":\"policies\",\"ingestionMode\":\"EXTERNAL_DOCUMENT_STORAGE\"}]}", "{}");
+        version.setKnowledgeSourceConfigJson("{\"sources\":[{\"datasetRef\":\"other\",\"authModes\":[\"PUBLIC_RUNTIME_ANONYMOUS\"]}]}");
+        when(service.resolveDocuments("dep-1", "stage", "rel-1", false)).thenReturn(context(version));
+        assertThat(controller.context("dep-1", "stage", "rel-1").publicDocumentAudience()).isFalse();
+        version.setKnowledgeSourceConfigJson("{\"sources\":[{\"datasetRef\":\"policies\",\"authModes\":[\"PUBLIC_RUNTIME_ANONYMOUS\"]}]}");
+        assertThat(controller.context("dep-1", "stage", "rel-1").publicDocumentAudience()).isTrue();
+    }
+
     private DeploymentTargetContextService.Context context(DeploymentVersionEntity version) {
         DeploymentEntity deployment = new DeploymentEntity();
         deployment.setId("dep-1");
