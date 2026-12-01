@@ -1,13 +1,20 @@
-# ALDER: Forms And An AI Experience
+# Vega Investments: Forms And An AI Experience
 
 An independent, fictional corporate investor-onboarding demonstration, separate
 from Console and existing customer Brains. It is not a Vega integration,
 investment service, suitability assessment or compliance product.
 
+Formerly branded ALDER. The application, current fictional documents and Brain
+prompt identity now use Vega Investments, with an explicit non-affiliation
+disclaimer. The existing Brain ID, original resource name, action IDs, scopes,
+storage, URL and historical releases remain unchanged. Do not rename those
+identifiers or create a second Brain merely to change the presentation.
+
 ## Current Qualification
 
-The replacement dual-interface implementation is locally qualified. Hosted
-rollout and real-model acceptance are tracked in [VERIFICATION.md](VERIFICATION.md).
+The renamed dual-interface implementation is live-qualified on staging. The
+actual Brain configuration tour and fresh three-turn customer recording are
+tracked in [VERIFICATION.md](VERIFICATION.md).
 Do not treat earlier adaptive-canvas recordings as evidence for this new journey.
 
 - [Staging application](https://alder-investor-demo.46.224.145.148.sslip.io), behind the existing private demo code.

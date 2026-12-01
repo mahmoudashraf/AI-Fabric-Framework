@@ -1,17 +1,49 @@
-# ALDER: Forms To An AI Experience
+# Vega Investments: Forms To An AI Experience
 
 ## Open The Demo
 
 - Staging application: https://alder-investor-demo.46.224.145.148.sslip.io
-- Dedicated staging Brain: `dep-9258e18b` in the staging Console.
+- Dedicated staging Brain: `dep-9258e18b` in the staging Console. Its original
+  resource name, `ALDER Investor Workspace Demo`, is retained with its history.
 - Use the existing private demo code. It is deliberately not stored in this public guide.
 - A fresh browser session starts with an empty application. To repeat the demonstration, choose the reset icon and confirm **Reset this demo**. Only this session's draft, documents and conversation are reset.
 
 This is an independent LoomAI demonstration, not a Vega integration or an investment service. All people, company records and funds are fictional. Do not upload real personal or financial information.
 
-## Latest Phone Recording
+## Current Vega Recordings
 
-[Watch the missing-information journey](https://drop-buffalo-club-indexes.trycloudflare.com/player.html).
+- [The actual Smart Brain configuration](https://drop-buffalo-club-indexes.trycloudflare.com/player.html?video=brain): 2:28, landscape. Shows the same existing Brain, verified staging v9, GPT-5.4, autonomous execution settings, generic workflow instructions, document READ, draft WRITE and stored prompts. No configuration is edited in the tour.
+- [The renamed customer journey](https://drop-buffalo-club-indexes.trycloudflare.com/player.html?video=journey): 3:17, portrait. Empty forms, uploaded PDFs, the model's question, amount-only reply, remaining answer, saved forms and refresh. All three real-model goals passed: 29/31 -> 30/31 -> 31/31. Declarations remain manual.
+
+These are original-speed recordings with chapter captions and mouse highlights,
+not voiceovers. Both clips passed phone-sized/desktop browser playback, seeking,
+tab switching and HTTP206 range checks. The player supports MP4 download and
+retains the historical ALDER recordings. Its URL is temporary, unlisted and not
+authenticated; keep the Mac awake/online and the gallery/tunnel running.
+Restarting the tunnel may change the URL.
+
+To inspect the actual Console yourself, sign in normally and open the existing
+Brain under staging, not a new copy:
+
+- [Conversation flow and autonomy instructions](https://loomai-platform-ui.46.224.145.148.sslip.io/smart-brains/dep-9258e18b/responses/execution?targetProfileId=dtp-coolify-staging-behavior)
+- [Action definitions and parameters](https://loomai-platform-ui.46.224.145.148.sslip.io/smart-brains/dep-9258e18b/capabilities/actions?targetProfileId=dtp-coolify-staging-behavior)
+- [Managed prompt instructions](https://loomai-platform-ui.46.224.145.148.sslip.io/smart-brains/dep-9258e18b/responses/instructions?targetProfileId=dtp-coolify-staging-behavior)
+
+Autonomous mode uses the workflow instructions, authorized action contracts and
+observations, plus published system/answer guidance. It does not separately run
+the standard-mode intent/action/clarification stages. The tour labels those
+stored standard-mode prompts accordingly. Managed behaviour profiles also
+compile generic tone, evidence and next-step guidance into the published prompt
+artifact; editable source text and compiled runtime text need not be identical.
+No missing-field checklist or sample-answer instruction is added by that process.
+
+The source screenshots below include earlier ALDER captures. Current Vega
+branding and fund labels are shown in the new recordings above; historical
+screenshots and qualification records have not been silently relabelled.
+
+## Earlier ALDER Phone Recording
+
+[Watch the earlier missing-information journey](https://drop-buffalo-club-indexes.trycloudflare.com/ALDER-missing-information-partial-answers.mp4).
 The new portrait recording is 3 minutes 5 seconds. It shows an empty application,
 actual PDF uploads, the AI's missing-information question, an amount-only reply
 saved to 30/31 fields, the final income answer saved to 31/31, every original form

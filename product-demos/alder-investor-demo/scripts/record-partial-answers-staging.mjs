@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
 import { fields } from "../shared/application.mjs";
+import { demoName } from "../shared/branding.mjs";
 import { assertDocumentedFields } from "../tests/sample-document-expectations.mjs";
 
 if (process.env.ALDER_RECORD_LIVE !== "approved-staging-three-goals")
@@ -22,7 +23,7 @@ const admission = await context.request.post(base + "/api/session", {
 assert.equal(admission.status(), 200);
 assert.equal((await admission.json()).readiness.fields.completed, 0);
 const started = Date.now();
-const report = { at: new Date().toISOString(), base, realModel: true, viewport: { width: 430, height: 960 }, chapters: [], goals: [], formSections: [], errors: [] };
+const report = { at: new Date().toISOString(), base, brand: demoName, realModel: true, viewport: { width: 430, height: 960 }, chapters: [], goals: [], formSections: [], errors: [] };
 await context.addInitScript(() => {
   document.addEventListener("DOMContentLoaded", () => {
     const style = document.createElement("style");
@@ -82,6 +83,7 @@ async function goal(query, missing, count) {
 try {
   await page.goto(base);
   await page.getByRole("heading", { name: "Corporate investor application" }).waitFor();
+  assert.ok((await page.title()).startsWith(demoName));
   await page.evaluate(() => document.fonts.ready);
   report.trimStartSeconds = (Date.now() - started) / 1000;
   await caption("Vega Investments - independent LoomAI concept demo"); await pause(4000);

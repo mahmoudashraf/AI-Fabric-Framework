@@ -1,4 +1,89 @@
-# ALDER Verification - 1 December 2026
+# Vega Investments (Formerly ALDER) Verification - 1 December 2026
+
+## Vega Branding And Published Configuration
+
+Branding source `26f20d8f8ce40efcc73500a7f81b3cf5421c7ad1`, image CI
+`46718474577` and native app job `c34bgsvputxkhhgrg7vigrdd` passed. The app's
+OCI revision matches that source. All environment values/credentials, mounts,
+192m/.25CPU limits, hostname and internal integration identifiers are unchanged.
+The current sample PDFs were regenerated, text-qualified and visually checked.
+The UI and files explicitly describe an unaffiliated, fictional concept demo.
+Local 31 contract tests, four browser widths, two controlled-transport widths
+and production UI build passed. Controlled transport is not real-model quality.
+
+Normal immutable Brain version `ver-a6fa4b06` (`v9`), release `rel-329be88e`,
+completed APPLIED_VERIFIED/PASSED at 18:51 UTC. Only system-prompt brand identity,
+greeting and fictional fund enum labels changed. GPT-5.4, 2048 output tokens,
+SDK0.8.74, generic workflow instructions, action IDs, endpoints, security and
+autonomy limits were retained. The fresh 21-case runtime/receiver boundary matrix
+passed with zero model calls; the victim's application and both histories stayed
+unchanged. Evidence: `verification/vega-runtime-security/report.json`.
+
+The existing Brain resource name remains `ALDER Investor Workspace Demo` because
+the current API has no Brain rename operation. The customer-facing demo is now
+Vega Investments. No SQL metadata edit, replacement Brain, tenant reassignment,
+infrastructure change or production rollout was made. Existing demonstration
+records/history and earlier videos are not rewritten to pretend the new label
+was always present; use a fresh/reset owned session for the renamed sample pack.
+
+### Qualified New Recordings
+
+The Console recording passed against the actual staging UI using a normal staff
+session. Before and after filming, every editable draft configuration section
+matched the exact candidate published as verified v9. The model and workflow
+instructions, document READ description, WRITE access and all displayed prompt
+values were independently asserted. No Brain edit or model turn was requested.
+Standard UI startup saves display preferences and opens empty assistant sessions;
+only those exact non-Brain mutation paths were permitted by the capture check.
+Private credentials, the sign-in form, Keys & secrets and raw provisioning files
+were never filmed.
+
+An additional live runtime inspection verified the actual v9 prompt artifact,
+all six source prompts, the recorded managed-profile expansion, unchanged profile
+instructions, enabled autonomy, exact generic workflow instructions, GPT-5.4 and
+2048-token output cap. The immutable runtime digest remains
+`sha256:8bd781e9c74fbb35fa1249030d78f941ed6fddf51dc4d84f00fee71e0996cd57`.
+Evidence: `verification/vega-active-configuration.json`. Raw source prompt
+equality alone was not used as a runtime check: the existing compiler legitimately
+adds generic behaviour/next-step instructions and records source/expanded text.
+
+The video correctly distinguishes the autonomy loop's workflow instructions and
+published system/answer policy from the separate standard-mode action-selection
+and clarification prompts. `ConversationalAutonomyStep` appends the published
+system/answer overlay to its workflow instructions; `BoundedWorkflowStep` sends
+that guidance with the authorized tool catalogue, goal, history and observations.
+There is no separate standard intent/action/clarification call in that loop.
+
+The fresh renamed customer recording also passed all three real-model goals:
+17.621s -> 29/31 saved, 6.031s -> 30/31 after the amount-only reply, 6.000s ->31/31
+after the income choice. All 32 original form controls matched actual saved
+state, and refresh preserved all values and three conversation entries. No
+declaration, review, compliance or investment execution was performed by AI.
+No operator correction or inference retry was needed.
+
+Exported originals, both fully decoded and visually inspected:
+
+- `verification/phone-v2/Vega-Investments-Smart-Brain-configuration.mp4`:
+  147.951s, 1280x960, H.264/yuv420p, fast-start metadata, 15 chapters. SHA256
+  `c86a79b3ab9006c81c973bdd2ac8c24893476b67f41658794ff38b16c58189e0`.
+- `verification/phone-v2/Vega-Investments-customer-journey.mp4`:
+  196.712s, 430x960 portrait, H.264/yuv420p, fast-start metadata, 10 chapters.
+  SHA256 `8974e2a5c6c66602410a14081d1f50138891754753b464a23bcd578649ac604d`.
+
+The shared HTTPS player passed all four combinations of clip and 390px/1280px
+viewport: dimensions/duration, actual playback, chapter seek, nonblank decoded
+pixels, tab switching and 1024-byte HTTP206. No page/media errors or horizontal
+overflow occurred. These are browser viewport checks, not a physical iPhone
+claim. The existing ALDER-only 8767 gallery/tunnel was reused; earlier MP4s and
+the unrelated Harbor gallery are preserved. No large videos are committed to Git.
+
+Retained evidence is under `verification/vega-brain-configuration-v4-20261201`,
+`verification/vega-journey-20261201` and `verification/vega-playback/report.json`.
+Earlier failed Console captures are retained: two had drawer synchronization
+problems; the third had an over-exact accessible-name selector for MUI's Action
+combobox. A no-model rehearsal passed the complete tour before the final normal-
+speed capture. Rehearsal output is explicitly rejected by the exporter; failed
+captures were not spliced into the qualified film or presented as AI failures.
 
 ## Generic Missing-Information Qualification
 
