@@ -4,7 +4,7 @@ Northfield Family Office Ltd
 Jurisdiction: United Kingdom
 Company reference: DEMO-4821
 Document: Current company registry extract
-Prepared for the ALDER independent investor-workspace demonstration.
+Prepared for the Vega Investments independent investor-workspace demonstration.
 
 This synthetic file exists solely to demonstrate document upload and a
 received-for-review state. It is not an official company record, proof of

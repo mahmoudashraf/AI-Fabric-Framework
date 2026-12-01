@@ -26,7 +26,7 @@ const documented = {
   signatoryName: "Alex Morgan",
   signatoryRole: "Director",
   signatoryEmail: "alex@example.test",
-  fundId: "ALDER Private Credit II",
+  fundId: "Vega Investments Private Credit II",
   currency: "GBP",
   sourceOfFunds: "Retained company earnings",
   investmentHorizon: "5-10 years",

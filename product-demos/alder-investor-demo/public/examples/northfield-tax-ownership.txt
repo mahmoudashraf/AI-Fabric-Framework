@@ -15,7 +15,7 @@ Authorised signatory: Alex Morgan
 Signatory role: Director
 Signatory email: alex@example.test
 
-Draft fund preference: ALDER Private Credit II
+Draft fund preference: Vega Investments Private Credit II
 Currency: GBP
 Source of funds: Retained company earnings
 Investment horizon: 5-10 years

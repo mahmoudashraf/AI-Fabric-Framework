@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { demoName } from "../shared/branding.mjs";
 import {
   emptyValues,
   fields,
@@ -19,7 +20,7 @@ export const profile = {
 export const funds = [
   {
     id: "credit-ii",
-    name: "Alder Private Credit II",
+    name: `${demoName} Private Credit II`,
     shortName: "Private Credit II",
     strategy: "Private credit",
     currency: "GBP",
@@ -33,7 +34,7 @@ export const funds = [
   },
   {
     id: "infrastructure-ii",
-    name: "Alder Infrastructure II",
+    name: `${demoName} Infrastructure II`,
     shortName: "Infrastructure II",
     strategy: "Infrastructure",
     currency: "GBP",
@@ -54,7 +55,7 @@ export const documents = [
     section: "2.1",
     kind: "guide",
     approved: true,
-    text: "# ALDER Onboarding Guide\n\nSynthetic demonstration document.\n\n## 2.1 Application readiness\nProvide company identity, an operations contact, tax details, signatory details, a current company registry extract and your own declaration confirmation. Existing records can prepare a draft. An uploaded extract is received for review, not verified by AI. Only the investor can confirm declarations. A request for review is not an investment subscription, signature, compliance clearance or transfer of money.\n\n## 2.2 Changes and assistance\nContact details may be saved to the draft when requested. Investor services can receive a help request. No email is sent by this demonstration. Never provide real personal or financial information.",
+    text: `# ${demoName} Onboarding Guide\n\nSynthetic demonstration document.\n\n## 2.1 Application readiness\nProvide company identity, an operations contact, tax details, signatory details, a current company registry extract and your own declaration confirmation. Existing records can prepare a draft. An uploaded extract is received for review, not verified by AI. Only the investor can confirm declarations. A request for review is not an investment subscription, signature, compliance clearance or transfer of money.\n\n## 2.2 Changes and assistance\nContact details may be saved to the draft when requested. Investor services can receive a help request. No email is sent by this demonstration. Never provide real personal or financial information.`,
   },
   ...funds.map((f) => ({
     id: f.guideId,

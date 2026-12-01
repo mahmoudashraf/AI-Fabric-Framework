@@ -25,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { fields, sections, fieldComplete } from "../shared/application.mjs";
+import { demoName, demoDisclaimer } from "../shared/branding.mjs";
 import "./styles.css";
 
 function App() {
@@ -402,7 +403,7 @@ function App() {
     return (
       <div className="gate">
         <div className="brand large">
-          A<span>ALDER</span>
+          V<span>VEGA<small>INVESTMENTS</small></span>
         </div>
         <form onSubmit={openSession}>
           <span className="eyebrow">INVESTOR SERVICES · DEMONSTRATION</span>
@@ -425,7 +426,7 @@ function App() {
           {error && <p role="alert">{error}</p>}
         </form>
         <p className="small quiet">
-          An independent LoomAI demo. Fictional company and fund data only.
+          {demoDisclaimer}
         </p>
       </div>
     );
@@ -435,9 +436,9 @@ function App() {
     <div className="portal">
       <header className="topbar">
         <div className="brand">
-          A
+          V
           <span>
-            ALDER<small>INVESTOR SERVICES</small>
+            VEGA<small>INVESTMENTS</small>
           </span>
         </div>
         <div className="top-links">
@@ -841,7 +842,7 @@ function App() {
                     >
                       <span>
                         <Sparkles size={13} />
-                        ALDER assistant
+                        {demoName} assistant
                         {m.type === "ERROR" && " · request incomplete"}
                         {m.execution?.mode === "AUTONOMOUS" && " · Autonomous"}
                       </span>
@@ -1004,7 +1005,7 @@ function App() {
           </div>
         )}
         <footer className="portal-footer">
-          Fictional demonstration · No real investments, signatures or money
+          {demoDisclaimer} No real investments, signatures or money.
           movement
           <span>
             Powered by <strong>LoomAI Smart Brain</strong>

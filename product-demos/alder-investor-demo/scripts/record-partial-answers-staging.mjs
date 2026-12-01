@@ -84,6 +84,7 @@ try {
   await page.getByRole("heading", { name: "Corporate investor application" }).waitFor();
   await page.evaluate(() => document.fonts.ready);
   report.trimStartSeconds = (Date.now() - started) / 1000;
+  await caption("Vega Investments - independent LoomAI concept demo"); await pause(4000);
   await caption("1. Start with empty application forms"); await pause(4000);
   assert.equal((await snapshot()).readiness.fields.completed, 0);
   for (const index of [0, 1, 4]) {

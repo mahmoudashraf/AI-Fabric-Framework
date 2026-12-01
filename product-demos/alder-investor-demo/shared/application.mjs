@@ -1,3 +1,5 @@
+import { demoName } from "./branding.mjs";
+
 const field = (name, label, section, options = {}) => ({
   name,
   label,
@@ -95,7 +97,7 @@ export const fields = [
   field("signatoryRole", "Signatory role", "ownership"),
   field("signatoryEmail", "Signatory email", "ownership", { type: "email" }),
   field("fundId", "Fund", "investment", {
-    options: ["ALDER Private Credit II", "ALDER Infrastructure II"],
+    options: [`${demoName} Private Credit II`, `${demoName} Infrastructure II`],
   }),
   field("commitmentAmount", "Proposed commitment", "investment", {
     type: "number",
