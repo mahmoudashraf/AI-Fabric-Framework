@@ -11,19 +11,23 @@ const engines = process.env.VEGA_LIVE_ENGINES?.split(",") || ["brain", "python"]
 assert.ok(engines.every(x => ["brain", "python"].includes(x)));
 const root = process.env.VEGA_LIVE_OUTPUT || "verification/dual-agent";
 mkdirSync(root, {recursive:true});
-const example = missingInformationCases[0], report = {at:new Date().toISOString(), cases:[]};
+const caseIndex=Number(process.env.VEGA_LIVE_CASE_INDEX||0);
+assert.ok(Number.isInteger(caseIndex)&&caseIndex>=0&&caseIndex<missingInformationCases.length);
+const example = missingInformationCases[caseIndex], report = {at:new Date().toISOString(), case:example.id, cases:[]};
 const browser = await chromium.launch();
 try {
   for(const engine of engines) {
-    const context = await browser.newContext({viewport:{width:1500,height:1050}});
+    const context = await browser.newContext({viewport:{width:example.width,height:example.width===390?844:1050}});
     const admitted = await context.request.post(base+"/api/session", {headers:{Origin:base},data:{code:accessCode}});
     assert.equal(admitted.status(),200);const initial=await admitted.json();
     assert.equal(initial.brain.deploymentId,"dep-98994a4f");
     assert.equal(initial.readiness.fields.completed,0);
-    const doc=example.documents[0];
-    const upload=await context.request.post(base+"/api/uploads/registry",{headers:{Origin:base,
-      "X-CSRF-Token":initial.csrf,"Content-Type":doc.type,"X-File-Name":doc.name},data:Buffer.from(doc.text)});
-    assert.equal(upload.status(),201);
+    for(const doc of example.documents){
+      const upload=await context.request.post(base+"/api/uploads/registry",{headers:{Origin:base,
+        "X-CSRF-Token":initial.csrf,"Content-Type":doc.type||"application/pdf","X-File-Name":doc.name||doc.file},
+        data:doc.file?readFileSync("public/examples/"+doc.file):Buffer.from(doc.text)});
+      assert.equal(upload.status(),201);
+    }
     const page=await context.newPage(), errors=[];page.on("pageerror",e=>errors.push(e.message));
     await page.goto(base);
     await page.getByRole("button",{name:engine==="brain"?"Activate AI experience":"Try Python AI",exact:true}).click();

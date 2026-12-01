@@ -1,8 +1,39 @@
 # Vega Python AI Experience Implementation Plan
 
 Date: 1 December 2026
-Status: implementation-ready proposal; Python repository, service and window not yet built.
+Status: implementation in progress; production Brain transfer qualified, Python source/CI and shared-demo integration implemented. Hosted Python qualification pending.
 Owner clarification: **Python handles only the AI work. Keep the current demo and add a second AI experience window.** This supersedes the full Python business-backend proposal.
+
+## Execution Checkpoint - 1 December 2026
+
+- [x] Production configuration export/import, fresh authority binding, normal
+  publish/apply/verification, hosted3-turn journey and21 security checks passed.
+  Active Brain `dep-98994a4f`, version `ver-8d94fad9`, release `rel-d078bda5`.
+  The original failed release remains history. Complete unchanged generic guidance
+  now lives in the supported managed system-prompt artifact to avoid Coolify's
+  unsafe apostrophe dotenv serialization; no shared hosting code or prompt meaning changed.
+- [x] Private repository `mahmoudashraf/vega-investments-python-agent`, locked
+  Python3.13/LangChain/LangGraph/FastAPI package, five generated typed adapters,
+  Ed25519 grants, fixed authenticated callbacks, native model/tool loop,
+  bounded repairs, separate checkpoints and persistent spending guard.
+- [x] Existing demo gateway/window and separate Python history, same business
+  operations and data. Java authority is not reused by Python. Local37 Node and
+  23 Python tests, strict typing, lint, wheel build and desktop/phone checks pass.
+- [x] Private Python CI image build passed. CI exports a private checksummed image
+  archive for native local-image deployment without publishing private source or
+  storing a broad GitHub credential on the host. No build runs on serving hosts.
+- [ ] Hosted Python service/window, repeated real-model parity and live negative
+  security qualification; actual saved-state proof, presenter guide and comparison recording.
+
+Implementation simplifications: seven focused Python modules replace the
+speculative nested package tree below. The maintained LangGraph loop uses one
+115-second goal allowance,40 model calls and12 validation repairs, not a second
+custom segment/continuation engine. There is therefore no internal segment counter
+that asks the user to say continue. The2,048-output-token cap is retained; a
+separate persistent USD3 service guard accounts for actual calls and conservatively
+retains uncertain-call reservations. No Build with AI allowance was borrowed.
+These are actual implementation choices; the proposal sections below preserve
+the original rationale, not proof that every prospective detail is deployed.
 
 ## 1. Decision And Scope
 

@@ -32,6 +32,7 @@ import { PythonExperience } from "./PythonExperience.jsx";
 
 function App() {
   const [pythonOpen, setPythonOpen] = useState(false);
+  const [pythonBusy, setPythonBusy] = useState(false);
   const [declaration, setDeclaration] = useState(false);
   const [state, setState] = useState(null),
     [csrf, setCsrf] = useState("");
@@ -532,8 +533,9 @@ function App() {
               {mode === "ai" ? "AI experience" : "Activate AI experience"}
             </button>
           </div>
-          <button className="python-entry secondary" onClick={() => setPythonOpen(true)}>
-            <Braces size={17} /> Try Python AI
+          <button className="python-entry secondary" aria-label="Try Python AI" onClick={() => setPythonOpen(true)}>
+            {pythonBusy ? <LoaderCircle className="spin" size={17} /> : <Braces size={17} />}
+            {pythonBusy ? "Python AI working" : "Try Python AI"}
           </button>
           <div className="field-progress">
             <span>
@@ -1019,7 +1021,7 @@ function App() {
         </footer>
       </main>
       <PythonExperience open={pythonOpen} onClose={() => setPythonOpen(false)} state={state}
-        onSnapshot={setState} request={call} upload={upload} />
+        onSnapshot={setState} request={call} upload={upload} onActivity={setPythonBusy} />
       {confirm && (
         <div
           className="backdrop"

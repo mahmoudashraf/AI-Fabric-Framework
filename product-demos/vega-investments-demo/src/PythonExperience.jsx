@@ -2,12 +2,13 @@ import React, { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Braces, CheckCircle2, FileText, LoaderCircle, Send, ShieldCheck, Square, Upload, X } from "lucide-react";
 import { formProgress } from "../shared/application.mjs";
 
-export function PythonExperience({ open, onClose, state, onSnapshot, request, upload }) {
+export function PythonExperience({ open, onClose, state, onSnapshot, request, upload, onActivity }) {
   const [query, setQuery] = useState(""), [pending, setPending] = useState("");
   const [busy, setBusy] = useState(false), [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
   const dialog = useRef(), file = useRef(), end = useRef(), restore = useRef();
   const messages = state.python?.messages || [], progress = formProgress(state.application);
+  useEffect(() => { onActivity(busy); }, [busy]);
   useEffect(() => {
     if (!open) return;
     restore.current = document.activeElement;
