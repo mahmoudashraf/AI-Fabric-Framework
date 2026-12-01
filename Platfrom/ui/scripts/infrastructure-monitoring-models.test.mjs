@@ -30,6 +30,13 @@ test('freshness ages last observations and rejects invalid/future timestamps as 
   assert.equal(models.freshness({ ...server, observedAt: null }, now), 'NEVER_RECEIVED')
 })
 
+test('fractional byte rates and zero-chart ticks keep a valid byte unit', () => {
+  assert.equal(models.bytes(0.5), '0.5 B')
+  assert.equal(models.rate(0.5), '0.5 B/s')
+  assert.equal(models.rate(1), '1 B/s')
+  assert.equal(models.rate(1024), '1 KiB/s')
+})
+
 test('ranking leaves missing CPU last and filters role, image and trusted deployment labels', () => {
   const resources = [
     { resourceId: 'unknown', role: 'runtime', name: 'alpha', cpuCoresUsed: null },

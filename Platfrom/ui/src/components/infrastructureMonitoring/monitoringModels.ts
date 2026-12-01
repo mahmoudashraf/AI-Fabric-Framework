@@ -17,7 +17,7 @@ export function bytes(value: unknown) {
   if (!finite(value) || value < 0) return 'Unknown'
   if (value === 0) return '0 B'
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
-  const unit = Math.min(units.length - 1, Math.floor(Math.log(value) / Math.log(1024)))
+  const unit = Math.max(0, Math.min(units.length - 1, Math.floor(Math.log(value) / Math.log(1024))))
   return `${number(value / 1024 ** unit)} ${units[unit]}`
 }
 
