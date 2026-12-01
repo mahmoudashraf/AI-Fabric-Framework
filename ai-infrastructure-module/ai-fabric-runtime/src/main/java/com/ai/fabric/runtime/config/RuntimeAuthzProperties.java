@@ -65,12 +65,12 @@ public class RuntimeAuthzProperties {
         /**
          * Connect timeout for remote authz calls.
          */
-        private int connectTimeoutMs = 500;
+        private int connectTimeoutMs = 5000;
 
         /**
          * Request timeout for remote authz calls (entire request).
          */
-        private int timeoutMs = 1500;
+        private int timeoutMs = 15000;
 
         private OutboundAuth outboundAuth = new OutboundAuth();
     }

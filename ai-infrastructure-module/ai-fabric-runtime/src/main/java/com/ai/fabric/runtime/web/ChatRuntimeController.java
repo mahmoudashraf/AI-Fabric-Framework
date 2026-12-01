@@ -352,6 +352,7 @@ public class ChatRuntimeController {
                             controlledTurn.lease().controlEpoch()
                         )
                     ));
+                result = com.ai.fabric.runtime.authz.RuntimeAuthorizationAvailability.describeEntryFailure(servletRequest, result);
                 if (budgetTurn != null) budgetTurn.verifyBeforeResultCommit(result);
                 if (retirementPermit != null) targetRetirementService.verifyTurn(retirementPermit);
                 long orchestrationDurationMs = System.currentTimeMillis() - orchestrationStartTime;

@@ -78,11 +78,11 @@ public class RestRoutingConfig {
     public static class AuthzHttp {
         @Min(100)
         @Max(120_000)
-        private int connectTimeoutMs = 500;
+        private int connectTimeoutMs = 5000;
 
         @Min(100)
         @Max(120_000)
-        private int timeoutMs = 1500;
+        private int timeoutMs = 10000;
     }
 
     @Data

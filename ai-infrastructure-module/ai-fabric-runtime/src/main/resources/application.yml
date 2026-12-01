@@ -112,8 +112,8 @@ ai:
         remote:
           base-url: ${AUTHZ_BASE_URL:${ACTIONS_CONNECTOR_BASE_URL:}}
           path: ${AUTHZ_PATH:/api/authz/check}
-          connect-timeout-ms: ${AUTHZ_CONNECT_TIMEOUT_MS:500}
-          timeout-ms: ${AUTHZ_TIMEOUT_MS:1500}
+          connect-timeout-ms: ${AUTHZ_CONNECT_TIMEOUT_MS:5000}
+          timeout-ms: ${AUTHZ_TIMEOUT_MS:15000}
           outbound-auth:
             type: ${AUTHZ_OUTBOUND_AUTH_TYPE:INHERIT_ACTIONS_API_KEY} # NONE | API_KEY | INHERIT_ACTIONS_API_KEY
             api-key-header: ${AUTHZ_API_KEY_HEADER:${ACTIONS_CONNECTOR_API_KEY_HEADER:X-AIFABRIC-API-KEY}}

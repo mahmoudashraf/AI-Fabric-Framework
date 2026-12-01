@@ -18,6 +18,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
+import ai.fabric.intent.orchestration.OrchestrationResult;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -29,6 +33,7 @@ class RemoteHttpEntityAccessPolicyTest {
 
     @AfterEach
     void tearDown() {
+        RequestContextHolder.resetRequestAttributes();
         if (server != null) {
             server.stop(0);
         }
@@ -259,6 +264,97 @@ class RemoteHttpEntityAccessPolicyTest {
         assertThat(request.path("authContext").path("grantedScopes")).hasSize(2);
         assertThat(request.path("authContext").path("audiences")).hasSize(1);
         assertThat(request.path("authContext").path("expiresAt").asText()).isEqualTo("2026-04-08T12:00:00Z");
+    }
+
+    @Test
+    void timeoutIsBlockedButPresentedAsUnavailableRatherThanPermissionDenied() throws Exception {
+        var request = bindRequest();
+        startResponse(200, "{\"granted\":true}", 700);
+        var properties = authzProperties();
+        properties.getRemote().setTimeoutMs(100);
+        assertThat(new RemoteHttpEntityAccessPolicy(properties, OBJECT_MAPPER).canAccess(subject(), entry())).isFalse();
+        var result = RuntimeAuthorizationAvailability.describeEntryFailure(request, denied());
+        assertThat(result.isSuccess()).isFalse();
+        assertThat(result.getErrorCode()).isEqualTo("AUTHORIZATION_UNAVAILABLE");
+        assertThat(result.getMessage()).contains("could not verify your access", "No actions were performed")
+            .doesNotContain("Access denied");
+        assertThat(result.getSanitizedPayload()).isEmpty();
+        assertThat(((Map<?, ?>) result.getMetadata().get("authorizationCheck")).get("reason")).isEqualTo("TIMEOUT");
+    }
+
+    @Test
+    void explicitPolicyDenialAndForbiddenKeepTheirOriginalPresentation() throws Exception {
+        var request = bindRequest();
+        startResponse(200, "{\"granted\":false}", 0);
+        assertThat(policy().canAccess(subject(), entry())).isFalse();
+        var denied = denied();
+        assertThat(RuntimeAuthorizationAvailability.describeEntryFailure(request, denied)).isSameAs(denied);
+        server.stop(0);
+        startResponse(403, "{\"granted\":false}", 0);
+        assertThat(policy().canAccess(subject(), entry())).isFalse();
+        assertThat(RuntimeAuthorizationAvailability.describeEntryFailure(request, denied)).isSameAs(denied);
+    }
+
+    @Test
+    void unavailableAndMalformedRepliesNeverGrantOrExposeUpstreamPayloads() throws Exception {
+        for (var response : List.of(Map.entry(503, "private-upstream-detail"), Map.entry(200, "not-json"), Map.entry(200, "{}"))) {
+            var request = bindRequest();
+            if (server != null) server.stop(0);
+            startResponse(response.getKey(), response.getValue(), 0);
+            assertThat(policy().canAccess(subject(), entry())).isFalse();
+            var result = RuntimeAuthorizationAvailability.describeEntryFailure(request, denied());
+            assertThat(result.getErrorCode()).isEqualTo("AUTHORIZATION_UNAVAILABLE");
+            assertThat(result.getMessage()).doesNotContain("private-upstream-detail", "not-json");
+        }
+    }
+
+    @Test
+    void requestLocalDiagnosticsCannotRewriteSuccessfulOrExecutedWorkOrOtherResources() throws Exception {
+        var request = bindRequest();
+        startResponse(503, "{}", 0);
+        assertThat(policy().canAccess(subject(), entry())).isFalse();
+        var saved = OrchestrationResult.builder().success(true).message("Saved").data(Map.of("receipt", "saved-1")).build();
+        assertThat(RuntimeAuthorizationAvailability.describeEntryFailure(request, saved)).isSameAs(saved);
+        var failedNarration = denied().toBuilder().data(Map.of("receipt", "saved-1")).build();
+        assertThat(RuntimeAuthorizationAvailability.describeEntryFailure(request, failedNarration)).isSameAs(failedNarration);
+        assertThat(RuntimeAuthorizationAvailability.describeEntryFailure(new MockHttpServletRequest(), denied()).getErrorCode()).isNull();
+        request = bindRequest();
+        assertThat(policy().canAccess(subject(), Map.of("resourceId", "business:resource"))).isFalse();
+        var original = denied();
+        assertThat(RuntimeAuthorizationAvailability.describeEntryFailure(request, original)).isSameAs(original);
+    }
+
+    @Test
+    void qualifiedDefaultOuterBudgetExceedsConnectorInnerBudget() {
+        var remote = new RuntimeAuthzProperties().getRemote();
+        assertThat(remote.getConnectTimeoutMs()).isEqualTo(5000);
+        assertThat(remote.getTimeoutMs()).isEqualTo(15000);
+    }
+
+    private MockHttpServletRequest bindRequest() {
+        var request = new MockHttpServletRequest();
+        RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+        return request;
+    }
+
+    private void startResponse(int status, String body, long delayMs) throws IOException {
+        server = HttpServer.create(new InetSocketAddress(0), 0);
+        server.createContext("/api/authz/check", exchange -> {
+            try { if (delayMs > 0) Thread.sleep(delayMs); }
+            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+            writeJson(exchange, status, body);
+        });
+        server.start();
+    }
+
+    private AIAccessSubjectContext subject() {
+        return AIAccessSubjectContext.builder().subjectId("verified-owner").sessionId("verified-session").build();
+    }
+
+    private Map<String, Object> entry() { return Map.of("resourceId", "rag:intent", "operationType", "READ"); }
+    private OrchestrationResult denied() {
+        return OrchestrationResult.error("Access denied by policy.").toBuilder()
+            .sanitizedPayload(Map.of("answer", "Access denied by policy.")).build();
     }
 
     private RuntimeAuthzProperties authzProperties() {

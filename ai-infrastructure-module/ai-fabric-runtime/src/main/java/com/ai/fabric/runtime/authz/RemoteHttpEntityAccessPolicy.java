@@ -12,6 +12,8 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -65,8 +67,8 @@ public class RemoteHttpEntityAccessPolicy implements EntityAccessPolicy {
         String path = remote != null ? remote.getPath() : null;
         this.endpointUri = buildEndpointUri(baseUrl, path);
 
-        int connectTimeoutMs = remote != null ? Math.max(100, remote.getConnectTimeoutMs()) : 500;
-        this.timeout = Duration.ofMillis(remote != null ? Math.max(100, remote.getTimeoutMs()) : 1500);
+        int connectTimeoutMs = remote != null ? Math.max(100, remote.getConnectTimeoutMs()) : 5000;
+        this.timeout = Duration.ofMillis(remote != null ? Math.max(100, remote.getTimeoutMs()) : 15000);
 
         this.httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofMillis(connectTimeoutMs))
@@ -77,7 +79,11 @@ public class RemoteHttpEntityAccessPolicy implements EntityAccessPolicy {
 
     @Override
     public boolean canAccess(AIAccessSubjectContext authContext, Map<String, Object> entity) {
-        if (entity == null || endpointUri == null || authContext == null) {
+        if (entity == null || authContext == null) {
+            return false;
+        }
+        if (endpointUri == null) {
+            unavailable(entity, RuntimeAuthorizationAvailability.Failure.CONFIGURATION, 0);
             return false;
         }
         if (!StringUtils.hasText(authContext.getSubjectId())) {
@@ -90,7 +96,7 @@ public class RemoteHttpEntityAccessPolicy implements EntityAccessPolicy {
         try {
             json = objectMapper.writeValueAsString(request);
         } catch (Exception ex) {
-            log.debug("Remote authz request serialization failed: {}", ex.getMessage());
+            unavailable(entity, RuntimeAuthorizationAvailability.Failure.CONFIGURATION, 0);
             return false;
         }
 
@@ -100,28 +106,54 @@ public class RemoteHttpEntityAccessPolicy implements EntityAccessPolicy {
             .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8));
         defaultHeaders.forEach(builder::header);
 
+        long started = System.nanoTime();
         try {
             HttpResponse<String> response = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             int status = response != null ? response.statusCode() : 0;
             if (status < 200 || status >= 300) {
+                if (status != 401 && status != 403)
+                    unavailable(entity, RuntimeAuthorizationAvailability.Failure.HTTP_UNAVAILABLE, started);
                 return false;
             }
             String body = response.body();
             if (!StringUtils.hasText(body)) {
+                unavailable(entity, RuntimeAuthorizationAvailability.Failure.INVALID_RESPONSE, started);
                 return false;
             }
-            RemoteAuthzCheckResponse parsed = objectMapper.readValue(body, RemoteAuthzCheckResponse.class);
-            return parsed != null && Boolean.TRUE.equals(parsed.granted());
+            RemoteAuthzCheckResponse parsed;
+            try {
+                parsed = objectMapper.readValue(body, RemoteAuthzCheckResponse.class);
+            } catch (com.fasterxml.jackson.core.JsonProcessingException invalidResponse) {
+                unavailable(entity, RuntimeAuthorizationAvailability.Failure.INVALID_RESPONSE, started);
+                return false;
+            }
+            if (parsed == null || parsed.granted() == null) {
+                unavailable(entity, RuntimeAuthorizationAvailability.Failure.INVALID_RESPONSE, started);
+                return false;
+            }
+            return Boolean.TRUE.equals(parsed.granted());
+        } catch (HttpTimeoutException ex) {
+            unavailable(entity, RuntimeAuthorizationAvailability.Failure.TIMEOUT, started);
+            return false;
         } catch (InterruptedException ex) {
             // Preserve the interrupt flag for cooperative cancellation.
             Thread.currentThread().interrupt();
-            log.debug("Remote authz call interrupted: {}", ex.getMessage());
+            unavailable(entity, RuntimeAuthorizationAvailability.Failure.INTERRUPTED, started);
+            return false;
+        } catch (IOException ex) {
+            unavailable(entity, RuntimeAuthorizationAvailability.Failure.CONNECTION_FAILED, started);
             return false;
         } catch (Exception ex) {
             // Deny on timeout/unavailability/unparseable payload.
-            log.debug("Remote authz call failed: {}", ex.getMessage());
+            unavailable(entity, RuntimeAuthorizationAvailability.Failure.CONFIGURATION, started);
             return false;
         }
+    }
+
+    private void unavailable(Map<String, Object> entity, RuntimeAuthorizationAvailability.Failure failure, long started) {
+        RuntimeAuthorizationAvailability.unavailable(entity, failure);
+        long elapsed = started == 0 ? 0 : (System.nanoTime() - started) / 1_000_000;
+        log.warn("Authorization check unavailable: reason={}, elapsedMs={}", failure, elapsed);
     }
 
     @Override

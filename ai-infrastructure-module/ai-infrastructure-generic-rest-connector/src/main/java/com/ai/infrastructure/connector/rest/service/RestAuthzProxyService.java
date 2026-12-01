@@ -29,7 +29,7 @@ public class RestAuthzProxyService {
 
         RestRoutingConfig.Authz authz = config != null ? config.getAuthz() : null;
         RestRoutingConfig.AuthzHttp http = authz != null ? authz.getHttp() : null;
-        int connectTimeoutMs = http != null ? http.getConnectTimeoutMs() : 500;
+        int connectTimeoutMs = http != null ? http.getConnectTimeoutMs() : 5000;
         Duration connectTimeout = Duration.ofMillis(Math.max(100, connectTimeoutMs));
 
         this.httpClient = HttpClient.newBuilder()
@@ -63,7 +63,7 @@ public class RestAuthzProxyService {
         URI uri = URI.create(UrlBuilder.join(baseUrl.trim(), path));
 
         RestRoutingConfig.AuthzHttp http = authz.getHttp();
-        int timeoutMs = http != null ? http.getTimeoutMs() : 1500;
+        int timeoutMs = http != null ? http.getTimeoutMs() : 10000;
         Duration timeout = Duration.ofMillis(Math.max(100, timeoutMs));
 
         String body = StringUtils.hasText(jsonBody) ? jsonBody : "{}";
