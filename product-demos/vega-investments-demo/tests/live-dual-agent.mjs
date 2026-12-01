@@ -17,7 +17,16 @@ const example = missingInformationCases[caseIndex], report = {at:new Date().toIS
 const browser = await chromium.launch();
 try {
   for(const engine of engines) {
-    const context = await browser.newContext({viewport:{width:example.width,height:example.width===390?844:1050}});
+    const viewport={width:example.width,height:example.width===390?844:1050};
+    const context = await browser.newContext({viewport,...(process.env.VEGA_LIVE_RECORD==="1"?
+      {recordVideo:{dir:root+"/raw-video",size:viewport}}:{})});
+    if(process.env.VEGA_LIVE_RECORD==="1")await context.addInitScript(()=>{
+      document.addEventListener("DOMContentLoaded",()=>{
+        const dot=document.createElement("div");dot.style.cssText="position:fixed;left:-100px;top:-100px;width:28px;height:28px;border:2px solid #1d8bff;background:#1d8bff20;border-radius:50%;pointer-events:none;z-index:9999;transform:translate(-50%,-50%)";document.body.append(dot);
+        document.addEventListener("pointermove",e=>{dot.style.left=e.clientX+"px";dot.style.top=e.clientY+"px";});
+        document.addEventListener("pointerdown",()=>dot.animate([{transform:"translate(-50%,-50%) scale(1)"},{transform:"translate(-50%,-50%) scale(1.6)"},{transform:"translate(-50%,-50%) scale(1)"}],{duration:450}));
+      });
+    });
     const admitted = await context.request.post(base+"/api/session", {headers:{Origin:base},data:{code:accessCode}});
     assert.equal(admitted.status(),200);const initial=await admitted.json();
     assert.equal(initial.brain.deploymentId,"dep-98994a4f");
@@ -30,6 +39,7 @@ try {
     }
     const page=await context.newPage(), errors=[];page.on("pageerror",e=>errors.push(e.message));
     await page.goto(base);
+    if(process.env.VEGA_LIVE_RECORD==="1")await page.waitForTimeout(2500);
     await page.getByRole("button",{name:engine==="brain"?"Activate AI experience":"Try Python AI",exact:true}).click();
     const input=page.getByRole("textbox",{name:engine==="brain"?"Message your application assistant":"Message Python assistant",exact:true});
     const result={engine,applicationId:initial.application.id,turns:[]};report.cases.push(result);
@@ -37,6 +47,7 @@ try {
     for(const [i,turn]of example.turns.entries()) {
       Object.assign(expected,turn.supplied);
       await input.fill(turn.query);
+      if(process.env.VEGA_LIVE_RECORD==="1")await page.waitForTimeout(2500);
       const endpoint=base+(engine==="brain"?"/api/assistant/messages":"/api/assistant/python/messages");
       const reply=page.waitForResponse(r=>r.url()===endpoint&&r.request().method()==="POST",{timeout:190000});
       await page.getByRole("button",{name:engine==="brain"?"Send message":"Send to Python assistant",exact:true}).click();
@@ -54,6 +65,7 @@ try {
       console.log(JSON.stringify({engine,turn:i+1,saved:actual.readiness.fields.completed,
         state:actual.message.execution.state,answer:actual.message.answer}));
       await page.screenshot({path:`${root}/${engine}-turn-${i+1}.png`,fullPage:false});
+      if(process.env.VEGA_LIVE_RECORD==="1")await page.waitForTimeout(6000);
       if(process.env.VEGA_LIVE_SESSION_DIRECTORY) {
         const cookie=(await context.cookies()).find(x=>x.name==="vega_session_production_v1");assert.ok(cookie);
         writeFileSync(`${process.env.VEGA_LIVE_SESSION_DIRECTORY}/${engine}-journey-owner.private.json`,
@@ -69,6 +81,7 @@ try {
     assert.equal(saved.python?.messages?.length || 0,engine==="python"?3:0);
     await page.reload();await page.getByRole("heading",{name:"Corporate investor application"}).waitFor();
     await page.screenshot({path:`${root}/${engine}-saved-forms.png`,fullPage:false});
+    if(process.env.VEGA_LIVE_RECORD==="1")await page.waitForTimeout(5000);
     assert.deepEqual(errors,[]);await context.close();
   }
 }finally{await browser.close();writeFileSync(root+"/report.json",JSON.stringify(report,null,2));}

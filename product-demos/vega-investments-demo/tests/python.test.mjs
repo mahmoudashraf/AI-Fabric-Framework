@@ -101,3 +101,28 @@ test("Unconfigured Python is honest and cannot block the existing manual applica
     assert.equal(f.store.pythonThread(u.id),null);
   }finally{await f.close();}
 });
+
+test("Python Stop is pinned to its server-owned run and cannot cancel the other engine", async()=>{
+  const {env}=settings();let runId, started;
+  const began=new Promise(resolve=>{started=resolve;});
+  const f=await fixture({env,transport:async(url,options)=>{
+    const body=JSON.parse(options.body);
+    if(url.endsWith("/v1/cancel")){
+      assert.equal(body.run_id,runId);return Response.json({cancelRequested:true});
+    }
+    runId=body.run_id;started();
+    return new Promise((_resolve,reject)=>options.signal.addEventListener("abort",()=>reject(new DOMException("Stopped","AbortError")),{once:true}));
+  }});
+  try{
+    const u=await f.session();
+    const pending=f.request("/api/assistant/python/messages",{method:"POST",cookie:u.cookie,csrf:u.csrf,body:{query:"Save draft"}});
+    await began;
+    const other=await f.request("/api/assistant/cancel",{method:"POST",cookie:u.cookie,csrf:u.csrf,body:{}});
+    assert.equal(other.data.cancelRequested,false);
+    const stopped=await f.request("/api/assistant/python/cancel",{method:"POST",cookie:u.cookie,csrf:u.csrf,body:{}});
+    assert.equal(stopped.data.cancelRequested,true);
+    assert.equal((await pending).status,409);
+    assert.equal(f.store.pythonThread(u.id).messages.length,0);
+    assert.equal(f.store.session(u.id).application.revision,u.application.revision);
+  }finally{await f.close();}
+});

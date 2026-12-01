@@ -430,7 +430,8 @@ export function createApp({
     }
   });
   app.post("/api/assistant/cancel", auth, csrf, (req, res) => {
-    const running = active.get(req.session.id);
+    const current = active.get(req.session.id);
+    const running = current?.pythonRunId ? null : current;
     running?.abort();
     res.json({
       cancelRequested: Boolean(running),
@@ -455,6 +456,7 @@ export function createApp({
     active.set(req.session.id, controller);
     try {
       const thread = store.pythonThread(req.session.id, true), runId = randomUUID();
+      controller.pythonRunId = runId;
       const result = await python.run(req.session, thread, req.body.query.trim(), runId, controller.signal);
       const message = { id: runId, query: req.body.query.trim(), answer: result.answer,
         success: result.success === true, at: new Date().toISOString(), execution: result.execution,
@@ -464,9 +466,10 @@ export function createApp({
     } finally { clearTimeout(timeout); active.delete(req.session.id); }
   });
   app.post("/api/assistant/python/cancel", auth, csrf, async (req, res) => {
+    exactKeys(req.body, []);
     const thread = store.pythonThread(req.session.id), running = active.get(req.session.id);
-    if (!thread || !running) return res.json({ cancelRequested: false });
-    const result = await python.cancel(req.session, thread);
+    if (!thread || !running?.pythonRunId) return res.json({ cancelRequested: false });
+    const result = await python.cancel(req.session, thread, running.pythonRunId);
     running.abort();
     res.json({ ...result, message: "Stop requested. Executed saves are retained." });
   });

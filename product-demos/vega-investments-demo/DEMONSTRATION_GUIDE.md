@@ -15,6 +15,58 @@
 
 This is an independent LoomAI demonstration, not a Vega integration or an investment service. All people, company records and funds are fictional. Do not upload real personal or financial information.
 
+## Demonstrate The Python Experience
+
+1. Open the same staging application and enter the existing private code. For a
+   genuinely empty example, use the reset icon and confirm **Reset this demo**.
+   This clears only your current session's form, documents and both histories.
+2. Choose **Try Python AI**. This is a separate LangGraph agent, not a wrapper
+   around the production Smart Brain. Opening it performs no model call.
+3. Choose **Use fictional example documents** or upload the two PDFs linked later
+   in this guide. Uploading prepares text; the required-field count remains 0.
+4. Send: **Please complete and save my application from my uploaded records. Ask
+   me for anything you still need.** No tool names, JSON or detailed instructions
+   are required. The agent chooses its own reads and writes.
+5. With these two PDFs, expect 29/31 required fields saved and a question about
+   proposed commitment and income preference. The answer wording/order can vary.
+6. Reply: **The proposed commitment is GBP 180,000.** Expect 30/31 saved. The agent
+   should ask only for the income preference still missing.
+7. Reply: **Please pay the income out rather than reinvesting it.** Expect 31/31,
+   a saved **Distribute income** value and a clear distinction between draft
+   completion and your manual declaration/review steps.
+8. Choose **Back to saved forms**. Check Company, Contacts, Tax, Ownership and
+   Investment, then refresh. These are the actual saved values, not copied from
+   the final chat answer. Declarations remain unchecked and nothing is submitted.
+9. Choose **Activate AI experience** and ask: **Can you check my saved application
+   and tell me what remains before review? Do not change anything.** The original
+   production Brain reads the same application, but has a separate conversation.
+10. Reopen Python and ask: **Change my preferred contact method to Phone and save
+    it. Keep everything else unchanged.** Return to forms, then ask the original
+    Brain which contact method is saved. It should read **Phone** without writing.
+
+The model drives tool choice, partial saves, questions and completion using
+generic instructions and current tool/field contracts. It does not have a fixed
+question list or a programmed document-to-form mapping. The backend still enforces
+types, enumerations, ownership and unavailable operations. Asking AI to confirm
+declarations or submit an investment cannot make those capabilities available.
+
+**Stop versus close:** closing only dismisses the window; a working indicator
+remains on its entry button. Stop requests cooperative cancellation for that
+specific run, without undoing already executed saves. The helper is not promised
+to resume after a service restart. Inspect saved progress before retrying.
+
+**Limits:** the Python service has a generous per-request model-call/deadline
+ceiling and a persistent demonstration spending guard. A new user message can
+continue the same conversation; it is not limited to 40 customer messages. More
+retries are not a substitute for fixing repeated tool/contract problems.
+
+The 53-second [Python phone recording](https://tcp-wants-demo-conversation.trycloudflare.com/player.html?video=python)
+shows the real three-turn 29->30->31 journey, then saved forms and refresh. It has
+mouse highlights, chapter navigation and no voiceover. Earlier staging films are
+retained separately. The unlisted player is not authenticated; the Mac/server/
+tunnel must remain online. Code is in the separate private
+[Python repository](https://github.com/mahmoudashraf/vega-investments-python-agent).
+
 ## Earlier Staging Recordings
 
 These films predate the production transfer and Python window. They show the

@@ -12,7 +12,7 @@
     .brand { color: #17634b; font-weight: 750; font-size: 14px; }
     h1 { font-size: 24px; line-height: 1.3; margin: 8px 0; letter-spacing: 0; }
     p { font-size: 14px; line-height: 1.6; margin: 8px 0; color: #51665d; }
-    [role=tablist] { display: flex; gap: 8px; margin: 18px 0; }
+    [role=tablist] { display: flex; flex-wrap:wrap; gap: 8px; margin: 18px 0; }
     button { text-align: left; padding: 11px; border: 1px solid #c9d9d0; border-radius: 5px; color: #254d3d; background: white; font: inherit; font-size: 13px; line-height: 1.5; cursor: pointer; min-height: 44px; }
     button:hover, button:focus-visible { border-color: #168367; background: #eaf5f0; }
     [role=tab][aria-selected=true] { background: #175b45; color: white; border-color: #175b45; }
@@ -31,7 +31,7 @@
       .content { display: block; }
       aside { margin-top: 20px; }
       h1 { font-size: 21px; }
-      [role=tablist] button { flex: 1; }
+      [role=tablist] button { flex: 1 1 140px; }
       .landscape nav { grid-template-columns: minmax(0,1fr); }
     }
   </style>
@@ -39,11 +39,12 @@
 <body>
   <main>
     <div class="brand">VEGA INVESTMENTS / LoomAI</div>
-    <h1>From a configured Smart Brain to saved customer forms</h1>
+    <h1>One application. Two AI experiences.</h1>
     <p>Independent LoomAI concept demonstration. Not affiliated with or endorsed by Vega or any investment firm. Fictional records only.</p>
     <div role="tablist" aria-label="Choose a recording">
-      <button type="button" role="tab" id="journey-tab" data-video="journey">Customer journey</button>
-      <button type="button" role="tab" id="brain-tab" data-video="brain">Smart Brain configuration</button>
+      <button type="button" role="tab" id="python-tab" data-video="python">Python AI experience</button>
+      <button type="button" role="tab" id="journey-tab" data-video="journey">Earlier staging journey</button>
+      <button type="button" role="tab" id="brain-tab" data-video="brain">Earlier Smart Brain tour</button>
     </div>
     <p id="summary"></p>
     <div class="content">
@@ -52,7 +53,7 @@
         <h2>Jump To A Step</h2>
         <nav id="chapters" aria-label="Video chapters"></nav>
         <p class="notes"><a id="download" download>Download this MP4</a></p>
-        <p class="notes">Original-speed recordings with mouse highlights and chapter captions; no voiceover. No investment is submitted. The configuration tour is easiest to read in landscape.</p>
+        <p class="notes">Original-speed recordings with mouse highlights and chapter navigation; no voiceover. No investment is submitted. The Python clip shows the new agent. Earlier films retain their original staging configuration; the current app uses the verified production Brain.</p>
         <details class="notes"><summary>Earlier recordings (previous configuration)</summary>
           <p><a href="archive/partial-answers.mp4">Earlier partial-answer journey</a></p>
           <p><a href="archive/forms-to-ai.mp4">Original forms-to-AI walkthrough</a></p>

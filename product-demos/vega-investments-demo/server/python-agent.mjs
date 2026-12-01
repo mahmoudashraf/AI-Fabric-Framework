@@ -44,7 +44,7 @@ export function pythonAgent(env, runtime, transport = fetch) {
     configured,
     run: (session, thread, query, runId, signal) => call("/v1/runs", session, thread,
       { query, run_id: runId }, signal),
-    cancel: (session, thread) => call("/v1/cancel", session, thread, {}, AbortSignal.timeout(10000)),
+    cancel: (session, thread, runId) => call("/v1/cancel", session, thread, {run_id:runId}, AbortSignal.timeout(10000)),
     async authorize(req, store, write = false) {
       if (!configured) throw denied();
       const key = req.get("X-VEGA-PYTHON-KEY"), expected = env.VEGA_PYTHON_SERVICE_KEY;

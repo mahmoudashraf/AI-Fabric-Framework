@@ -12,15 +12,18 @@ actually used when recorded; they are historical evidence, not current setup.
 
 ## Current Qualification
 
-The renamed dual-interface implementation is live-qualified on staging. The
-actual Brain configuration tour and fresh three-turn customer recording are
-tracked in [VERIFICATION.md](VERIFICATION.md).
+The web application remains on staging; its AI Fabric experience now uses a
+production Brain transferred through configuration export/import and verified
+with real chat and ownership checks. A separate Python AI window uses LangGraph
+and the same business APIs, not AI Fabric as a fallback. Exact qualified releases
+and test coverage are tracked in [VERIFICATION.md](VERIFICATION.md).
 Do not treat earlier adaptive-canvas recordings as evidence for this new journey.
 
 - [Staging application](https://vega-investments-demo.46.224.145.148.sslip.io), behind the existing private demo code.
-- Dedicated Brain `dep-9258e18b`, customer `cus-15cb6129`, tenant `ten-f41887a8`.
-- [Vega Smart Brain](https://loomai-platform-ui.46.224.145.148.sslip.io/smart-brains/dep-9258e18b?targetProfileId=dtp-coolify-staging-behavior), verified staging v10.
-- [Phone-ready recordings](https://tcp-wants-demo-conversation.trycloudflare.com/player.html): actual Console configuration and the three-goal customer journey. Temporary unlisted link; the host Mac and tunnel must remain online.
+- Production Brain `dep-98994a4f`, customer `cus-57a37511`, tenant `ten-5076c680`.
+- [Vega Smart Brain](https://console.loomai.pro/smart-brains/dep-98994a4f), verified production release `rel-d078bda5`. The original staging Brain remains for rollback.
+- [Python AI source](https://github.com/mahmoudashraf/vega-investments-python-agent), separate private AI-only repository.
+- [Phone-ready Python recording](https://tcp-wants-demo-conversation.trycloudflare.com/player.html?video=python). The gallery retains the earlier staging films unchanged. Temporary unlisted, unauthenticated link; the host Mac and tunnel must remain online.
 - [Presenter's guide](DEMONSTRATION_GUIDE.md), including the two real sample PDFs,
   natural-language requests, expected saved values and manual final checks.
 
@@ -36,6 +39,13 @@ READ tool. Once requested, the configured Smart Brain saves supported draft
 facts through the real application API, asks for missing decisions, observes
 receipts and validates completion. **Return to forms** exposes those same saved
 values. Manual edits and browser refreshes use the same persisted application.
+
+**Try Python AI** opens a separate dismissible window. Its native LangGraph agent
+chooses the same five tools, prepares actual drafts, asks for missing information
+and accepts partial follow-ups. Its history is separate; the saved application,
+uploaded records, validation and receipts are shared. Opening/switching does not
+call either model. Closing a running window does not cancel its goal; the entry
+shows working status and the window has a separate Stop control.
 
 The AI does not confirm declarations, approve compliance, sign, request review,
 submit an investment or move money. Those capabilities are not in its catalogue.
@@ -91,8 +101,8 @@ application-preparation goal, not a reason to add several agents.
 
 The backend signs short-lived `END_USER` assertions, uses only its server-owned
 conversation ID and calls
-`POST /api/chat/me/conversations/{conversationId}/messages`. Provider keys never
-reach this application or browser. The replacement runtime uses published SDK
+`POST /api/chat/me/conversations/{conversationId}/messages`. Provider keys stay
+inside the AI services, never this Node business backend or browser. The runtime uses published SDK
 0.8.74. Its shared planner requests supported provider-native JSON output and
 returns structural failures to the model within the existing goal loop. See
 `VERIFICATION.md` for the exact applied version and live qualification status;
@@ -110,7 +120,8 @@ checks or reuse another Brain's credentials.
 
 One SQLite database holds opaque eight-hour browser sessions, application JSON,
 uploaded bytes/extracted text, local conversation display and idempotent receipts.
-The Brain retains its existing AI-state database. No new server, vector database,
+The Brain retains its existing AI-state database. Python has separate agent
+checkpoints/usage only, not another business database. No new server, vector database,
 S3 bucket or paid database is needed. Uploaded documents are read through a tool,
 not indexed RAG; there is no indexing/reranking claim.
 
@@ -131,7 +142,26 @@ not indexed RAG; there is no indexing/reranking claim.
   render as text, not executable HTML. Production-mode hosting requires a code.
 - **Stop waiting** aborts the HTTP wait; it does not roll back executed writes or
   promise cancellation of admitted runtime work. Refresh saved state before
-  retrying. This is not a durable background-job service.
+  retrying. Python's Stop additionally sends run-specific cooperative cancellation,
+  including an early-cancellation marker, before aborting the wait. Already
+  executing saves are retained. This is not a durable background-job service.
+
+## Python Service Binding
+
+Set `VEGA_PYTHON_URL` to its fixed HTTPS origin, `VEGA_PYTHON_SERVICE_KEY` to the
+separate internal credential and `VEGA_PYTHON_SIGNING_KEY_BASE64` to a private
+Ed25519 PKCS8 PEM encoded as base64. Give Python only the matching public SPKI
+verification key. Never reuse the AI Fabric target's signing or backend key.
+Each request gets a short-lived grant bound to session, application, thread,
+customer, tenant, deployment, scope and the five allowed tools. The receiver
+rechecks those bindings before using the same business operation.
+
+The separate repository documents provider/model settings, native agent limits,
+checkpoint/usage volume, private CI image delivery and hosting health command.
+The configured service limit is per autonomous request, not a lifetime customer
+conversation cap. The model normally finishes or asks for information well before
+it reaches the 40-call/115-second ceiling. There is no CrewAI dependency or
+manager/specialist routing for this one-domain five-tool use case.
 
 ## Staging Operations
 
