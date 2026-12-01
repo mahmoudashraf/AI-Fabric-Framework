@@ -986,11 +986,15 @@ public class DeploymentDraftValidationService {
             return;
         }
         Set<String> datasetIds = new HashSet<>();
+        Map<String, String> documentHandles = new LinkedHashMap<>();
         if (marketplaceDatasetNode != null && marketplaceDatasetNode.path("datasets").isArray()) {
             for (JsonNode dataset : marketplaceDatasetNode.path("datasets")) {
                 String datasetId = dataset.path("datasetId").asText("").trim();
                 if (!datasetId.isEmpty()) {
                     datasetIds.add(datasetId);
+                    if ("EXTERNAL_DOCUMENT_STORAGE".equals(dataset.path("ingestionMode").asText())) {
+                        documentHandles.put(datasetId, dataset.path("handleRef").asText());
+                    }
                 }
             }
         }
@@ -1000,6 +1004,12 @@ public class DeploymentDraftValidationService {
                 continue;
             }
             String datasetRef = source.path("datasetRef").asText("").trim();
+            // The private-vector adapter deliberately rejects scoped document chunks without this exact binding.
+            if (documentHandles.containsKey(datasetRef) && !documentHandles.get(datasetRef).equals(source.path("handleRef").asText(""))) {
+                issues.add(error("knowledgeSources", "DOCUMENT_KNOWLEDGE_SOURCE_BINDING_REQUIRED",
+                    "$.knowledgeSourceConfig.sources[" + index + "].handleRef",
+                    "Bind this document knowledge source to its dataset's exact handleRef before publishing. This preserves document ownership filtering."));
+            }
             if (!datasetRef.isEmpty() && !datasetIds.contains(datasetRef)) {
                 issues.add(error(
                     "knowledgeSources",

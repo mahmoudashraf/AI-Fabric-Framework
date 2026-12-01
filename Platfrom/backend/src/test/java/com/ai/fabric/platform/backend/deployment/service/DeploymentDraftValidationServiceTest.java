@@ -397,6 +397,36 @@ class DeploymentDraftValidationServiceTest {
     }
 
     @Test
+    void documentKnowledgeSourceRequiresItsExactDatasetHandle() throws Exception {
+        var mapper = new ObjectMapper();
+        for (String handle : java.util.List.of("", "documents/another-brain/private", "documents/{deploymentId}/document-knowledge")) {
+            var draft = marketplaceDatasetDraft();
+            draft.setMarketplaceDatasetConfigJson(documentDatasetConfig("MOUNTED_FOLDER"));
+            var sources = mapper.createObjectNode();
+            var source = sources.putArray("sources").addObject();
+            source.put("id", "approved-documents");
+            source.put("sourceType", "deployment-private-vector");
+            source.put("adapterType", "deployment-private-vector");
+            source.put("entityType", "document");
+            source.put("datasetRef", "document-knowledge");
+            source.putObject("filters").put("datasetId", "document-knowledge");
+            if (!handle.isEmpty()) {
+                source.put("handleRef", handle);
+            }
+            draft.setKnowledgeSourceConfigJson(sources.toString());
+
+            var codes = service.validate(draft).issues().stream().map(issue -> issue.code()).toList();
+
+            if ("documents/{deploymentId}/document-knowledge".equals(handle)) {
+                assertThat(codes).doesNotContain("DOCUMENT_KNOWLEDGE_SOURCE_BINDING_REQUIRED");
+            } else {
+                assertThat(codes).as("handle: %s", handle).contains("DOCUMENT_KNOWLEDGE_SOURCE_BINDING_REQUIRED");
+            }
+            assertThat(mapper.readTree(draft.getKnowledgeSourceConfigJson())).isEqualTo(sources);
+        }
+    }
+
+    @Test
     void validateRejectsTwoActiveHttpIngestionAuthorities() {
         DeploymentDraftEntity draft = marketplaceDatasetDraft();
         draft.setMarketplaceDatasetConfigJson(httpDatasetConfig(true, true));
