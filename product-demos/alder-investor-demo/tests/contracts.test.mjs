@@ -1,0 +1,173 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { brainDraft, actions } from "../brain/configuration.mjs";
+import {
+  runtimeConfiguration,
+  runtimeHeaders,
+  workspaceFromResult,
+} from "../server/runtime.mjs";
+import { createStore } from "../server/store.mjs";
+
+test("Brain package uses only supported capabilities and two scoped draft writes", () => {
+  const existing = {
+    providerConfig: {
+      generationModel: "existing-qualified-model",
+      unrelatedSetting: { keep: true },
+    },
+    behaviorConfig: { type: "CONVERSATIONAL" },
+  };
+  const draft = brainDraft({
+    existing,
+    deploymentId: "dep-alder",
+    upstreamUrl: "https://alder-staging.example.test",
+  });
+  assert.equal(draft.actionsConfig.actions.length, 7);
+  assert.deepEqual(
+    actions.filter((a) => a.accessMode === "WRITE_ONLY").map((a) => a.name),
+    ["alder_prepare_application", "alder_update_contact"],
+  );
+  assert.equal(
+    draft.providerConfig.generationModel,
+    "existing-qualified-model",
+  );
+  assert.deepEqual(draft.providerConfig.unrelatedSetting, { keep: true });
+  assert.equal(draft.providerConfig.conversationalAutonomy.enabled, true);
+  assert.equal(draft.securityConfig.publicRuntimeBootstrapEnabled, false);
+  assert.equal(
+    draft.securityConfig.privateRuntimeAcceptedAudiences,
+    "dep-alder",
+  );
+  assert.ok(
+    actions.every((a) => !a.anonymousAllowed && a.requiredScopes.length === 1),
+  );
+  assert.ok(
+    Object.values(draft.routingConfig.actions).every(
+      (r) =>
+        r.authz.enabled &&
+        r.request.body.trace.authContext === "{{trace.authContext}}",
+    ),
+  );
+  assert.ok(JSON.stringify(draft).includes("${ALDER_DEMO_INTERNAL_KEY}"));
+});
+
+test("unsafe upstream and runtime origins cannot inject credentials or request paths", () => {
+  for (const upstreamUrl of [
+    "http://insecure.test",
+    "https://u:p@safe.test",
+    "https://safe.test/admin",
+    "https://safe.test?x=1",
+  ])
+    assert.throws(() => brainDraft({ deploymentId: "dep-test", upstreamUrl }));
+  assert.throws(() =>
+    runtimeConfiguration({
+      NODE_ENV: "production",
+      LOOMAI_RUNTIME_URL: "http://insecure.test",
+    }),
+  );
+  assert.throws(() =>
+    runtimeConfiguration({ LOOMAI_RUNTIME_URL: "https://user:pass@safe.test" }),
+  );
+});
+
+test("UI contract ignores answer text, unknown schemas, failed tools and executable payloads", () => {
+  const workspace = {
+    schemaVersion: "alder.workspace.v1",
+    layout: "comparison",
+  };
+  assert.equal(
+    workspaceFromResult({ answer: JSON.stringify({ workspace }) }),
+    null,
+  );
+  assert.equal(
+    workspaceFromResult({
+      actions: [{ actionResult: { success: false, data: { workspace } } }],
+    }),
+    null,
+  );
+  assert.equal(
+    workspaceFromResult({
+      actions: [
+        {
+          actionResult: {
+            success: true,
+            data: { workspace: { ...workspace, layout: "javascript:bad()" } },
+          },
+        },
+      ],
+    }),
+    null,
+  );
+  assert.equal(
+    workspaceFromResult({
+      actions: [
+        {
+          actionResult: {
+            success: true,
+            data: { workspace: { ...workspace, schemaVersion: "unknown" } },
+          },
+        },
+      ],
+    }),
+    null,
+  );
+  assert.deepEqual(
+    workspaceFromResult({
+      actions: [
+        {
+          actionResult: {
+            success: true,
+            data: {
+              workspace: { ...workspace, html: "<script/>", focus: "unknown" },
+            },
+          },
+        },
+      ],
+    }),
+    { ...workspace, focus: "overview" },
+  );
+});
+
+test("signed assertion binds the actual session with no credentials in context", () => {
+  const config = {
+    key: "secret-runtime",
+    signingKey: "secret-signing",
+    deploymentId: "dep-alder",
+    tenantId: "ten-alder",
+    customerId: "cus-alder",
+    issuer: "alder-demo-backend",
+    audience: "dep-alder",
+  };
+  const h = runtimeHeaders(config, { id: "session-one" });
+  const jwt = h["X-AIFABRIC-RUNTIME-AUTHORIZATION"].slice(7).split(".");
+  const claims = JSON.parse(Buffer.from(jwt[1], "base64url"));
+  assert.equal(claims.sub, "alder:session-one");
+  assert.equal(claims.sessionId, "session-one");
+  assert.equal(claims.customerId, "cus-alder");
+  assert.ok(Date.parse(claims.exp) > Date.now());
+  assert.equal(JSON.stringify(claims).includes("secret-"), false);
+});
+
+test("operation exceptions roll back both state and idempotency receipt", () => {
+  const store = createStore();
+  try {
+    const s = store.createSession();
+    assert.throws(() =>
+      store.once(s.id, "atomic-test", { one: 1 }, () => {
+        store.saveApplication(
+          s.id,
+          { ...s.application, email: "lost@example.test" },
+          "Should roll back",
+        );
+        throw new Error("failure");
+      }),
+    );
+    assert.equal(store.session(s.id).application.email, "alex@example.test");
+    assert.equal(
+      store.once(s.id, "atomic-test", { one: 1 }, () => ({ worked: true }))
+        .worked,
+      true,
+    );
+  } finally {
+    store.close();
+  }
+});
