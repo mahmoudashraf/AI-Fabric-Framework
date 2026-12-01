@@ -384,6 +384,7 @@ export function createApp({
           typeof result.providerRequestId === "string"
             ? result.providerRequestId
             : null,
+        conversationId: result.conversationId,
         execution: {
           mode:
             result.metadata?.conversationalAutonomy?.enabled === true

@@ -44,7 +44,8 @@ test("application starts genuinely empty; uploaded text is available only to its
     const injectedOwner = await f.action(b, "alder_read_documents", {
       applicationId: a.application.id,
     });
-    assert.equal(injectedOwner.status, 400);
+    assert.notEqual(a.application.id, b.application.id);
+    assert.equal(injectedOwner.status, 403);
   } finally {
     await f.close();
   }
@@ -161,6 +162,41 @@ test("draft tool rejects privilege fields, foreign ownership, missing write scop
       f.store.session(s.id).application.declarationsConfirmed,
       false,
     );
+  } finally {
+    await f.close();
+  }
+});
+
+test("knowing another user's real application ID grants neither read nor write access", async () => {
+  const f = await fixture();
+  try {
+    const attacker = await f.session(),
+      victim = await f.session();
+    const before = structuredClone(f.store.session(victim.id).application);
+    for (const action of [
+      "alder_read_application",
+      "alder_update_application",
+    ]) {
+      const result = await f.action(
+        attacker,
+        action,
+        {
+          applicationId: victim.application.id,
+          entity: "Malicious replacement",
+        },
+        { key: crypto.randomUUID() },
+      );
+      assert.equal(result.status, 403);
+    }
+    const forged = await f.action(
+      attacker,
+      "alder_update_application",
+      { entity: "Malicious replacement" },
+      { key: crypto.randomUUID(), context: { sessionId: victim.id } },
+    );
+    assert.equal(forged.status, 403);
+    assert.deepEqual(f.store.session(victim.id).application, before);
+    assert.equal(f.store.session(attacker.id).application.entity, "");
   } finally {
     await f.close();
   }

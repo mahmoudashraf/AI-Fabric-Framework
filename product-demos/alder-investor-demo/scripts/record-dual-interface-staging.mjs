@@ -71,6 +71,26 @@ async function observeGoal(trigger) {
     application: data.application,
     readiness: data.readiness,
   });
+  if (process.env.ALDER_RECORD_SESSION_FILE) {
+    const cookie = (await context.cookies()).find(
+      (c) => c.name === "alder_session_v2",
+    );
+    if (
+      !cookie ||
+      !process.env.ALDER_RECORD_SESSION_FILE.includes("/.codex/private/")
+    )
+      throw new Error("Private owned-session output required");
+    writeFileSync(
+      process.env.ALDER_RECORD_SESSION_FILE,
+      JSON.stringify({
+        sessionId: cookie.value,
+        cookie: `${cookie.name}=${cookie.value}`,
+        applicationId: data.application.id,
+        conversationId: data.message.conversationId,
+      }),
+      { mode: 0o600 },
+    );
+  }
   writeFileSync(
     resolve(output, "live-report.json"),
     JSON.stringify(report, null, 2),
@@ -81,7 +101,11 @@ async function observeGoal(trigger) {
     "AUTONOMOUS",
     "Actual response must confirm Framework autonomy",
   );
-  assert.notEqual(data.message.type, "ERROR", data.message.answer || "The workflow returned an error");
+  assert.notEqual(
+    data.message.type,
+    "ERROR",
+    data.message.answer || "The workflow returned an error",
+  );
   await pause(6500);
   return data;
 }

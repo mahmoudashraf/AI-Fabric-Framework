@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   emptyValues,
   fields,
@@ -68,7 +69,7 @@ export const documents = [
 export function initialApplication() {
   return {
     ...emptyValues(),
-    id: "APP-1048",
+    id: `APP-${randomUUID()}`,
     status: "DRAFT",
     schemaVersion: 2,
     fieldOrigins: {},

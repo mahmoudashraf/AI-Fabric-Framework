@@ -164,6 +164,7 @@ function App() {
     };
   }, [confirm]);
   const app = state?.application;
+  const applicationReference = app?.id.slice(0, 12).toUpperCase();
   useEffect(() => {
     setDeclaration(Boolean(app?.declarationsConfirmed));
   }, [app?.declarationsConfirmed]);
@@ -478,11 +479,14 @@ function App() {
       </aside>
       <main className="main">
         <div className="breadcrumb">
-          Applications <span>/</span> Corporate investor <span>/</span> {app.id}
+          Applications <span>/</span> Corporate investor <span>/</span>{" "}
+          <span title={app.id}>{applicationReference}</span>
         </div>
         <div className="page-heading">
           <div>
-            <span className="eyebrow">NEW INVESTOR · APPLICATION {app.id}</span>
+            <span className="eyebrow">
+              NEW INVESTOR · APPLICATION {applicationReference}
+            </span>
             <h1>Corporate investor application</h1>
             <p>
               {app.entity || "New company application"}
