@@ -13,6 +13,8 @@ This is an independent LoomAI demonstration, not a Vega integration or an invest
 
 An investor has an existing corporate application with many inputs. They switch to an AI experience, provide company records, answer the genuinely missing questions, and return to the same completed forms. The AI saves real draft data through the application's authorised APIs. It does not merely produce text to copy into a form.
 
+![The empty six-tab investor application](guide-assets/empty-forms.png)
+
 ## Walkthrough
 
 1. Start in **Application forms**. Show the Company, Contacts, Tax & classification, Ownership and Investment tabs, followed by Review. There are 32 editable fields, 31 required. The initial saved-field count is zero. Placeholder examples are not saved values.
@@ -29,6 +31,30 @@ An investor has an existing corporate application with many inputs. They switch 
 10. Change a contact value yourself and choose **Save section** (or **Save & continue** on a narrow screen). Refresh the browser and confirm the saved values remain. Returning to AI retains the conversation; navigation does not start another model call.
 11. Open Review. Read the attached documents and personally tick the demonstration declaration. The AI has no declaration or submission tool.
 12. Choose **Request demo review**, inspect the confirmation and confirm. This records a demo receipt only. It sends no email, approves no compliance, signs nothing and moves no money.
+
+![Real autonomous preparation and the applicant's missing decisions](guide-assets/ai-preparation.png)
+
+![The same original forms, now populated with saved application data](guide-assets/saved-forms.png)
+
+## Verified Walkthrough
+
+The SDK0.8.74 staging release passed normal apply and verification. Six real-model
+goals across three fresh users passed the document extraction/save/follow-up
+journey, including different commitment and income choices. Two repeated live
+21-case security matrices rejected cross-user conversations and application
+reads/writes without changing the other user's data. These are observed results,
+not a promise of perfect behavior for arbitrary documents.
+
+The replacement recording is `verification/phone-v2/ALDER-forms-to-AI.mp4`,
+approximately 1 minute 54 seconds, with mouse highlights and chapter captions.
+It includes the actual model calls, all form sections, a persisted manual edit
+and the separate manual final check. It has no narration; the shared phone URL
+is temporary, not permanent hosting. See `VERIFICATION.md` for exact receipts.
+
+[Watch the replacement walkthrough](https://tools-williams-highest-manual.trycloudflare.com/player.html).
+This temporary link is unlisted, not authenticated. It works while the host Mac
+remains awake/online and the gallery/tunnel run; restarting the tunnel changes it.
+Only fictional demo data is included. Phone and desktop playback/seek were tested.
 
 ## What Actually Runs
 
@@ -57,7 +83,7 @@ the current goal, approved history, tool contracts, actual observations and
 structured validation feedback.
 
 Malformed decisions are returned to the model for correction within the published
-limits. The prepared configuration allows six corrections per segment, eight
+limits. The applied configuration allows six corrections per segment, eight
 consecutive no-progress decisions and a 120-second active-turn deadline. Native
 JSON output assists providers that support it; it does not decide business facts
 or grant permissions. These are finite recovery ceilings, not guaranteed success.

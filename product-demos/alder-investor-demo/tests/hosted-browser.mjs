@@ -11,7 +11,7 @@ const { accessCode } = JSON.parse(
 const browser = await chromium.launch();
 const report = { base, realModelCalls: 0, tests: [] },
   contexts = [];
-const root = "verification/forms-hosted";
+const root = process.env.ALDER_HOSTED_OUTPUT || "verification/forms-hosted";
 mkdirSync(root, { recursive: true });
 try {
   const sessions = [];

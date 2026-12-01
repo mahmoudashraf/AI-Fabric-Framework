@@ -83,8 +83,11 @@ application-preparation goal, not a reason to add several agents.
 The backend signs short-lived `END_USER` assertions, uses only its server-owned
 conversation ID and calls
 `POST /api/chat/me/conversations/{conversationId}/messages`. Provider keys never
-reach this application or browser. The SDK is 0.8.72; the authorization patch is
-in the runtime/connector image, not a new public Framework library release.
+reach this application or browser. The replacement runtime uses published SDK
+0.8.74. Its shared planner requests supported provider-native JSON output and
+returns structural failures to the model within the existing goal loop. See
+`VERIFICATION.md` for the exact applied version and live qualification status;
+a published artifact alone is not deployment evidence.
 
 The replacement configuration opts into the existing target-scoped authority
 lifecycle with `securityConfig.targetScopedAuthorityEnabled=true`. It does not

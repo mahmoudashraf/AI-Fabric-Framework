@@ -60,23 +60,100 @@ passed: foreign ingress claims 401, known other-user conversations 404 before
 inference, known other-user application reads/writes 403, protected fields 400,
 and owned writes 200. Victim application and conversation content stayed unchanged.
 The expiry of the fresh caller token is excluded from stored-history comparison;
-all other claims and history remain checked. Release `rel-53153001` is still
-awaiting native health completion at this checkpoint, not marked verified early.
+all other claims and history remain checked. Release `rel-53153001` completed
+the normal apply and verification path with APPLIED_VERIFIED/PASSED.
 
-Framework candidate 0.8.74 (`4f07e88b`) connects existing provider-native JSON
+Published Framework 0.8.74 (`4f07e88b`) connects existing provider-native JSON
 output to the shared workflow planner and keeps repair instructions out of its
 customer message. Failure injection passed several malformed decisions, one
 governed write and a malformed completion, followed by model repair with one
-write total. Broader local core/chat/provider suites passed; full public CI is
-pending. Three paid-provider tests are intentionally disabled without credentials.
-Prepared ALDER version `ver-6f8caf2a` allows six corrections per segment and eight
-consecutive no-progress decisions. Publication is not application: it has not yet
-been deployed. Live multi-user quality qualification and the new recording remain
-open until that immutable framework/runtime release is available.
+write total. This is controlled failure injection, not a claim that a live model
+naturally produced those four failures. Broader local core/chat/provider suites
+passed, as did public Framework CI `46577070847` and Central release
+`46578953586`. Three paid-provider tests are intentionally disabled without
+credentials.
+
+Runtime consumer `7663a6f44` and image CI `46582097154` passed, with digest
+`sha256:8bd781e9c74fbb35fa1249030d78f941ed6fddf51dc4d84f00fee71e0996cd57`.
+Normal staging publication created immutable version `ver-881100b0`, declaring
+SDK 0.8.74, and release `rel-c7ba1fef`. That configuration allows six corrections
+per segment, eight consecutive no-progress decisions and a 120-second deadline.
+The old SDK72 publication was correctly rejected for the SDK74 image; no version
+was rewritten. Only staging's publisher SDK default was changed, preserving its
+current backend image, all other settings and resource limits.
+
+Two SDK74 live security matrices passed all 21 checks each, including the recorded
+user's actual application and conversation. These tests deliberately exercise
+the server boundaries directly rather than relying on a model refusing a bad
+request. The first startup probe was
+made during startup and returned 503 before any inference or write; qualification
+was rerun after native health passed. Normal release `rel-c7ba1fef` completed
+APPLIED_VERIFIED/PASSED at 05:40 UTC. No production rollout is claimed.
+
+### Repeated Real-Model Qualification - SDK74
+
+All six goals passed across three fresh users, without an operator correction
+message, external model retry loop, scripted model reply or direct state edit:
+
+- User 1: documents -> 29/31 required fields, genuine missing-decision question,
+  then GBP250,000/reinvest -> 31/31. Goals took 12.550s and 2.483s.
+- User 2, phone viewport: same documents, then GBP300,000/distribute -> 31/31.
+  Goals took 7.665s and 2.723s. Both users' values remained distinct afterward.
+- Recorded user 3: actual UI upload and requests -> 29/31 then 31/31, in 9.882s
+  and 4.152s. Returning to every form, manual contact editing, refresh persistence
+  and the user's separate declaration/demo-review receipt all passed.
+
+Each first goal actually ran three tool steps; each follow-up ran a governed
+draft WRITE and completed. Runtime responses confirmed AUTONOMOUS and
+NEEDS_INPUT/COMPLETE rather than relying on the visible mode label. Tests compare
+the saved document values and both missing decisions, not just a field count.
+No declaration, compliance approval or investment was executed by AI. The owned
+canonical conversation retained all four USER/AI messages after refresh.
+
+The repeated SDK74 hosted UI checks passed desktop/phone layouts, all six form
+tabs, real PDF extraction, upload isolation, manual writes, explicit own-session
+reset and no automatic inference. An earlier concurrent run correctly received
+409 from the single-parser resource limit. The sequential rerun passed; the
+failed concurrent result is retained, not relabelled as passing. The parser's
+visible busy/retry response is a demo capacity limit, not an auth denial.
+
+Sanitized ignored evidence: `verification/forms-live-matrix/report.json`,
+`verification/forms-live-video-74/live-report.json`,
+`verification/forms-runtime-auth-sdk74/report.json`,
+`verification/forms-runtime-auth/report.json` and
+`verification/forms-hosted-sdk74-sequential/report.json`.
+
+### Replacement Recording
+
+`verification/phone-v2/ALDER-forms-to-AI.mp4`: H.264/yuv420p, 1600x1000,
+113.92 seconds, fast-start metadata, mouse highlights and eight chapter captions.
+The access-code entry is trimmed; there is no voiceover. Full-file decode passed.
+SHA256 `4fc92ef6b97053b0436322d21c347cf69bf606fe1ef32872a47566d65542b65f`.
+This replaces the earlier adaptive-canvas video for the requested demonstration.
+Selected actual screenshots are embedded in `DEMONSTRATION_GUIDE.md`.
+Actual shared playback passed at 390px and 1600px, including seek to 60 seconds,
+no media/page errors, no horizontal overflow and HTTP206 for a 1024-byte range.
+The isolated 8767 gallery serves only the qualified MP4 and poster; the unrelated
+Harbor gallery on 8766 was left alone. Temporary operator sessions were revoked
+through normal logout and confirmed unauthenticated; no user's session was used
+or revoked.
+
+### Current Qualification Limits
+
+Repeated tests passed; they do not guarantee perfect behavior for every document
+or provider failure. The malformed-output recovery proof above is controlled
+failure injection; the six SDK74 live goals did not require an operator repair.
+Live tests remain within the approved finite ALDER qualification scope; no budget
+or infrastructure limits were raised. The team-authorized runtime has no exact
+provider-invoice settlement ledger, so no measured dollar total is claimed.
+Use only fictional files. Admission is a demo session, not production SSO;
+PDF extraction has no OCR or malware scanning; Stop waiting is not rollback or
+durable cancellation. Real investment onboarding, identity verification and
+financial execution are outside this demonstration.
 
 The following sections describe the earlier adaptive-canvas demo only.
 
-## Current Result
+## Earlier Adaptive-Canvas Result - Superseded
 
 The separate [staging demo](https://alder-investor-demo.46.224.145.148.sslip.io)
 is healthy behind its private access code. Three real-model goals completed,
