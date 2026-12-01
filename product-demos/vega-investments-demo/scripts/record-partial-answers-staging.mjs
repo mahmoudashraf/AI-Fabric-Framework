@@ -22,6 +22,8 @@ const admission = await context.request.post(base + "/api/session", {
 });
 assert.equal(admission.status(), 200);
 assert.equal((await admission.json()).readiness.fields.completed, 0);
+const ownCookie = (await context.cookies(base)).find(c => c.name === "vega_session_v2");
+assert.ok(ownCookie);
 const started = Date.now();
 const report = { at: new Date().toISOString(), base, brand: demoName, realModel: true, viewport: { width: 430, height: 960 }, chapters: [], goals: [], formSections: [], errors: [] };
 await context.addInitScript(() => {
@@ -77,6 +79,13 @@ async function goal(query, missing, count) {
   await page.locator(".conversation").evaluate(el => el.scrollIntoView({ block: "start", behavior: "smooth" }));
   await pause(9000);
   await page.screenshot({ path: resolve(output, `goal-${report.goals.length}.png`), fullPage: true });
+  if (process.env.VEGA_RECORD_SESSION_FILE) {
+    const workspace = await snapshot();
+    writeFileSync(process.env.VEGA_RECORD_SESSION_FILE, JSON.stringify({
+      cookie: `${ownCookie.name}=${ownCookie.value}`, sessionId: ownCookie.value,
+      applicationId: workspace.application.id, conversationId: actual.message.conversationId,
+    }), { mode: 0o600 });
+  }
   console.log(JSON.stringify({ goal: report.goals.length, fields: actual.readiness.fields, answer: actual.message.answer }));
   return actual;
 }

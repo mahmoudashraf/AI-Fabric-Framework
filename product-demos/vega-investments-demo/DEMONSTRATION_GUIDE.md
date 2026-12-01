@@ -2,9 +2,13 @@
 
 ## Open The Demo
 
-- Staging application: https://alder-investor-demo.46.224.145.148.sslip.io
-- Dedicated staging Brain: `dep-9258e18b` in the staging Console. Its original
-  resource name, `ALDER Investor Workspace Demo`, is retained with its history.
+- Staging application: https://vega-investments-demo.46.224.145.148.sslip.io
+- Dedicated staging Brain: **Vega Investments**, `dep-9258e18b`, in the staging
+  Console. The customer, tenant, active action IDs, scopes, credential label,
+  hosting project, app, database file and source package now use Vega names.
+  Opaque ownership IDs, saved data and immutable release history are retained.
+- Open a fresh demo session on the new hostname. Old cookies are not transferred
+  between hosts or silently attached to another subject namespace.
 - Use the existing private demo code. It is deliberately not stored in this public guide.
 - A fresh browser session starts with an empty application. To repeat the demonstration, choose the reset icon and confirm **Reset this demo**. Only this session's draft, documents and conversation are reset.
 
@@ -12,13 +16,13 @@ This is an independent LoomAI demonstration, not a Vega integration or an invest
 
 ## Current Vega Recordings
 
-- [The actual Smart Brain configuration](https://drop-buffalo-club-indexes.trycloudflare.com/player.html?video=brain): 2:28, landscape. Shows the same existing Brain, verified staging v9, GPT-5.4, autonomous execution settings, generic workflow instructions, document READ, draft WRITE and stored prompts. No configuration is edited in the tour.
-- [The renamed customer journey](https://drop-buffalo-club-indexes.trycloudflare.com/player.html?video=journey): 3:17, portrait. Empty forms, uploaded PDFs, the model's question, amount-only reply, remaining answer, saved forms and refresh. All three real-model goals passed: 29/31 -> 30/31 -> 31/31. Declarations remain manual.
+- [The actual Smart Brain configuration](https://tcp-wants-demo-conversation.trycloudflare.com/player.html?video=brain): 2:28, landscape. Shows **Vega Investments**, verified staging v10, GPT-5.4, autonomous execution settings, generic workflow instructions, `vega_*` READ/WRITE actions and stored prompts. No configuration is edited in the tour.
+- [The fully renamed customer journey](https://tcp-wants-demo-conversation.trycloudflare.com/player.html?video=journey): 3:16, portrait. Empty forms, uploaded PDFs, the model's question, amount-only reply, remaining answer, saved forms and refresh. All three real-model goals passed: 29/31 -> 30/31 -> 31/31. Declarations remain manual.
 
 These are original-speed recordings with chapter captions and mouse highlights,
 not voiceovers. Both clips passed phone-sized/desktop browser playback, seeking,
 tab switching and HTTP206 range checks. The player supports MP4 download and
-retains the historical ALDER recordings. Its URL is temporary, unlisted and not
+retains earlier recordings in a clearly labelled archive. Its URL is temporary, unlisted and not
 authenticated; keep the Mac awake/online and the gallery/tunnel running.
 Restarting the tunnel may change the URL.
 
@@ -37,13 +41,13 @@ compile generic tone, evidence and next-step guidance into the published prompt
 artifact; editable source text and compiled runtime text need not be identical.
 No missing-field checklist or sample-answer instruction is added by that process.
 
-The source screenshots below include earlier ALDER captures. Current Vega
-branding and fund labels are shown in the new recordings above; historical
-screenshots and qualification records have not been silently relabelled.
+Current journey screenshots were refreshed from the verified Vega app. Earlier
+adaptive-workspace examples and qualification records remain historical and have
+not been silently relabelled.
 
 ## Earlier ALDER Phone Recording
 
-[Watch the earlier missing-information journey](https://drop-buffalo-club-indexes.trycloudflare.com/ALDER-missing-information-partial-answers.mp4).
+[Watch the earlier missing-information journey](https://tcp-wants-demo-conversation.trycloudflare.com/archive/partial-answers.mp4).
 The new portrait recording is 3 minutes 5 seconds. It shows an empty application,
 actual PDF uploads, the AI's missing-information question, an amount-only reply
 saved to 30/31 fields, the final income answer saved to 31/31, every original form
@@ -57,7 +61,7 @@ no voiceover. Phone-sized and desktop browser playback, seeking and HTTP206 byte
 ranges passed. The URL is unlisted, not authenticated; the Mac must remain awake
 and online with the gallery/tunnel running. A restarted tunnel may change it.
 
-Local file: `verification/phone-v2/ALDER-missing-information-partial-answers.mp4`.
+Local file: `verification/phone-v2/archive/partial-answers.mp4` (historical recording).
 Reproduction uses `scripts/record-partial-answers-staging.mjs`, followed by
 `scripts/export-partial-answers-video.mjs`; private admission material is never
 included in the recording or shared gallery. Exact receipts are in
@@ -74,8 +78,8 @@ An investor has an existing corporate application with many inputs. They switch 
 1. Start in **Application forms**. Show the Company, Contacts, Tax & classification, Ownership and Investment tabs, followed by Review. There are 32 editable fields, 31 required. The initial saved-field count is zero. Placeholder examples are not saved values.
 2. Choose **Activate AI experience**. This changes the interface; it does not run the model or prefill any fields.
 3. Choose **Add sample documents**, or upload the two PDFs manually. They are ordinary files processed by the same upload and text-extraction API as other documents:
-   - [Company record](https://alder-investor-demo.46.224.145.148.sslip.io/examples/northfield-company-record.pdf)
-   - [Tax, ownership and draft preferences](https://alder-investor-demo.46.224.145.148.sslip.io/examples/northfield-tax-ownership.pdf)
+   - [Company record](https://vega-investments-demo.46.224.145.148.sslip.io/examples/northfield-company-record.pdf)
+   - [Tax, ownership and draft preferences](https://vega-investments-demo.46.224.145.148.sslip.io/examples/northfield-tax-ownership.pdf)
 4. Show the document filenames and readable-text status. The saved-field counter has not changed. Receipt and text extraction are not compliance verification.
 5. Choose **Complete my application from these documents**, or type: `Use my documents to complete and save our application. Ask me only for what is missing.`
 6. Allow the configured Brain to work. It can read the saved application and field schema, read the uploaded text, save requested partial draft updates, and check the result. The saved summary/activity comes from backend state, not simulated animation.
@@ -144,7 +148,7 @@ journey, including different commitment and income choices. Two repeated live
 reads/writes without changing the other user's data. These are observed results,
 not a promise of perfect behavior for arbitrary documents.
 
-The replacement recording is `verification/phone-v2/ALDER-forms-to-AI.mp4`,
+The historical replacement recording is `verification/phone-v2/archive/forms-to-ai.mp4`,
 approximately 1 minute 54 seconds, with mouse highlights and chapter captions.
 It includes the actual model calls, all form sections, a persisted manual edit
 and the separate manual final check. It has no narration; the shared phone URL

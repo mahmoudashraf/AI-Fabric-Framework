@@ -19,6 +19,8 @@ Do not treat earlier adaptive-canvas recordings as evidence for this new journey
 
 - [Staging application](https://vega-investments-demo.46.224.145.148.sslip.io), behind the existing private demo code.
 - Dedicated Brain `dep-9258e18b`, customer `cus-15cb6129`, tenant `ten-f41887a8`.
+- [Vega Smart Brain](https://loomai-platform-ui.46.224.145.148.sslip.io/smart-brains/dep-9258e18b?targetProfileId=dtp-coolify-staging-behavior), verified staging v10.
+- [Phone-ready recordings](https://tcp-wants-demo-conversation.trycloudflare.com/player.html): actual Console configuration and the three-goal customer journey. Temporary unlisted link; the host Mac and tunnel must remain online.
 - [Presenter's guide](DEMONSTRATION_GUIDE.md), including the two real sample PDFs,
   natural-language requests, expected saved values and manual final checks.
 
@@ -133,7 +135,7 @@ not indexed RAG; there is no indexing/reranking claim.
 
 ## Staging Operations
 
-Use only the existing recovered staging host and ALDER resources. Do not resize,
+Use only the existing recovered staging host and Vega resources. Do not resize,
 reboot, replace or bulk-start unrelated services. Images are built and checked
 in GitHub Actions, then deployed by immutable source tag/digest. Preserve limits,
 volumes, ownership, budgets and usage history.
@@ -144,7 +146,7 @@ bootstrap helper `scripts/configure-staging.mjs` can create a new dedicated demo
 with explicit configure/publish/apply flags. For an already published Brain,
 edit its current draft normally and retain all immutable versions/releases.
 
-The ALDER real-model test allowance is the previously approved USD3 total, not
+The demo real-model test allowance is the previously approved USD3 total, not
 the separate Build with AI budget. This work does not authorize paid capacity
 changes. Private credentials, raw execution receipts, videos and temporary
 operator helpers remain outside Git or in ignored verification output.

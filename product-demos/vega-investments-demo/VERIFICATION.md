@@ -1,6 +1,108 @@
-# Vega Investments (Formerly ALDER) Verification - 1 December 2026
+# Vega Investments Verification - 1 December 2026
 
-## Vega Branding And Published Configuration
+## Full Vega Resource And Configuration Rename
+
+The full rename supersedes the branding-only qualification below. Application
+and backend image source `94d79c2e8c4e439108567edee0c770a95c00e706` passed image CI
+`46726564679` and `46726564509`. The Brain now displays **Vega Investments**;
+customer **Vega Investments Demo** and tenant **Vega Investments staging** retain
+IDs `dep-9258e18b`, `cus-15cb6129` and `ten-f41887a8`. Version `ver-659a2ceb` (`v10`),
+release `rel-12a63f02`, reached APPLIED_VERIFIED/PASSED at 19:41 UTC. SDK0.8.74,
+GPT-5.4, 2048 output tokens and existing autonomy limits are unchanged.
+
+The new app is https://vega-investments-demo.46.224.145.148.sslip.io. Its image,
+package, source directory, hosting app/project, database file, environment names,
+active action IDs, scopes, authz resource, integration header and credential
+reference use Vega names. Current draft and active prompt artifact contain no
+ALDER names. All six editable source prompts match the published artifact;
+generic behaviour-profile expansion remains intact. The app's actual signing
+and backend credentials, issuer and audience match the active frozen target.
+Those opaque authority values were not replaced by a branding string.
+
+The existing data volume was copied while the app was stopped. The SQLite file
+was byte-identical before restart, renamed to `vega.sqlite`, and passed integrity
+checking. Old data remains in an inactive backup volume. Resource UUIDs and
+192m/.25CPU app, 1GiB/1CPU runtime and 768MiB/.25CPU connector limits are retained.
+Use a fresh admission session on the new hostname; old cookies/conversation
+subjects are not silently attached to the renamed subject namespace.
+
+An initial apply `rel-e45c589e` failed closed because the changed customer slug
+resolved a different hosting project. The original project was renamed through
+the hosting API, keeping its project/environment and resource UUIDs. The verified
+empty duplicate project was removed. The same immutable v10 was explicitly
+retried; no ownership receipt, authorization check or release history was edited.
+
+Local qualification: 31 Node tests, production build, four real UI widths and
+two controlled-transport UI widths pass. Hosted desktop/phone checks pass for
+all six tabs, PDF extraction, session isolation, CSRF/Origin, protected fields,
+manual save/reset and no automatic inference. Seven name-update tests plus two
+access tests pass under Java21; the live unauthenticated rename is rejected401.
+The name-only API retains normal ownership/delegation checks, audit and IDs.
+No production service, capacity or spending allowance changed.
+
+Current proof: ignored `verification/vega-full-rename-hosted/report.json` and
+`verification/vega-full-rename-active-configuration.json`. Private admission,
+credentials, operator sessions, raw configuration and migration receipts are not
+in Git or the video gallery.
+
+### Final Live Journey And Recordings
+
+Three fresh real-model autonomous goals passed without operator correction or
+inference retries: 18.063s -> 29/31 saved; 5.098s -> 30/31 after the amount-only
+answer; 5.322s -> 31/31 after the remaining income choice. All 32 form controls
+matched persisted state, and refresh retained all fields and three conversation
+entries. Declarations, review and investment execution stayed manual. These are
+finite tests under the existing demo scope, not an exact provider-invoice claim.
+
+The 21-case real runtime/receiver authorization matrix passed with zero model
+calls: forged customer/tenant/deployment/issuer/audience, expired assertions,
+incorrect backend credentials, other-user conversation reads/queries, foreign
+application reads/writes, session/scope impersonation and protected fields were
+denied. A permitted own-session write succeeded; the victim's draft, local
+history and canonical history were unchanged. The unused legacy customer-key
+alias was then removed through the authorized secret API, retaining the Vega
+alias with the same underlying value. Both own staff tokens were individually
+logged out and verified unauthenticated; no other user's session was revoked.
+
+The real read-only Console tour passed against verified v10, before/after draft
+equality and an allowlist of display-preference/empty-assistant-session startup
+requests. It introduced no configuration edits or model calls. A no-model
+rehearsal is retained separately and is never exported as a real recording.
+
+Current MP4s, original speed, mouse highlights, captions, H.264/yuv420p, fast-start
+metadata and complete decode checks:
+
+- Customer journey: 196.274s, 430x960, SHA256
+  `2ca9d4800eb90a2b0842f8f8634f3fe065da7b07a7c28f4bedb55e823127ab2e`.
+- Smart Brain configuration: 148.114s, 1280x960, SHA256
+  `9769f169d2f74a99c392bcfdbc883c831c9802621bfd195f33c871d4b3c9dc7f`.
+
+[Current phone player](https://tcp-wants-demo-conversation.trycloudflare.com/player.html).
+Both clips passed local and public HTTPS playback, chapter seeking, nonblank
+decoded-pixel checks, tab switching and 1024-byte HTTP206 requests at390/1280px.
+No page/media errors or horizontal overflow occurred. These are browser viewport
+checks, not physical iPhone qualification. The temporary unlisted gallery is not
+authenticated and requires the Mac/server/tunnel to stay online. The unrelated
+Harbor gallery was not touched. Large/raw videos, identities and credentials
+remain ignored or private, not committed or exposed with reports.
+
+Evidence: `verification/vega-full-rename-journey`, `vega-full-rename-brain`,
+`vega-full-rename-runtime-security`, `vega-full-rename-playback`; exported clips
+are under `verification/phone-v2`. Current guide screenshots are new captures
+from this same verified Vega setup, not edited labels on old pixels.
+
+### Historical Evidence Relocation
+
+The entire source root moved from `product-demos/alder-investor-demo` to
+`product-demos/vega-investments-demo`. Old reports retain their original absolute
+paths and observed names. Resolve their former root against this new root;
+their contents have not been rewritten to pretend the rename happened earlier.
+The four earlier shared films are preserved byte-for-byte under
+`verification/phone-v2/archive/`, with original names/hashes in `manifest.json`.
+Older release rollback may require restoring its historical credential alias;
+do not silently weaken credentials or authority to make an old version apply.
+
+## Historical Branding-Only Qualification - 18:51 UTC
 
 Branding source `26f20d8f8ce40efcc73500a7f81b3cf5421c7ad1`, image CI
 `46718474577` and native app job `c34bgsvputxkhhgrg7vigrdd` passed. The app's
