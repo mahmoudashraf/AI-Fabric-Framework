@@ -60,6 +60,7 @@ import {
   type DeploymentTargetProfileSummary,
   type DeploymentPlanEnvVarSummary,
   type DeploymentProvisioningPlanSummary,
+  type DeploymentProviderType,
   type DeploymentServicePlanSummary,
 } from '../api/platformApi'
 import { usePlatformAuth } from '../auth/PlatformAuthProvider'
@@ -70,6 +71,7 @@ import {
 import { useDeploymentWorkspace } from '../workspace/DeploymentWorkspaceContext'
 import { DeploymentTemplateResetButton } from '../components/DeploymentTemplateResetButton'
 import { CustomerVerifiedReleaseAssignments } from '../components/customer/CustomerVerifiedReleaseAssignments'
+import { brainTargetVisible } from '../brain/brainNavigation'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -146,7 +148,8 @@ function joinUrl(baseUrl: string | null | undefined, path: string): string | nul
   return `${baseUrl.replace(/\/$/, '')}${path.startsWith('/') ? path : `/${path}`}`
 }
 
-function readProviderConsoleUrl(provisioningDetails: unknown): string | null {
+function readProviderConsoleUrl(provisioningDetails: unknown, providerType?: DeploymentProviderType | null): string | null {
+  if (providerType === 'CUSTOMER_HOSTED_COMPOSE') return null
   if (!isRecord(provisioningDetails)) {
     return null
   }
@@ -164,6 +167,7 @@ function readProviderConsoleUrl(provisioningDetails: unknown): string | null {
       ? provisioningDetails.runtimeFqdn
       : `https://${provisioningDetails.runtimeFqdn}`
   }
+  if (providerType && !['RAILWAY_API', 'RAILWAY_STUB'].includes(providerType)) return null
   if (typeof provisioningDetails.projectId === 'string' && provisioningDetails.projectId.length > 0) {
     return `https://railway.com/project/${provisioningDetails.projectId}`
   }
@@ -176,7 +180,8 @@ function readProviderConsoleUrl(provisioningDetails: unknown): string | null {
   return null
 }
 
-function readProviderProjectName(provisioningDetails: unknown): string | null {
+function readProviderProjectName(provisioningDetails: unknown, providerType?: DeploymentProviderType | null): string | null {
+  if (providerType === 'CUSTOMER_HOSTED_COMPOSE') return null
   if (!isRecord(provisioningDetails)) {
     return null
   }
@@ -470,7 +475,7 @@ function targetProfileLabel(profile: DeploymentTargetProfileSummary): string {
       : profile.id === 'dtp-coolify-staging' || profile.id === 'dtp-coolify-dev-demo'
         ? 'Dev/demo'
         : profile.environmentName
-  return `${intent} · ${profile.name} · ${profile.providerType} · ${profile.environmentName}`
+  return `${intent} · ${profile.name} · ${deploymentEnumLabel(profile.providerType)} · ${profile.environmentName}`
 }
 
 export function RevisionsPage({ scope }: { scope?: { brainId: string; targetProfileId: string } } = {}) {
@@ -568,8 +573,9 @@ export function RevisionsPage({ scope }: { scope?: { brainId: string; targetProf
     enabled: selectedDeploymentId.length > 0 && selectedVersionId.length > 0,
   })
   const activeTargetProfiles = useMemo(
-    () => (targetProfilesQuery.data ?? []).filter((profile) => profile.active),
-    [targetProfilesQuery.data],
+    () => (targetProfilesQuery.data ?? []).filter((profile) => profile.active
+      && brainTargetVisible(profile, selectedDeploymentId, selectedDeployment?.id === selectedDeploymentId ? selectedDeployment.binding : null)),
+    [targetProfilesQuery.data, selectedDeploymentId, selectedDeployment],
   )
   const selectedApplyTargetProfile = useMemo(
     () => activeTargetProfiles.find((profile) => profile.id === applyTargetProfileId) ?? null,
@@ -579,6 +585,7 @@ export function RevisionsPage({ scope }: { scope?: { brainId: string; targetProf
     () => activeTargetProfiles.find((profile) => profile.defaultForRuntime) ?? null,
     [activeTargetProfiles],
   )
+  const customerHostedApplyTarget = (selectedApplyTargetProfile ?? (!applyTargetProfileId ? defaultRuntimeTargetProfile : null))?.providerType === 'CUSTOMER_HOSTED_COMPOSE'
   const sourceArtifacts = sourceArtifactsQuery.data ?? []
   const behaviorRequiresSourceArtifact = isCustomerWorkspace || (selectedVersionForApply?.sourceCapabilityManifestRequired
     ?? selectedDeployment?.behaviorType !== 'CONVERSATIONAL')
@@ -714,12 +721,12 @@ export function RevisionsPage({ scope }: { scope?: { brainId: string; targetProf
   const provisioningPlanQuery = useQuery({
     queryKey: ['deployment-provisioning-plan', selectedDeploymentId, selectedVersionId],
     queryFn: () => fetchDeploymentProvisioningPlan(selectedDeploymentId, selectedVersionId),
-    enabled: !isCustomerWorkspace && selectedDeploymentId.length > 0 && selectedVersionId.length > 0,
+    enabled: !isCustomerWorkspace && !customerHostedApplyTarget && selectedDeploymentId.length > 0 && selectedVersionId.length > 0,
   })
   const integrationSummaryQuery = useQuery({
     queryKey: ['deployment-integration-summary', selectedDeploymentId],
     queryFn: () => fetchDeploymentIntegrationSummary(selectedDeploymentId),
-    enabled: selectedDeploymentId.length > 0,
+    enabled: !customerHostedApplyTarget && selectedDeploymentId.length > 0,
     staleTime: 30_000,
   })
   const liveVersionId = scope
@@ -728,13 +735,13 @@ export function RevisionsPage({ scope }: { scope?: { brainId: string; targetProf
   const liveProvisioningPlanQuery = useQuery({
     queryKey: ['deployment-provisioning-plan', selectedDeploymentId, liveVersionId],
     queryFn: () => fetchDeploymentProvisioningPlan(selectedDeploymentId, liveVersionId),
-    enabled: !isCustomerWorkspace && selectedDeploymentId.length > 0 && liveVersionId.length > 0 && liveVersionId !== selectedVersionId,
+    enabled: !isCustomerWorkspace && !customerHostedApplyTarget && selectedDeploymentId.length > 0 && liveVersionId.length > 0 && liveVersionId !== selectedVersionId,
   })
   const latestRelease = releaseHistory[0] ?? null
   const inProgressRelease = (releasesQuery.data ?? []).find(isReleaseInProgress) ?? null
   const integrationSummary = integrationSummaryQuery.data
-  const latestProviderConsoleUrl = latestRelease ? readProviderConsoleUrl(latestRelease.provisioningDetails) : null
-  const latestProviderProjectName = latestRelease ? readProviderProjectName(latestRelease.provisioningDetails) : null
+  const latestProviderConsoleUrl = latestRelease ? readProviderConsoleUrl(latestRelease.provisioningDetails, latestRelease.providerType) : null
+  const latestProviderProjectName = latestRelease ? readProviderProjectName(latestRelease.provisioningDetails, latestRelease.providerType) : null
   const runtimeSwaggerUrl = swaggerUiUrl(selectedDeployment?.runtimeBaseUrl)
   const connectorAdminUrl = integrationSummary?.preferredConnectorOverviewUrl
     ?? (selectedDeployment?.runtimeBaseUrl
@@ -782,7 +789,11 @@ export function RevisionsPage({ scope }: { scope?: { brainId: string; targetProf
       targetProfileId?: string
       sourceArtifactId?: string
       operationKey: string
-    }) => applyDeploymentVersion(deploymentId, versionId, targetProfileId, sourceArtifactId, operationKey),
+    }) => {
+      if (targetProfileId && !activeTargetProfiles.some(profile => profile.id === targetProfileId)) throw new Error('Select an authorized active destination before applying.')
+      if (customerHostedApplyTarget) throw new Error('Customer-hosted installations use the pinned bundle, not managed apply.')
+      return applyDeploymentVersion(deploymentId, versionId, targetProfileId, sourceArtifactId, operationKey)
+    },
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['deployments'] }),
@@ -1708,6 +1719,7 @@ export function RevisionsPage({ scope }: { scope?: { brainId: string; targetProf
                         Applying versions requires {deploymentTerm.lowercase} operator access or higher.
                       </Alert>
                     ) : null}
+                    {customerHostedApplyTarget && <Alert severity="info">Installation and updates are customer-managed. Managed apply is unavailable for this destination; the pinned bundle and connection check are in Run on your infrastructure.</Alert>}
                     <Grid container spacing={1.5} alignItems="flex-start">
                       <Grid item xs={12} md={4}>
                         <TextField
@@ -1907,10 +1919,12 @@ export function RevisionsPage({ scope }: { scope?: { brainId: string; targetProf
                               startIcon={<RocketLaunchRoundedIcon />}
                               disabled={
                                 !canOperate
+                                || customerHostedApplyTarget
                                 || applyMutation.isPending
                                 || Boolean(inProgressRelease)
                                 || (behaviorRequiresSourceArtifact && !applySourceArtifactId)
                                 || (isCustomerWorkspace && (!customerApplySelectionReady || version.id !== selectedVersionId))
+                                || (Boolean(applyTargetProfileId) && !selectedApplyTargetProfile)
                                 || (Boolean(scope) && !selectedApplyTargetProfile)
                               }
                               onClick={(event) => {
@@ -1982,7 +1996,7 @@ export function RevisionsPage({ scope }: { scope?: { brainId: string; targetProf
                     <Stack direction="row" spacing={1} flexWrap="wrap">
                       <Chip label={latestRelease.status} color={releaseStatusColor(latestRelease.status)} />
                       {latestRelease.providerType ? (
-                        <Chip label={`Provider: ${latestRelease.providerType}`} variant="outlined" />
+                        <Chip label={`Provider: ${deploymentEnumLabel(latestRelease.providerType)}`} variant="outlined" />
                       ) : null}
                       {latestRelease.targetProfileId ? (
                         <Chip label={`Target: ${latestRelease.targetProfileId}`} variant="outlined" />
@@ -2014,7 +2028,7 @@ export function RevisionsPage({ scope }: { scope?: { brainId: string; targetProf
                             Target profile: <strong>{latestRelease.targetProfileId ?? 'Runtime default'}</strong>
                           </Typography>
                           <Typography variant="body2">
-                            Provider: <strong>{latestRelease.providerType ?? latestRelease.provisioningTarget}</strong>
+                            Provider: <strong>{deploymentEnumLabel(latestRelease.providerType ?? latestRelease.provisioningTarget)}</strong>
                           </Typography>
                         </Stack>
                       </Grid>
@@ -2030,7 +2044,7 @@ export function RevisionsPage({ scope }: { scope?: { brainId: string; targetProf
                             Verification run: <strong>{latestRelease.verificationRunId ?? 'Pending'}</strong>
                           </Typography>
                           <Typography variant="body2">
-                            Provider project:{' '}
+                            {latestRelease.providerType === 'CUSTOMER_HOSTED_COMPOSE' ? 'Hosting: ' : 'Provider project: '}
                             {latestProviderConsoleUrl ? (
                               <Link
                                 href={latestProviderConsoleUrl}
@@ -2041,9 +2055,10 @@ export function RevisionsPage({ scope }: { scope?: { brainId: string; targetProf
                                 {latestProviderProjectName ?? 'Open project'}
                               </Link>
                             ) : (
-                              <strong>{latestProviderProjectName ?? 'Not available yet'}</strong>
+                              <strong>{latestProviderProjectName ?? (latestRelease.providerType === 'CUSTOMER_HOSTED_COMPOSE' ? 'Your infrastructure' : 'Not available yet')}</strong>
                             )}
                           </Typography>
+                          {latestRelease.providerType === 'CUSTOMER_HOSTED_COMPOSE' ? <Typography variant="body2">Direct host access: see PRIVATE_API.md in the deployment bundle. Console runtime administration proxies are not available for this installation.</Typography> : <>
                           <Typography variant="body2">
                             Runtime Swagger:{' '}
                             {runtimeSwaggerUrl ? (
@@ -2077,6 +2092,7 @@ export function RevisionsPage({ scope }: { scope?: { brainId: string; targetProf
                               ) : null}
                             </Stack>
                           ) : null}
+                          </>}
                         </Stack>
                       </Grid>
                     </Grid>
@@ -2110,7 +2126,7 @@ export function RevisionsPage({ scope }: { scope?: { brainId: string; targetProf
             </CardContent>
           </Card>
 
-          {!isCustomerWorkspace ? <Card sx={{ border: '1px solid', borderColor: 'divider', boxShadow: 'none' }}>
+          {!isCustomerWorkspace && !customerHostedApplyTarget ? <Card sx={{ border: '1px solid', borderColor: 'divider', boxShadow: 'none' }}>
             <CardContent>
               <Stack spacing={2}>
                 <Box>

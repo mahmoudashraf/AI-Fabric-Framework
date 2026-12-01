@@ -270,6 +270,26 @@ public class RailwayProvisioningPlanService {
                                                     JsonNode providerConfigOverride,
                                                     String targetProfileId,
                                                     String runtimeAuthorityFingerprint) {
+        return buildPlan(deployment, version, providerConfigOverride, targetProfileId, runtimeAuthorityFingerprint, false);
+    }
+
+    /** Local published projections and BYOK placeholders only; never resolves platform provider credentials. */
+    public RailwayProvisioningPlanSummary buildCustomerHostedPlan(DeploymentEntity deployment, DeploymentVersionEntity version) {
+        com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedPolicy.requireEligible(version, objectMapper);
+        if (vectorizationPlanRepository != null) {
+            var runner = vectorizationPlanRepository.findByDeploymentId(deployment.getId()).orElse(null);
+            if (runner != null && "PLATFORM_MANAGED_AUTO".equalsIgnoreCase(runner.getRunnerMode()))
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "CUSTOMER_HOSTED_CONTROL_BOUND_VECTORIZATION_RUNNER_NOT_PORTABLE");
+        }
+        DeploymentEntity local = new DeploymentEntity();
+        org.springframework.beans.BeanUtils.copyProperties(deployment, local);
+        local.setRuntimeBaseUrl("http://runtime:8097");
+        local.setConnectorBaseUrl("http://connector:8082");
+        return buildPlan(local, version, null, null, null, true);
+    }
+
+    private RailwayProvisioningPlanSummary buildPlan(DeploymentEntity deployment, DeploymentVersionEntity version,
+            JsonNode providerConfigOverride, String targetProfileId, String runtimeAuthorityFingerprint, boolean customerHosted) {
         String sourceRepository = deploymentSourceResolver.resolveRepository(deployment);
         String sourceBranch = deploymentSourceResolver.resolveBranch(deployment);
         String runtimeBaseUrl = deployment.getRuntimeBaseUrl() != null
@@ -318,7 +338,7 @@ public class RailwayProvisioningPlanService {
         JsonNode marketplaceDatasetConfig = readJson(version.getMarketplaceDatasetConfigJson());
         JsonNode compositionProvenance = readJson(version.getCompositionProvenanceJson());
         ManagedDependencyLifecycleService.RuntimeEnvironmentProjection dependencyEnvironment =
-            managedDependencyRuntimeEnvironmentResolver == null
+            customerHosted || managedDependencyRuntimeEnvironmentResolver == null
                 ? new ManagedDependencyLifecycleService.RuntimeEnvironmentProjection(null, null)
                 : managedDependencyRuntimeEnvironmentResolver.resolve(deployment.getId(), targetProfileId,
                     version.getId(), runtimeAuthorityFingerprint);
@@ -327,7 +347,13 @@ public class RailwayProvisioningPlanService {
             marketplaceDatasetConfig
         );
 
-        var artifacts = artifactService.toBundleSummary(version);
+        var artifacts = customerHosted ? new com.ai.fabric.platform.backend.deployment.model.DeploymentArtifactBundleSummary(
+            deployment.getId(), version.getId(), version.getVersionLabel(), version.getConfigHash(),
+            "file:/opt/loomai/config/ai-actions.yml", "file:/opt/loomai/config/ai-entity-config.yml",
+            "file:/opt/loomai/config/actions-routing.yml", "file:/opt/loomai/config/ai-prompt-config.json",
+            "file:/opt/loomai/config/ai-knowledge-source-config.json", "file:/opt/loomai/config/ai-shell-config.json",
+            "file:/opt/loomai/config/ai-marketplace-dataset-config.json", "file:/opt/loomai/config/deployment-manifest.json")
+            : artifactService.toBundleSummary(version);
         JsonNode manifest = readJson(version.getManifestJson());
         String aiFabricFrameworkVersion = requireReleaseMetadata(
             "aiFabricFrameworkVersion",
@@ -394,7 +420,7 @@ public class RailwayProvisioningPlanService {
             JsonNode compiled = assistance.path("compiled");
             String hash = assistance.path("contentHash").asText();
             compiler.verifyCompiled(compiled, hash);
-            boolean artifactDelivery = com.ai.fabric.platform.backend.deployment.specialist.SpecialistBundleDelivery
+            boolean artifactDelivery = !customerHosted && com.ai.fabric.platform.backend.deployment.specialist.SpecialistBundleDelivery
                 .requiresArtifact(behaviorConfig, objectMapper);
             runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_SPECIALIST_ASSISTANCE_BUNDLE_BASE64", artifactDelivery ? "" :
                 java.util.Base64.getEncoder().encodeToString(compiler.serialized(compiled).getBytes(java.nio.charset.StandardCharsets.UTF_8))));
@@ -428,8 +454,9 @@ public class RailwayProvisioningPlanService {
             var configuration = behaviorConfig.path("workflowAssistance");
             var compiler = new com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler(objectMapper);
             compiler.verifyCompiled(configuration.path("compiled"), configuration.path("contentHash").asText());
-            runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKFLOW_ASSISTANCE_BUNDLE_BASE64", ""));
-            runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKFLOW_ASSISTANCE_BUNDLE_URL", artifactService.workflowAssistanceArtifactUrl(version)));
+            runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKFLOW_ASSISTANCE_BUNDLE_BASE64", customerHosted
+                ? java.util.Base64.getEncoder().encodeToString(compiler.serialized(configuration.path("compiled")).getBytes(java.nio.charset.StandardCharsets.UTF_8)) : ""));
+            runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKFLOW_ASSISTANCE_BUNDLE_URL", customerHosted ? "" : artifactService.workflowAssistanceArtifactUrl(version)));
             runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKFLOW_ASSISTANCE_BUNDLE_HASH", configuration.path("contentHash").asText()));
             runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_MANIFESTS_ENABLED", "true"));
         } else {
@@ -709,8 +736,21 @@ public class RailwayProvisioningPlanService {
                 connectorBaseUrl
             ));
         }
-        addRuntimeProviderEnv(runtimeEnv, deployment, providerConfig, entityConfig);
-        addDocumentKnowledgeEnv(runtimeEnv, deployment, marketplaceDatasetConfig, targetProfileId);
+        if (customerHosted) {
+            runtimeEnv.add(new RailwayEnvVarSummary("AI_PROVIDERS_LLM_PROVIDER", "openai"));
+            runtimeEnv.add(new RailwayEnvVarSummary("AI_PROVIDERS_EMBEDDING_PROVIDER", "openai"));
+            runtimeEnv.add(new RailwayEnvVarSummary("AI_VECTOR_DB_TYPE", "lucene"));
+            runtimeEnv.add(new RailwayEnvVarSummary("OPENAI_ENABLED", "true"));
+            runtimeEnv.add(new RailwayEnvVarSummary("AI_PROVIDERS_ENABLE_FALLBACK", "false"));
+            runtimeEnv.add(new RailwayEnvVarSummary("AI_SERVICE_FEATURES_ENABLE_GENERATION", "true"));
+            runtimeEnv.add(new RailwayEnvVarSummary("AI_SERVICE_FEATURES_ENABLE_EMBEDDINGS", "true"));
+            addOpenAiEnv(runtimeEnv, deployment, providerConfig, "openai", "openai",
+                resolveVectorDimensions(entityConfig, "openai", "lucene"), true);
+            addPurposeSpecificLlmEnv(runtimeEnv, providerConfig);
+        } else {
+            addRuntimeProviderEnv(runtimeEnv, deployment, providerConfig, entityConfig);
+        }
+        addDocumentKnowledgeEnv(runtimeEnv, deployment, marketplaceDatasetConfig, targetProfileId, customerHosted);
         addRuntimeConnectorAuthEnv(runtimeEnv, deployment, securityConfig);
         addRuntimeMcpGatewayEnv(runtimeEnv, deployment, actionsConfig, targetProfileId);
         addRuntimeWebhookTargetEnv(runtimeEnv, actionsConfig);
@@ -738,7 +778,7 @@ public class RailwayProvisioningPlanService {
             knowledgeSourceConfig,
             marketplaceDatasetConfig
         );
-        addRuntimeIngressAuthEnv(runtimeEnv, deployment, securityConfig);
+        if (!customerHosted) addRuntimeIngressAuthEnv(runtimeEnv, deployment, securityConfig);
         addManagedDependencyEnvironment(runtimeEnv, dependencyEnvironment.runtime());
         if (customerIngestion.enabled()) {
             runtimeEnv.add(new RailwayEnvVarSummary(
@@ -802,7 +842,7 @@ public class RailwayProvisioningPlanService {
                 "true"
             ));
         }
-        addRuntimePublicTokenValidationEnv(runtimeEnv, securityConfig);
+        addRuntimePublicTokenValidationEnv(runtimeEnv, securityConfig, customerHosted);
         runtimeEnv.add(new RailwayEnvVarSummary(
             "AI_FABRIC_RUNTIME_AUTHZ_MODE",
             ManagedDeploymentProfileCatalog.resolveAuthzMode(securityConfig)
@@ -821,7 +861,7 @@ public class RailwayProvisioningPlanService {
 
         List<RailwayEnvVarSummary> connectorEnv = new ArrayList<>();
         connectorEnv.add(new RailwayEnvVarSummary("REST_CONNECTOR_ROUTING_CONFIG_LOCATION", artifactUrls.routing()));
-        addConnectorProfileEnv(connectorEnv, providerConfig, runtimeBaseUrl, securityConfig);
+        addConnectorProfileEnv(connectorEnv, providerConfig, runtimeBaseUrl, securityConfig, customerHosted);
         if (ManagedDeploymentProfileCatalog.connectorApiKeyEnabled(securityConfig)) {
             connectorEnv.add(new RailwayEnvVarSummary(
                 "CONNECTOR_API_KEY",
@@ -839,7 +879,10 @@ public class RailwayProvisioningPlanService {
             deskSupportTicketConfiguration.connectorEnvironment(deployment, version, targetProfileId)
                 .forEach((key, value) -> connectorEnv.add(new RailwayEnvVarSummary(key, value)));
         }
-        addConnectorSecretEnv(connectorEnv, routingConfig, marketplaceDatasetConfig);
+        if (customerHosted) {
+            for (String ref : com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedPolicy.placeholders(routingConfig, marketplaceDatasetConfig))
+                connectorEnv.add(new RailwayEnvVarSummary(ref, "${" + ref + "}"));
+        } else addConnectorSecretEnv(connectorEnv, routingConfig, marketplaceDatasetConfig);
         if (externalHttpIntegration || conversationHandoverEnabled) {
             String connectorDatabaseRole = integrationConnectorDatabaseRole(deployment.getId());
             connectorEnv.add(new RailwayEnvVarSummary("AI_FABRIC_RUNTIME_INTERNAL_BASE_URL", runtimeBaseUrl));
@@ -897,7 +940,7 @@ public class RailwayProvisioningPlanService {
                 ));
             }
         }
-        addShopifyBridgeConnectorEnv(connectorEnv, deployment);
+        if (!customerHosted) addShopifyBridgeConnectorEnv(connectorEnv, deployment);
         addCorsEnv(connectorEnv, securityConfig);
         addManagedDependencyEnvironment(connectorEnv, dependencyEnvironment.connector());
 
@@ -912,8 +955,8 @@ public class RailwayProvisioningPlanService {
             connectorEnv
         );
 
-        RailwayServicePlanSummary vectorizationRunner = buildVectorizationRunnerPlan(deployment);
-        RailwayServicePlanSummary embeddingWorker = buildDedicatedEmbeddingWorkerPlan(deployment, providerConfig);
+        RailwayServicePlanSummary vectorizationRunner = customerHosted ? null : buildVectorizationRunnerPlan(deployment);
+        RailwayServicePlanSummary embeddingWorker = customerHosted ? null : buildDedicatedEmbeddingWorkerPlan(deployment, providerConfig);
 
         boolean managedVectorProvisioningEnabled = ManagedDeploymentProfileCatalog.managedVectorProvisioningRequested(providerConfig);
         List<RailwayProvisioningStepSummary> steps = new ArrayList<>();
@@ -1135,7 +1178,7 @@ public class RailwayProvisioningPlanService {
     private void addDocumentKnowledgeEnv(List<RailwayEnvVarSummary> runtimeEnv,
                                          DeploymentEntity deployment,
                                          JsonNode marketplaceDatasetConfig,
-                                         String targetProfileId) {
+                                         String targetProfileId, boolean customerHosted) {
         if (marketplaceDatasetConfig == null || !marketplaceDatasetConfig.path("datasets").isArray()) {
             return;
         }
@@ -1148,7 +1191,7 @@ public class RailwayProvisioningPlanService {
         if (documentDatasets.isEmpty()) {
             return;
         }
-        if (deploymentProviderResourceHandleRepository == null) {
+        if (!customerHosted && deploymentProviderResourceHandleRepository == null) {
             throw new IllegalStateException("Document storage resource bindings are unavailable.");
         }
 
@@ -1172,15 +1215,15 @@ public class RailwayProvisioningPlanService {
             }
         }
 
-        DeploymentProviderResourceHandleEntity binding = new DeploymentDocumentBindingResolver(
+        DeploymentProviderResourceHandleEntity binding = customerHosted ? null : new DeploymentDocumentBindingResolver(
             deploymentProviderResourceHandleRepository, null, objectMapper
         ).resolve(deployment.getId(), targetProfileId, bindingRef);
-        JsonNode safeBinding = readJson(binding.getMetadataJson());
+        JsonNode safeBinding = customerHosted ? objectMapper.createObjectNode().put("connectorType", connectorType) : readJson(binding.getMetadataJson());
         if (!connectorType.equalsIgnoreCase(safeBinding.path("connectorType").asText(""))) {
             throw new IllegalStateException("Document storage connector type does not match its binding.");
         }
 
-        String secretKey = DeploymentDocumentStorageBindingService.secretKey(
+        String secretKey = customerHosted ? "CUSTOMER_DOCUMENTS" : DeploymentDocumentStorageBindingService.secretKey(
             deployment.getId(),
             binding.getTargetProfileId()
         );
@@ -1192,9 +1235,22 @@ public class RailwayProvisioningPlanService {
             writeJson(datasetHandleRefs)
         ));
         runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_CONNECTOR_TYPE", connectorType));
-        runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_BINDING_REF", binding.getId()));
+        runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_BINDING_REF", customerHosted ? bindingRef : binding.getId()));
 
         addDocumentPolicyEnv(runtimeEnv, policy);
+        if (customerHosted) {
+            if (DeploymentDocumentStorageBindingService.S3_CONNECTOR.equals(connectorType)) {
+                for (String suffix : List.of("ENDPOINT", "REGION", "BUCKET", "ACCESS_KEY", "SECRET_KEY", "ALLOWED_ENDPOINT_HOST"))
+                    runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_" + suffix, "${CUSTOMER_DOCUMENTS_S3_" + suffix + "}"));
+                runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_PREFIX", "${CUSTOMER_DOCUMENTS_S3_PREFIX}"));
+                runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_SESSION_TOKEN", "${CUSTOMER_DOCUMENTS_S3_SESSION_TOKEN}"));
+                runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_PATH_STYLE_ACCESS", "${CUSTOMER_DOCUMENTS_S3_PATH_STYLE_ACCESS}"));
+                runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_OBJECT_VERSIONING_AVAILABLE", "${CUSTOMER_DOCUMENTS_S3_OBJECT_VERSIONING_AVAILABLE}"));
+            } else if (DeploymentDocumentStorageBindingService.MOUNTED_CONNECTOR.equals(connectorType)) {
+                runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_MOUNTED_ROOT", "/customer-documents"));
+            } else throw new RailwayProvisioningConfigurationException("CUSTOMER_HOSTED_DOCUMENT_CONNECTOR_NOT_SUPPORTED");
+            return;
+        }
         if (DeploymentDocumentStorageBindingService.S3_CONNECTOR.equals(connectorType)) {
             requireDocumentSecret(secretKey + "_ENDPOINT");
             requireDocumentSecret(secretKey + "_REGION");
@@ -1552,8 +1608,14 @@ public class RailwayProvisioningPlanService {
                               String llmProvider,
                               String embeddingProvider,
                               int vectorDimensions) {
+        addOpenAiEnv(runtimeEnv, deployment, providerConfig, llmProvider, embeddingProvider, vectorDimensions, false);
+    }
+
+    private void addOpenAiEnv(List<RailwayEnvVarSummary> runtimeEnv, DeploymentEntity deployment,
+            JsonNode providerConfig, String llmProvider, String embeddingProvider, int vectorDimensions, boolean customerHosted) {
         runtimeEnv.add(new RailwayEnvVarSummary("AI_PROVIDERS_OPENAI_ENABLED", "true"));
-        addResolvedSingleSecretEnv(
+        if (customerHosted) runtimeEnv.add(new RailwayEnvVarSummary("AI_PROVIDERS_OPENAI_API_KEY", "${OPENAI_API_KEY}"));
+        else addResolvedSingleSecretEnv(
             runtimeEnv,
             deployment,
             "OPENAI_API_KEY",
@@ -1588,7 +1650,8 @@ public class RailwayProvisioningPlanService {
                 vectorDimensions
             );
             addOptionalEnv(runtimeEnv, "AI_PROVIDERS_OPENAI_EMBEDDING_BASE_URL", ManagedDeploymentProfileCatalog.openAiEmbeddingBaseUrl(providerConfig));
-            addResolvedSingleSecretEnv(
+            if (customerHosted) runtimeEnv.add(new RailwayEnvVarSummary("AI_PROVIDERS_OPENAI_EMBEDDING_API_KEY", "${OPENAI_API_KEY}"));
+            else addResolvedSingleSecretEnv(
                 runtimeEnv,
                 deployment,
                 "OPENAI_API_KEY",
@@ -2246,8 +2309,8 @@ public class RailwayProvisioningPlanService {
         }
     }
 
-    private void addRuntimePublicTokenValidationEnv(List<RailwayEnvVarSummary> runtimeEnv, JsonNode securityConfig) {
-        if (!platformSecretService.isSecretPresent(RUNTIME_PUBLIC_TOKEN_SIGNING_KEY_SECRET)
+    private void addRuntimePublicTokenValidationEnv(List<RailwayEnvVarSummary> runtimeEnv, JsonNode securityConfig, boolean customerHosted) {
+        if ((!customerHosted && !platformSecretService.isSecretPresent(RUNTIME_PUBLIC_TOKEN_SIGNING_KEY_SECRET))
             || !ManagedDeploymentProfileCatalog.publicRuntimeRequested(securityConfig)) {
             return;
         }
@@ -2346,7 +2409,7 @@ public class RailwayProvisioningPlanService {
     private void addConnectorProfileEnv(List<RailwayEnvVarSummary> connectorEnv,
                                         JsonNode providerConfig,
                                         String runtimeBaseUrl,
-                                        JsonNode securityConfig) {
+                                        JsonNode securityConfig, boolean customerHosted) {
         boolean runtimeProxyEnabled = ManagedDeploymentProfileCatalog.connectorRuntimeProxyEnabled(providerConfig);
         connectorEnv.add(new RailwayEnvVarSummary(
             "REST_CONNECTOR_RUNTIME_PROXY_ENABLED",
@@ -2360,7 +2423,7 @@ public class RailwayProvisioningPlanService {
             "REST_CONNECTOR_RUNTIME_PROXY_TIMEOUT_MS",
             Integer.toString(provisioningProperties.runtimeProxyTimeoutMs())
         ));
-        if (platformSecretService.isSecretPresent(RUNTIME_TRUSTED_BACKEND_SECRET)) {
+        if (customerHosted || platformSecretService.isSecretPresent(RUNTIME_TRUSTED_BACKEND_SECRET)) {
             connectorEnv.add(new RailwayEnvVarSummary(
                 "REST_CONNECTOR_RUNTIME_PROXY_API_KEY",
                 "${secret:" + RUNTIME_TRUSTED_BACKEND_SECRET + "}"

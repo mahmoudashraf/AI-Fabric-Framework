@@ -36,7 +36,7 @@ import { RevisionsPage } from '../pages/RevisionsPage'
 import { useDeploymentWorkspace } from '../workspace/DeploymentWorkspaceContext'
 import { useBrainEditor, useBrainWorkspace } from './BrainWorkspaceContext'
 import { BrainCustomerReleaseTasks } from './BrainCustomerReleaseTasks'
-import { brainPath } from './brainNavigation'
+import { brainPath, brainTargetVisible } from './brainNavigation'
 import { BrainReleaseVersions } from './BrainReleaseVersions'
 import { environmentLabel, releaseInProgress, targetReleaseState } from './brainReleasePresentation'
 import { buildChangePreview, configurationFieldChanges, previewHeadline, sectionPreviewBaseline, type PreviewBaseline } from './brainChangePreview'
@@ -44,6 +44,7 @@ import { BrainChangeComparison } from './BrainChangeComparison'
 import { environmentAllowed, stagingOnly } from '../developer/deploymentPolicy'
 import { BrainSetupChecks } from './BrainSetupChecks'
 import { useBrainSetupChecks } from './setupChecks'
+import { CustomerHostedBrainExport } from './CustomerHostedBrainExport'
 
 const sections = [
   ['actionsConfig', 'AI capabilities', 'actions'],
@@ -211,6 +212,7 @@ function UpdatesWorkspace() {
   const access = selectedDeploymentId === brainId ? workspace?.access : null
   const canEdit = access?.canEdit ?? false
   const canOperate = access?.canOperate ?? false
+  const canAdmin = access?.canAdmin === true
   const auth = usePlatformAuth()
   const customer = auth.session?.role === 'CUSTOMER_ADMIN'
   const navigate = useNavigate()
@@ -219,10 +221,13 @@ function UpdatesWorkspace() {
   const requestedPanel = new URLSearchParams(location.search).get('panel')
   const staging = targetProfile?.environmentName === 'staging'
   const production = targetProfile?.environmentName === 'production'
+  const customerHosted = targetProfile?.providerType === 'CUSTOMER_HOSTED_COMPOSE'
+  const canOperateManagedTarget = canOperate && !customerHosted
   const panelUnavailable = customer && Boolean(requestedPanel && (
     (['connections', 'assignment'].includes(requestedPanel) && !staging)
+    || (customerHosted && ['connections', 'promotion'].includes(requestedPanel))
     || (requestedPanel === 'promotion' && (!production || stagingOnly(policy)))))
-  const view = requestedPanel && ['history', 'versions', 'technical'].includes(requestedPanel) ? requestedPanel
+  const view = requestedPanel && ['history', 'versions', 'technical', 'customer-hosted'].includes(requestedPanel) ? requestedPanel
     : customer && !panelUnavailable && requestedPanel && ['connections', 'assignment', 'promotion'].includes(requestedPanel)
       ? requestedPanel : 'review'
   const changeView = (next: string) => {
@@ -254,7 +259,7 @@ function UpdatesWorkspace() {
   const verification = useQuery({ queryKey: ['deployment-verification-runs', brainId], queryFn: () => fetchDeploymentVerificationRuns(brainId), enabled: Boolean(brainId),
     refetchInterval: () => releases.data?.some(updatesReleaseInProgress) ? 3000 : false })
   const targetContext = useQuery({ queryKey: ['brain-updates-target', brainId, targetProfileId, target?.releaseId],
-    queryFn: () => fetchDeploymentTargetContext(target!), enabled: Boolean(target) })
+    queryFn: () => fetchDeploymentTargetContext(target!), enabled: Boolean(target) && !customerHosted })
   const appliedVersionId = appliedRelease?.deploymentVersionId ?? null
   const appliedManifest = useQuery({ queryKey: ['deployment-version-manifest', brainId, appliedVersionId],
     queryFn: () => fetchDeploymentVersionManifest(brainId, appliedVersionId!), enabled: Boolean(appliedVersionId) })
@@ -269,8 +274,9 @@ function UpdatesWorkspace() {
     queryFn: () => fetchCompatibleDeploymentSourceArtifacts(brainId, candidate!.id), enabled: Boolean(candidate && canOperate) })
   const destinations = useQuery({ queryKey: ['brain-target-options', brainId, auth.session?.role],
     queryFn: () => customer ? fetchDeploymentTargetOptions(brainId) : fetchDeploymentTargetProfiles() })
-  const allowedDestinations = (destinations.data ?? []).filter(item => environmentAllowed(policy, item.environmentName))
-  const productionDestinations = allowedDestinations.filter(item => item.active && item.environmentName === 'production')
+  const allowedDestinations = (destinations.data ?? []).filter(item => environmentAllowed(policy, item.environmentName)
+    && brainTargetVisible(item, brainId, selectedDeploymentId === brainId ? selectedDeploymentSummary?.binding : null))
+  const productionDestinations = allowedDestinations.filter(item => item.active && item.environmentName === 'production' && item.providerType !== 'CUSTOMER_HOSTED_COMPOSE')
   const sourceRequired = customer || candidate?.sourceCapabilityManifestRequired === true
   const selectedSource = sources.data?.find(item => item.id === sourceArtifactId) ?? null
   const targetReleases = (releases.data ?? []).filter(item => item.targetProfileId === targetProfileId).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -296,7 +302,7 @@ function UpdatesWorkspace() {
   const exactManifest = (value: unknown, versionId: string) => record(value) && value.deploymentId === brainId && value.versionId === versionId
   const candidateReady = Boolean(candidate && candidateManifest.isSuccess && exactManifest(candidateManifest.data, candidate.id))
   const canPublish = canEdit && draft.isSuccess && versions.isSuccess && releases.isSuccess && !inProgress
-  const canApply = canOperate && candidateReady && targetReady && releases.isSuccess && !inProgress
+  const canApply = canOperateManagedTarget && candidateReady && targetReady && releases.isSuccess && !inProgress
     && !appliedEvidenceMissing && (!appliedVersionId || (appliedManifest.isSuccess && exactManifest(appliedManifest.data, appliedVersionId)))
     && sources.isSuccess && (!sourceArtifactId || Boolean(selectedSource)) && (!sourceRequired || Boolean(selectedSource))
 
@@ -363,12 +369,12 @@ function UpdatesWorkspace() {
     setError(null)
     setReview({ mode, draftStamp: draftStamp(draft.data), confirmed: false, versionId, appliedReleaseId: appliedRelease?.id ?? null })
   }
-  const continueApply = Boolean(continuation && continuation.id !== appliedVersionId && canOperate)
+  const continueApply = Boolean(continuation && continuation.id !== appliedVersionId && canOperateManagedTarget)
   const primaryLabel = continueApply ? `Review & apply ${continuation!.versionLabel}` : 'Review & publish version'
   const editor = {
     dirty: false, busy,
     canSave: continueApply ? canOperate && targetReady && !inProgress : canPublish && !publishedMatchesDraft,
-    save: !review && !versionDetail && !detail && (canEdit || canOperate) ? () => { setSelectedVersion(null); openReview(continueApply ? 'apply' : 'publish-update', continuation?.id) } : undefined,
+    save: !review && !versionDetail && !detail && (canEdit || canOperateManagedTarget) ? () => { setSelectedVersion(null); openReview(continueApply ? 'apply' : customerHosted ? 'publish-only' : 'publish-update', continuation?.id) } : undefined,
     discard: () => navigate(href('responses')), primaryLabel, secondaryLabel: 'Back to editing',
     message: inProgress ? `Release in progress: ${inProgress.currentStepDescription ?? inProgress.status}`
       : latestRelease?.status === 'APPLIED_VERIFIED' && published?.id === latestRelease.deploymentVersionId
@@ -378,7 +384,7 @@ function UpdatesWorkspace() {
           : `Shared draft r${draft.data?.revisionNumber ?? '—'} saved · ${environment} unchanged.`, error,
   }
   const customerTask = customer && ['connections', 'assignment', 'promotion'].includes(view)
-  useBrainEditor(customerTask ? null : ['history', 'versions', 'technical'].includes(view) ? { dirty: false, busy, message: `${environment} · ${view === 'versions' ? 'Published versions' : view === 'technical' ? 'Technical version tools' : 'Update activity'}` } : editor)
+  useBrainEditor(customerTask || view === 'customer-hosted' ? null : ['history', 'versions', 'technical'].includes(view) ? { dirty: false, busy, message: `${environment} · ${view === 'versions' ? 'Published versions' : view === 'technical' ? 'Technical version tools' : 'Update activity'}` } : editor)
 
   const filteredHistory = targetReleases.filter(item => !search || [item.id, item.deploymentVersionId, item.status, item.currentStepDescription ?? ''].some(value => value.toLowerCase().includes(search.toLowerCase())))
   const visibleHistory = filteredHistory.slice(page * 6, page * 6 + 6)
@@ -407,7 +413,7 @@ function UpdatesWorkspace() {
   }
   const versionGrid = (all = false) => <BrainReleaseVersions versions={versions.data ?? []} profiles={allowedDestinations}
     releases={releases.data ?? []} evidenceReady={releases.isSuccess && destinations.isSuccess} selectedTargetId={targetProfileId}
-    selectedVersionId={candidate?.id} all={all} busy={busy || Boolean(inProgress)} canOperate={canOperate}
+    selectedVersionId={candidate?.id} all={all} busy={busy || Boolean(inProgress)} canOperate={canOperateManagedTarget}
     onReview={reviewVersion} onDetails={version => { setSelectedVersion(version); setVersionDetail(true); setError(null) }}
     onActivity={() => changeView('history')} />
   const currentReleaseState = targetReleaseState(releases.data ?? [], targetProfileId)
@@ -423,10 +429,10 @@ function UpdatesWorkspace() {
 
   return <Box data-brain-updates sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, minWidth: 0,
     '& td, & th': { overflowWrap: 'anywhere' } }}>
-    <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1} sx={{ flexShrink: 0, mb: 2 }}>
+    <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1} sx={{ flexShrink: 0, mb: 2, flexWrap: view === 'customer-hosted' ? 'wrap' : undefined }}>
       <Stack direction="row" alignItems="center" gap={1}>
         {view !== 'review' && <Tooltip title="Back to update review"><IconButton aria-label="Back to update review" disabled={busy} onClick={() => changeView('review')}><ArrowBackRounded /></IconButton></Tooltip>}
-        <Typography component="h1" sx={{ fontSize: 26, fontWeight: 650, lineHeight: 1.3 }}>{customerTask ? view === 'promotion' ? 'Promote tested staging' : view === 'assignment' ? 'Connect Engage app' : 'Required connections' : view === 'history' ? 'Update activity' : view === 'technical' ? 'Technical version tools' : 'Updates'}</Typography>
+        <Typography component="h1" sx={{ fontSize: 26, fontWeight: 650, lineHeight: 1.3 }}>{view === 'customer-hosted' ? 'Run on your infrastructure' : customerTask ? view === 'promotion' ? 'Promote tested staging' : view === 'assignment' ? 'Connect Engage app' : 'Required connections' : view === 'history' ? 'Update activity' : view === 'technical' ? 'Technical version tools' : 'Updates'}</Typography>
       </Stack>
       <Stack direction="row" gap={0.5}>
         {view !== 'history' && <Button startIcon={<HistoryRounded />} disabled={busy} onClick={() => changeView('history')}>Activity</Button>}
@@ -441,10 +447,11 @@ function UpdatesWorkspace() {
     <Box sx={{ minHeight: 0, overflow: 'auto', flex: 1, display: 'flex', flexDirection: 'column' }}>
       <Stack spacing={1.5} sx={{ minHeight: 0, flex: 1 }}>
         {queryError && <Alert severity="error">{errorMessage(queryError)}</Alert>}
-        {panelUnavailable && <Alert severity="warning">The requested release task belongs to a different environment. Select the matching environment above; no release operation was started.</Alert>}
-        {!targetReady && destinations.isSuccess && <Alert severity="info">Select an authorized active target in the workspace before updating. The shared draft can still be published as a version.</Alert>}
+        {panelUnavailable && <Alert severity="warning">{customerHosted ? 'Installation and verification for this customer-managed target use Run on your infrastructure. No managed release operation was started.' : 'The requested release task belongs to a different environment. Select the matching environment above; no release operation was started.'}</Alert>}
+        {customerHosted && view !== 'customer-hosted' && <Alert severity="info" action={<Button onClick={() => changeView('customer-hosted')}>Run on your infrastructure</Button>}>Container installation and updates are customer-managed. Use the pinned bundle and connection verification; Console runtime, indexing and administration proxies are not used for this host.</Alert>}
+        {view !== 'customer-hosted' && !targetReady && destinations.isSuccess && <Alert severity="info">Select an authorized active target in the workspace before updating. The shared draft can still be published as a version.</Alert>}
         {appliedEvidenceMissing && <Alert severity="warning">An applied release exists, but the workspace could not resolve its target evidence. Refresh before publishing an update.</Alert>}
-        {access && !canEdit && !canOperate && <Alert severity="info">Read-only access. Publishing requires editor access; updating and verification require operator access.</Alert>}
+        {view !== 'customer-hosted' && access && !canEdit && !canOperate && <Alert severity="info">Read-only access. Publishing requires editor access; updating and verification require operator access.</Alert>}
         {notice && <Alert severity="info" onClose={() => setNotice('')}>{notice}</Alert>}
         {error && <Alert severity="error" onClose={() => setError(null)}>{error}</Alert>}
         {latestRelease && latestRelease.status !== 'APPLIED_VERIFIED' && <Alert severity={statusColor(latestRelease.status) === 'error' ? 'error' : latestRelease.status === 'APPLIED_VERIFICATION_FAILED' ? 'warning' : 'info'}>
@@ -453,21 +460,24 @@ function UpdatesWorkspace() {
             {latestRelease.errorMessage && <Typography variant="body2">{latestRelease.errorMessage}</Typography>}
             <Typography variant="caption">Release {latestRelease.id} / Verification: {latestRelease.verificationStatus}</Typography>
             <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
-              {['FAILED', 'PRE_APPLY_BLOCKED'].includes(latestRelease.status) && canOperate && <Button size="small" startIcon={<RefreshRounded />} disabled={busy || Boolean(inProgress)} onClick={() => {
+              {['FAILED', 'PRE_APPLY_BLOCKED'].includes(latestRelease.status) && canOperateManagedTarget && <Button size="small" startIcon={<RefreshRounded />} disabled={busy || Boolean(inProgress)} onClick={() => {
                 const version = versions.data?.find(item => item.id === latestRelease.deploymentVersionId)
                 if (version) reviewVersion(version, latestRelease.sourceArtifactId ?? '')
                 else setError('The published version is unavailable. Refresh version history before retrying.')
               }}>Retry published version</Button>}
-              {canOperate && ['APPLIED_VERIFIED', 'APPLIED_VERIFICATION_FAILED'].includes(latestRelease.status) && <Button size="small" startIcon={<CheckCircleOutlineRounded />} disabled={busy || Boolean(inProgress)} onClick={() => {
+              {canOperateManagedTarget && ['APPLIED_VERIFIED', 'APPLIED_VERIFICATION_FAILED'].includes(latestRelease.status) && <Button size="small" startIcon={<CheckCircleOutlineRounded />} disabled={busy || Boolean(inProgress)} onClick={() => {
                 if (window.confirm(`Run verification for ${environment} (${targetProfileId}), release ${latestRelease.id}?`)) verify.mutate(latestRelease.id)
               }}>Run verification again</Button>}
-              {canOperate && latestRelease.provisioningStatus === 'AWAITING_CONFIRMATION' && releases.data?.[0]?.id === latestRelease.id && <Button size="small" startIcon={<RefreshRounded />} disabled={busy} onClick={() => reconcile.mutate()}>Reconcile activation</Button>}
+              {canOperateManagedTarget && latestRelease.provisioningStatus === 'AWAITING_CONFIRMATION' && releases.data?.[0]?.id === latestRelease.id && <Button size="small" startIcon={<RefreshRounded />} disabled={busy} onClick={() => reconcile.mutate()}>Reconcile activation</Button>}
             </Stack>
           </Stack>
         </Alert>}
         {customerTask ? !targetReady || (view === 'promotion' ? !production : !staging)
           ? <Alert severity="warning">Choose the matching environment in the Smart Brain header to continue this release task.</Alert>
           : <BrainCustomerReleaseTasks session={auth.session!} section={view as 'connections' | 'assignment' | 'promotion'} canEdit={canEdit} canOperate={canOperate} />
+        : view === 'customer-hosted' ? <CustomerHostedBrainExport brainId={brainId} targetProfileId={targetProfileId}
+          environment={targetProfile?.environmentName ?? selectedDeploymentSummary?.environment} policy={policy} customerId={selectedDeploymentSummary?.binding?.customerId}
+          canOperate={canAdmin} initialVersionId={selectedVersion?.id ?? appliedVersionId} />
         : view === 'technical' ? <Box sx={{ overflow: 'auto', minHeight: 0 }}><RevisionsPage scope={{ brainId, targetProfileId }} /></Box>
         : view === 'versions' ? versionGrid(true)
         : view === 'review' ? <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1.3fr) minmax(0, 1fr)' }, gap: 3, flex: 1, minHeight: 0 }}>
@@ -502,22 +512,23 @@ function UpdatesWorkspace() {
             {versions.isLoading && <LinearProgress aria-label="Loading published versions" />}
             {versions.isSuccess && versionGrid()}
             <Button size="small" sx={{ alignSelf: 'flex-start' }} disabled={busy} onClick={() => changeView('versions')}>All versions</Button>
+            <Button size="small" startIcon={<RocketLaunchRounded />} sx={{ alignSelf: 'flex-start' }} disabled={busy} onClick={() => changeView('customer-hosted')}>Run on your infrastructure</Button>
             {destinations.isError && <Alert severity="warning">Environment states unavailable: {errorMessage(destinations.error)}</Alert>}
             <Stack spacing={1} sx={{ borderTop: 1, borderColor: 'divider', pt: 1.5 }}>
               <Typography component="h2" fontSize={17} fontWeight={650}>{environment}</Typography>
               <Typography variant="body2">{releases.isError || appliedEvidenceMissing ? 'Applied version unavailable' : releases.isPending ? 'Loading applied version...' : appliedVersionId ? `Applied ${versions.data?.find(item => item.id === appliedVersionId)?.versionLabel ?? appliedVersionId}` : 'No version applied'}</Typography>
-              <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{targetContext.data?.runtimeBaseUrl ?? (targetContext.isError ? 'Runtime address unavailable' : targetReady ? 'No runtime address confirmed' : 'Choose an environment')}</Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>{customerHosted ? 'Customer-managed endpoint; see pinned installation details.' : targetContext.data?.runtimeBaseUrl ?? (targetContext.isError ? 'Runtime address unavailable' : targetReady ? 'No runtime address confirmed' : 'Choose an environment')}</Typography>
               <Stack direction="row" gap={1} flexWrap="wrap" useFlexGap>
-                {customer && staging && <Button size="small" disabled={busy} onClick={() => changeView('connections')}>Required connections</Button>}
-                {customer && production && (stageVerified || targetReleases.length > 0) && <Button size="small" disabled={busy} onClick={() => changeView('promotion')}>{stageVerified ? 'Promote tested staging' : 'Production workspace'}</Button>}
+                {customer && staging && !customerHosted && <Button size="small" disabled={busy} onClick={() => changeView('connections')}>Required connections</Button>}
+                {customer && production && !customerHosted && (stageVerified || targetReleases.length > 0) && <Button size="small" disabled={busy} onClick={() => changeView('promotion')}>{stageVerified ? 'Promote tested staging' : 'Production workspace'}</Button>}
                 {latestRelease?.status === 'APPLIED_VERIFIED' && latestRelease.verificationStatus === 'PASSED' && <>
-                  <Button size="small" component={RouterLink} to={`${href('try')}&releaseId=${encodeURIComponent(latestRelease.id)}`}>Try your AI</Button>
+                  {!customerHosted && <Button size="small" component={RouterLink} to={`${href('try')}&releaseId=${encodeURIComponent(latestRelease.id)}`}>Try your AI</Button>}
                   {customer && staging && <Button size="small" onClick={() => changeView('assignment')}>Connect Engage app</Button>}
                 </>}
-                {customer && staging && (stageVerified || productionExists) && productionDestinations.length > 0 && <Button size="small" component={RouterLink}
+                {customer && staging && !customerHosted && (stageVerified || productionExists) && productionDestinations.length > 0 && <Button size="small" component={RouterLink}
                   to={productionDestinations.length === 1 ? `${brainPath(brainId, 'updates', productionDestinations[0].id)}&panel=promotion`
                     : `/deployments?${new URLSearchParams({ view: 'setup', deploymentId: brainId, step: 'production' })}`} disabled={busy}>{stageVerified ? 'Review go-live' : 'Production workspace'}</Button>}
-                {canOperate && appliedRelease?.status === 'APPLIED_VERIFIED' && <Button size="small" startIcon={<CheckCircleOutlineRounded />} disabled={busy || Boolean(inProgress)} onClick={() => {
+                {canOperateManagedTarget && appliedRelease?.status === 'APPLIED_VERIFIED' && <Button size="small" startIcon={<CheckCircleOutlineRounded />} disabled={busy || Boolean(inProgress)} onClick={() => {
                   if (window.confirm(`Run verification for ${environment} (${targetProfileId}), release ${appliedRelease.id}?`)) verify.mutate(appliedRelease.id)
                 }}>Verify again</Button>}
               </Stack>
@@ -532,7 +543,7 @@ function UpdatesWorkspace() {
             <TableCell>Version / release</TableCell><TableCell>Update</TableCell><TableCell>Verification</TableCell><TableCell>Updated</TableCell>
           </TableRow></TableHead><TableBody>{visibleHistory.map(item => <TableRow key={item.id}>
             <TableCell><Typography variant="body2" fontWeight={600}>{versions.data?.find(version => version.id === item.deploymentVersionId)?.versionLabel ?? item.deploymentVersionId}</Typography><Typography variant="caption">{item.id}</Typography>
-              {canOperate && <Button size="small" disabled={busy || Boolean(inProgress) || !versions.data?.some(version => version.id === item.deploymentVersionId)} onClick={() => {
+              {canOperateManagedTarget && <Button size="small" disabled={busy || Boolean(inProgress) || !versions.data?.some(version => version.id === item.deploymentVersionId)} onClick={() => {
                 const version = versions.data?.find(version => version.id === item.deploymentVersionId)
                 if (version) reviewVersion(version, item.sourceArtifactId ?? '')
               }}>Review update</Button>}
@@ -613,7 +624,7 @@ function UpdatesWorkspace() {
           {review && <Button variant="contained" startIcon={review.mode === 'apply' ? <RocketLaunchRounded /> : <PublishRounded />} disabled={busy || !review.confirmed || (review.mode === 'apply' ? !canApply : !canPublish)} onClick={() => void submitReview()}>
             {busy ? 'Working...' : review.mode === 'apply' ? `Apply ${candidate?.versionLabel ?? ''} to ${environment}` : 'Publish version'}
           </Button>}
-          {versionDetail && candidate && canOperate && candidate.id !== appliedVersionId && <Button variant="contained" disabled={busy || Boolean(inProgress) || !targetReady} onClick={() => reviewVersion(candidate)}>Review & apply</Button>}
+          {versionDetail && candidate && canOperateManagedTarget && candidate.id !== appliedVersionId && <Button variant="contained" disabled={busy || Boolean(inProgress) || !targetReady} onClick={() => reviewVersion(candidate)}>Review & apply</Button>}
         </Stack>
       </Box>
     </Drawer>

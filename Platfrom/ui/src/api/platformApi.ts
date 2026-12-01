@@ -2693,7 +2693,7 @@ export type DeploymentProviderConnectivitySummary = {
   summaryMessage: string
 }
 
-export type DeploymentProviderType = 'RAILWAY_STUB' | 'RAILWAY_API' | 'COOLIFY' | string
+export type DeploymentProviderType = 'RAILWAY_STUB' | 'RAILWAY_API' | 'COOLIFY' | 'CUSTOMER_HOSTED_COMPOSE' | string
 
 export type DeploymentTargetProfileSummary = {
   id: string
@@ -6099,9 +6099,10 @@ export function fetchDeploymentSourceArtifacts(serviceName?: string) {
   return request<DeploymentSourceArtifactSummary[]>(`/api/deployment-provider/source-artifacts${suffix}`)
 }
 
-export function fetchCompatibleDeploymentSourceArtifacts(deploymentId: string, versionId: string) {
+export function fetchCompatibleDeploymentSourceArtifacts(deploymentId: string, versionId: string, signal?: AbortSignal) {
   return request<DeploymentSourceArtifactSummary[]>(
     `/api/deployments/${encodeURIComponent(deploymentId)}/versions/${encodeURIComponent(versionId)}/compatible-source-artifacts`,
+    { signal },
   )
 }
 
@@ -6424,8 +6425,8 @@ export function createDeploymentBundleImport(payload: DeploymentBundleImportRequ
   })
 }
 
-export function fetchDeploymentVersions(deploymentId: string) {
-  return request<DeploymentVersionSummary[]>(`/api/deployments/${deploymentId}/versions`)
+export function fetchDeploymentVersions(deploymentId: string, signal?: AbortSignal) {
+  return request<DeploymentVersionSummary[]>(`/api/deployments/${deploymentId}/versions`, { signal })
 }
 
 export type ExistingVectorBindingSummary = {

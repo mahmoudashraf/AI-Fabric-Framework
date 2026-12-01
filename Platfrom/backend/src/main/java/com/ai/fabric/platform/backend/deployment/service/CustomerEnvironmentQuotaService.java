@@ -88,7 +88,8 @@ public class CustomerEnvironmentQuotaService {
             FROM deployment_provider_resource_handles h
             JOIN platform_deployments d ON d.id=h.deployment_id
             LEFT JOIN deployment_target_profiles p ON p.id=h.target_profile_id
-            WHERE d.customer_id=? AND h.status<>'DELETED' AND
+            WHERE d.customer_id=? AND h.status<>'DELETED'
+              AND (h.provider_type IS NULL OR h.provider_type<>'CUSTOMER_HOSTED_COMPOSE') AND
             """ + OWNED_KIND + """
             UNION ALL
             SELECT d.id, d.name, r.target_profile_id, p.environment_name,
@@ -96,6 +97,7 @@ public class CustomerEnvironmentQuotaService {
             FROM platform_deployment_releases r JOIN platform_deployments d ON d.id=r.deployment_id
             LEFT JOIN deployment_target_profiles p ON p.id=r.target_profile_id
             WHERE d.customer_id=? AND r.target_profile_id IS NOT NULL
+              AND (r.provider_type IS NULL OR r.provider_type<>'CUSTOMER_HOSTED_COMPOSE')
               AND NOT EXISTS (SELECT 1 FROM platform_deployment_releases newer WHERE newer.deployment_id=r.deployment_id
                 AND newer.target_profile_id=r.target_profile_id AND (newer.created_at>r.created_at
                   OR (newer.created_at=r.created_at AND newer.id>r.id)))
@@ -109,6 +111,7 @@ public class CustomerEnvironmentQuotaService {
             FROM deployment_managed_dependency_graphs g JOIN platform_deployments d ON d.id=g.deployment_id
             LEFT JOIN deployment_target_profiles p ON p.id=g.target_profile_id
             WHERE d.customer_id=? AND g.status<>'RETIRED'
+              AND (p.provider_type IS NULL OR p.provider_type<>'CUSTOMER_HOSTED_COMPOSE')
             """, rs -> {
                 String dependencyState = rs.getString(6);
                 boolean resources = rs.getBoolean(5) || dependencyState != null && ownsDependencyResources(dependencyState);

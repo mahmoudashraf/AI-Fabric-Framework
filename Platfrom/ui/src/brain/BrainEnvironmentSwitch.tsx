@@ -4,8 +4,9 @@ import { Box, Button, Dialog, DialogContent, DialogTitle, IconButton, List, List
 import CloseRounded from '@mui/icons-material/CloseRounded'
 import type { DeploymentReleaseSummary, DeploymentTargetProfileSummary, DeploymentVersionSummary } from '../api/platformApi'
 import { environmentLabel, groupEnvironmentTargets, releaseInProgress, targetReleaseState } from './brainReleasePresentation'
+import { deploymentEnumLabel } from '../deploymentTerminology'
 
-export function BrainEnvironmentSwitch({ profiles, releases, versions, selectedId, unavailable, loading, disabled, onChange }: {
+export function BrainEnvironmentSwitch({ profiles, releases, versions, selectedId, unavailable, loading, disabled, onChange, emptyLabel = 'No authorized environment' }: {
   profiles: DeploymentTargetProfileSummary[]
   releases: DeploymentReleaseSummary[]
   versions: DeploymentVersionSummary[]
@@ -14,6 +15,7 @@ export function BrainEnvironmentSwitch({ profiles, releases, versions, selectedI
   loading: boolean
   disabled: boolean
   onChange: (targetId: string) => void
+  emptyLabel?: string
 }) {
   const [chooser, setChooser] = useState<string | null>(null)
   const groups = groupEnvironmentTargets(profiles)
@@ -45,16 +47,17 @@ export function BrainEnvironmentSwitch({ profiles, releases, versions, selectedI
         </ToggleButton>
       })}
     </ToggleButtonGroup>
-    {!groups.length && <Typography variant="caption" color="text.secondary">{loading ? 'Loading environments...' : unavailable ? 'Environments unavailable' : 'No authorized environment'}</Typography>}
+    {!groups.length && <Typography variant="caption" color="text.secondary">{loading ? 'Loading environments...' : unavailable ? 'Environments unavailable' : emptyLabel}</Typography>}
     {selected && (groups.find(([name]) => name === selected.environmentName)?.[1].length ?? 0) > 1 &&
       <Tooltip title={selected.name}><Button size="small" disabled={locked} onClick={() => setChooser(selected.environmentName)}>Destination details</Button></Tooltip>}
+    {selected?.providerType === 'CUSTOMER_HOSTED_COMPOSE' && <Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>{deploymentEnumLabel(selected.providerType)}: {selected.name}</Typography>}
     <Dialog open={chooser !== null} onClose={() => setChooser(null)} fullWidth maxWidth="sm" aria-labelledby="brain-target-title">
       <DialogTitle id="brain-target-title" sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>Choose {environmentLabel(chooser ?? '')} destination
         <IconButton aria-label="Close environment choices" onClick={() => setChooser(null)}><CloseRounded /></IconButton>
       </DialogTitle>
       <DialogContent dividers><List disablePadding>{profiles.filter(item => item.environmentName === chooser).map(item => <ListItemButton key={item.id}
         selected={item.id === selectedId} disabled={!item.active || locked} onClick={() => { if (!locked && item.active) { onChange(item.id); setChooser(null) } }}>
-        <ListItemText primary={item.name} secondary={item.active ? item.id : 'Inactive destination'} />
+        <ListItemText primary={item.name} secondary={item.active ? item.providerType === 'CUSTOMER_HOSTED_COMPOSE' ? `${deploymentEnumLabel(item.providerType)} | ${item.id}` : item.id : 'Inactive destination'} />
       </ListItemButton>)}</List></DialogContent>
     </Dialog>
   </Stack>

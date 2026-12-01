@@ -1,4 +1,4 @@
-import { deploymentTerm } from '../deploymentTerminology'
+import { deploymentEnumLabel, deploymentTerm } from '../deploymentTerminology'
 import CheckCircleRoundedIcon from '@mui/icons-material/CheckCircleRounded'
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded'
 import DnsRoundedIcon from '@mui/icons-material/DnsRounded'
@@ -95,7 +95,7 @@ function formatTimestamp(value: string | null | undefined): string {
 
 function profileSummary(profile: DeploymentTargetProfileSummary): string {
   const parts = [
-    profile.providerType,
+    deploymentEnumLabel(profile.providerType),
     profile.environmentName,
     profile.region,
     profile.sourceStrategy,
@@ -255,7 +255,8 @@ export function DeploymentProviderOperationsPanel({ deploymentId }: DeploymentPr
     }
   }
 
-  const renderProfileActions = (profile: DeploymentTargetProfileSummary) => (
+  const renderProfileActions = (profile: DeploymentTargetProfileSummary) => profile.providerType === 'CUSTOMER_HOSTED_COMPOSE'
+    ? <Typography variant="caption" color="text.secondary">Customer-managed installation</Typography> : (
     <Stack direction="row" spacing={1} justifyContent="flex-end" flexWrap="wrap" useFlexGap>
       <Tooltip title="Run provider preflight for this target profile">
         <span>
@@ -491,7 +492,7 @@ export function DeploymentProviderOperationsPanel({ deploymentId }: DeploymentPr
                         </Stack>
                       </TableCell>
                       <TableCell>
-                        <Chip size="small" label={profile.providerType} color={statusChipColor(profile.providerType)} variant="outlined" />
+                        <Chip size="small" label={deploymentEnumLabel(profile.providerType)} color={statusChipColor(profile.providerType)} variant="outlined" />
                       </TableCell>
                       <TableCell>
                         <Chip

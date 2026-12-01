@@ -134,6 +134,38 @@ class CustomerSelfServiceAuthorizationServiceTest {
         service.authorize("customer", request(Operation.APPLY));
     }
 
+    @Test void ownedCustomerHostedReadsAndAppConfigurationDoNotPretendToBeTrustedFleetPlacement() {
+        var target = new DeploymentTargetProfileEntity(); target.setId("customer-host"); target.setActive(true);
+        target.setEnvironmentName("staging");
+        target.setProviderType(com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE);
+        target.setProviderConfigJson("""
+            {"customerHosted":{"contract":"loomai-customer-hosted-compose-v1","deploymentId":"deployment",
+              "customerId":"customer","tenantId":"tenant","targetId":"customer-host","environment":"staging","fundingMode":"CUSTOMER_KEY"}}
+            """);
+        when(profiles.findById(target.getId())).thenReturn(Optional.of(target));
+        var read = new AuthorizationRequest(null, target.getId(), "deployment", "tenant", null,
+            Operation.READ, null, Set.of(), null, null, null);
+        assertThat(service.authorize("customer", read).context().targetProfileId()).isEqualTo("customer-host");
+        verifyNoInteractions(placement);
+        target.setProviderConfigJson(target.getProviderConfigJson().replace("\"customer\"", "\"foreign\""));
+        assertCode(RESOURCE_SCOPE_MISMATCH, () -> service.authorize("customer", read));
+    }
+
+    @Test void customerHostedConfigurationAuthorizationDoesNotAuthorizeRemoteHostAdministration() {
+        var target = new DeploymentTargetProfileEntity(); target.setId("customer-host"); target.setActive(true);
+        target.setEnvironmentName("staging");
+        target.setProviderType(com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE);
+        target.setProviderConfigJson("""
+            {"customerHosted":{"contract":"loomai-customer-hosted-compose-v1","deploymentId":"deployment",
+              "customerId":"customer","tenantId":"tenant","targetId":"customer-host","environment":"staging","fundingMode":"CUSTOMER_KEY"}}
+            """);
+        when(profiles.findById(target.getId())).thenReturn(Optional.of(target));
+        var apply = new AuthorizationRequest(null, target.getId(), "deployment", "tenant", null,
+            Operation.APPLY, "managed-apply", Set.of(), null, null, null);
+        assertCode(OPERATION_FORBIDDEN, () -> service.authorize("customer", apply));
+        verifyNoInteractions(placement);
+    }
+
     @Test void sourceAccessStillRequiresTheFrozenOwnedStorageBindingWithoutCapacityRecords() {
         var release = new DeploymentReleaseEntity(); release.setId("release"); release.setDeploymentId("deployment");
         release.setDeploymentVersionId("version"); release.setTargetProfileId("staging-target");

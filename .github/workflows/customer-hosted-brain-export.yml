@@ -1,0 +1,58 @@
+name: Customer-Hosted Brain Export
+
+on:
+  push:
+    branches: [Platform-V11]
+    paths:
+      - ".github/workflows/customer-hosted-brain-export.yml"
+      - "Platfrom/backend/src/**/customerhosted/**"
+      - "Platfrom/backend/src/**/CustomerHosted*"
+      - "Platfrom/backend/src/**/DeploymentTarget*"
+      - "Platfrom/backend/src/**/DeploymentReleaseEntity.java"
+      - "Platfrom/backend/src/**/ProviderUsageModeResolver*"
+      - "Platfrom/backend/src/**/CustomerEnvironmentQuota*"
+      - "Platfrom/backend/src/**/CustomerSelfServiceAuthorizationService*"
+      - "Platfrom/backend/src/**/AIWorkspaceAssignmentService*"
+      - "Platfrom/backend/src/**/PublicProvisioningApiService*"
+      - "Platfrom/backend/src/**/RailwayProvisioningPlanService*"
+      - "Platfrom/backend/src/**/V249__customer_hosted_pending_release_timestamp.sql"
+      - "Platfrom/backend/src/**/V120_35_1__customer_hosted_pending_release_timestamp_test.sql"
+      - "Platfrom/ui/src/brain/**"
+      - "Platfrom/ui/src/api/customerHostedBrainApi.ts"
+      - "Platfrom/ui/scripts/customer-hosted-brain-*.test.mjs"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  export-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: Platfrom/ui/package-lock.json
+      - name: Verify ownership, materialization, pending state, funding and assignment
+        run: >-
+          mvn -B -ntp -f Platfrom/backend/pom.xml
+          '-Dtest=CustomerHosted*,CustomerEnvironmentQuota*,DeploymentTargetOptionsControllerTest,DeploymentTargetContextServiceTest,CustomerSelfServiceAuthorizationServiceTest,AIWorkspaceAssignmentServiceTest,PublicProvisioningApiServiceTest,DeploymentServiceRuntimeAuthorityFreezeTest,ProviderUsageModeResolverTest,RailwayProvisioningPlanServiceTest'
+          test
+      - name: Verify customer export UI, auth scope and downloads
+        working-directory: Platfrom/ui
+        run: |
+          npm ci
+          node --test scripts/customer-hosted-brain-export.test.mjs scripts/customer-hosted-brain-api.test.mjs scripts/customer-hosted-brain-selectors.test.mjs scripts/brain-updates.test.mjs scripts/brain-release-presentation.test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: customer-hosted-brain-export-tests
+          path: Platfrom/backend/target/surefire-reports

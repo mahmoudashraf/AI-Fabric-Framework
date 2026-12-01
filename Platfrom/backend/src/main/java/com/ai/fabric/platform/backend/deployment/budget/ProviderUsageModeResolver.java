@@ -38,7 +38,14 @@ public class ProviderUsageModeResolver {
     }
 
     Optional<String> forRelease(DeploymentEntity deployment, DeploymentReleaseEntity release) {
+        boolean customerHosted = com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedPolicy.customerKeyRelease(
+            deployment, release, new com.fasterxml.jackson.databind.ObjectMapper());
         var authorization = ProviderUsageAuthorizedReleaseReader.coreAuthorization(authorizations, release.getId());
+        if (customerHosted) {
+            if (authorization.isPresent() || hasAllocation(deployment.getId(), release.getTargetProfileId()))
+                throw conflict("CUSTOMER_HOSTED_MANAGED_FUNDING_CONTRACT_CONFLICT");
+            return Optional.of(Mode.CUSTOMER_KEY.name());
+        }
         if (authorization.isEmpty()) return hasAllocation(deployment.getId(), release.getTargetProfileId())
             ? Optional.of(Mode.FUNDED.name()) : Optional.empty();
         var record = authorization.get();

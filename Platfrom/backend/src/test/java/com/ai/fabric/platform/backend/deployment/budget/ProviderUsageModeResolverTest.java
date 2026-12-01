@@ -62,6 +62,23 @@ class ProviderUsageModeResolverTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM provider_usage_allocations", Integer.class)).isZero();
     }
 
+    @Test void customerHostedByokContractIsExplicitAndNeverReusesFundingOrTeamAuthorization() throws Exception {
+        ProviderUsageCoreReleaseTestSchema.authorize(jdbc, "deployment", "TEAM_AUTHORIZED");
+        jdbc.update("INSERT INTO provider_usage_allocations(approval_id,deployment_id,target_profile_id) VALUES ('approval','deployment','source-target')");
+        release.setId("external-release");
+        release.setProviderType(com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE);
+        release.setProvisioningDetailsJson(new ObjectMapper().writeValueAsString(java.util.Map.of("customerHosted", java.util.Map.of(
+            "contract", "loomai-customer-hosted-compose-v1", "fundingMode", "CUSTOMER_KEY", "confirmCustomerManagedCredentials", true,
+            "deploymentId", "deployment", "customerId", "customer", "tenantId", "tenant", "targetId", "target", "versionId", "version-deployment", "sourceArtifactId", "artifact"))));
+        assertThat(resolver.forRelease(deployment,release)).contains("CUSTOMER_KEY");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM provider_usage_allocations",Integer.class)).isEqualTo(1);
+        release.setId("release-deployment");
+        assertThatThrownBy(() -> resolver.forRelease(deployment,release)).hasMessageContaining("MANAGED_FUNDING_CONTRACT_CONFLICT");
+        release.setId("external-release");
+        deployment.setCustomerId("other");
+        assertThatThrownBy(() -> resolver.forRelease(deployment,release)).hasMessageContaining("OWNERSHIP_CHANGED");
+    }
+
     @Test void unknownModeIsNotAnUnlimitedDefault() {
         properties.setProviderUsageMode("unlimited");
         assertThatThrownBy(() -> resolver.resolve(deployment, "target")).hasMessageContaining("MODE_INVALID");

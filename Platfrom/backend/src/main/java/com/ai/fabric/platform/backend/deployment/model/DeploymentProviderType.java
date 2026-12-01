@@ -5,7 +5,8 @@ import java.util.Locale;
 public enum DeploymentProviderType {
     RAILWAY_API,
     RAILWAY_STUB,
-    COOLIFY;
+    COOLIFY,
+    CUSTOMER_HOSTED_COMPOSE;
 
     public static DeploymentProviderType fromLegacyMode(String mode) {
         if (mode == null || mode.isBlank()) {

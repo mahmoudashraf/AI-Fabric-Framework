@@ -15,9 +15,10 @@ async function load(path, dependencies = {}) {
   return result
 }
 const nav = await load('../src/brain/brainNavigation.ts')
+const terminology = await load('../src/deploymentTerminology.ts')
 const helper = await load('../src/brain/brainReleasePresentation.ts', { './brainNavigation': nav })
 const grid = await load('../src/brain/BrainReleaseVersions.tsx', { './brainReleasePresentation': helper })
-const picker = await load('../src/brain/BrainEnvironmentSwitch.tsx', { './brainReleasePresentation': helper })
+const picker = await load('../src/brain/BrainEnvironmentSwitch.tsx', { './brainReleasePresentation': helper, '../deploymentTerminology': terminology })
 const stage = { id: 'stage', name: 'Staging London', environmentName: 'staging', active: true }
 const prod = { id: 'prod', name: 'Production London', environmentName: 'production', active: true }
 const active = { id: 'r1', targetProfileId: 'stage', deploymentVersionId: 'v1', provisioningStatus: 'ACTIVE', status: 'APPLIED_VERIFIED', verificationStatus: 'PASSED', createdAt: '2026-11-07T10:00:00Z' }
@@ -67,6 +68,17 @@ test('environment controls show both choices with state, and no technical profil
     selectedId: 'prod', unavailable: false, loading: false, disabled: false, onChange() {} }))
   for (const label of ['View Staging', 'View Production', 'Verified', 'Not deployed']) assert.ok(html.includes(label), label)
   assert.ok(!html.includes('role="combobox"'))
+})
+
+test('export-only empty copy preserves default authority, loading and unavailable messages elsewhere', () => {
+  const props = { profiles: [], releases: [], versions: [], selectedId: '', unavailable: false, loading: false, disabled: false, onChange() {} }
+  const render = override => renderToStaticMarkup(React.createElement(picker.BrainEnvironmentSwitch, { ...props, ...override }))
+  assert.match(render({}), /No authorized environment/)
+  const setup = render({ emptyLabel: 'Choose installation environment below' })
+  assert.match(setup, /Choose installation environment below/)
+  assert.doesNotMatch(setup, /No authorized environment/)
+  assert.match(render({ emptyLabel: 'Choose installation environment below', unavailable: true }), /Environments unavailable/)
+  assert.match(render({ emptyLabel: 'Choose installation environment below', loading: true }), /Loading environments/)
 })
 
 test('each environment button is natively disabled while a release is running', () => {

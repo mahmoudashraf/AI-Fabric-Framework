@@ -36,6 +36,12 @@ const release = { id: 'release-12', deploymentId: 'brain-1', deploymentVersionId
   status: 'APPLIED_VERIFIED', provisioningStatus: 'ACTIVE', verificationStatus: 'PASSED', createdAt: '2026-11-06T12:00:00Z' }
 let canEdit = true
 let canOperate = true
+let canAdmin = true
+let selectedTargetAvailable = true
+let locationSearch = '?targetProfileId=target-1'
+let exportProps
+const selectedDeploymentSummary = { id: 'brain-1', environment: 'staging', binding: { customerId: 'customer', tenantId: 'tenant' } }
+let selectedProviderType = 'COOLIFY'
 let registered
 const queryData = {
   'deployment-draft': draft, 'deployment-config-diff-center': undefined,
@@ -50,13 +56,14 @@ const dependencies = {
   '../aiBehaviourProfiles': profiles,
   '../auth/PlatformAuthProvider': { usePlatformAuth: () => ({ session: { role: 'CUSTOMER_ADMIN' } }) },
   '../pages/RevisionsPage': { RevisionsPage: () => null },
-  '../workspace/DeploymentWorkspaceContext': { useDeploymentWorkspace: () => ({ selectedDeploymentId: 'brain-1', workspace: {
-    access: { canEdit, canOperate }, lifecycle: { savedDraftMatchesLatestPublished: false }, draft, deployment: { name: 'Test Brain' },
+  '../workspace/DeploymentWorkspaceContext': { useDeploymentWorkspace: () => ({ selectedDeploymentId: 'brain-1', selectedDeploymentSummary, workspace: {
+    access: { canEdit, canOperate, canAdmin }, lifecycle: { savedDraftMatchesLatestPublished: false }, draft, deployment: { name: 'Test Brain' },
   } }) },
-  './BrainWorkspaceContext': { useBrainWorkspace: () => ({ brainId: 'brain-1', targetProfileId: 'target-1',
-    targetProfile: { id: 'target-1', active: true, environmentName: 'Staging', name: 'London staging' },
-    release, target: { deploymentId: 'brain-1', targetProfileId: 'target-1', releaseId: 'release-12' }, href: section => `/smart-brains/brain-1/${section}` }), useBrainEditor: state => { registered = state } },
+  './BrainWorkspaceContext': { useBrainWorkspace: () => ({ brainId: 'brain-1', targetProfileId: selectedTargetAvailable ? 'target-1' : '',
+    targetProfile: selectedTargetAvailable ? { id: 'target-1', active: true, environmentName: 'Staging', name: 'London staging', providerType: selectedProviderType } : null,
+    release: selectedTargetAvailable ? release : null, target: selectedTargetAvailable ? { deploymentId: 'brain-1', targetProfileId: 'target-1', releaseId: 'release-12' } : null, href: section => `/smart-brains/brain-1/${section}` }), useBrainEditor: state => { registered = state } },
   './BrainCustomerReleaseTasks': { BrainCustomerReleaseTasks: () => null },
+  './CustomerHostedBrainExport': { CustomerHostedBrainExport: props => { exportProps = props; return null } },
   './brainNavigation': navigation,
   './brainReleasePresentation': presentation,
   './BrainReleaseVersions': versionView,
@@ -64,7 +71,7 @@ const dependencies = {
   './BrainChangeComparison': previewView,
   './BrainSetupChecks': { BrainSetupChecks: () => null },
   './setupChecks': { useBrainSetupChecks: () => ({ data: undefined, pending: false, run: async () => {} }) },
-  'react-router-dom': { useNavigate: () => () => {}, useLocation: () => ({ pathname: '/smart-brains/brain-1/updates', search: '?targetProfileId=target-1' }),
+  'react-router-dom': { useNavigate: () => () => {}, useLocation: () => ({ pathname: '/smart-brains/brain-1/updates', search: locationSearch }),
     Link: ({ to, children }) => React.createElement('a', { href: to }, children) },
   '@tanstack/react-query': {
     useQuery: options => ({ data: queryData[options.queryKey[0]], isSuccess: true, isLoading: false, isError: false }),
@@ -168,6 +175,45 @@ test('viewer has no publication or update command registered', () => {
   assert.equal(registered.save, undefined)
   assert.equal(registered.canSave, false)
   canEdit = true; canOperate = true
+})
+
+test('external target keeps publication but offers no managed apply, rerun or non-target-aware Console Try', () => {
+  selectedProviderType = 'CUSTOMER_HOSTED_COMPOSE'
+  try {
+    const html = renderToStaticMarkup(React.createElement(exports.BrainUpdatesPage))
+    assert.match(html, /Run on your infrastructure/)
+    assert.match(html, /customer-managed/)
+    assert.doesNotMatch(html, /Review &amp; apply|Verify again|Try your AI/)
+    assert.equal(registered.primaryLabel, 'Review & publish version')
+    assert.equal(typeof registered.save, 'function')
+    assert.match(source, /customerHosted \? 'publish-only' : 'publish-update'/)
+  } finally { selectedProviderType = 'COOLIFY' }
+})
+
+test('export entry does not require an existing managed target and uses the resource admin grant', () => {
+  const oldReleases = queryData['deployment-releases']
+  const oldTargets = queryData['brain-target-options']
+  selectedTargetAvailable = false
+  locationSearch = '?panel=customer-hosted'
+  queryData['deployment-releases'] = []
+  queryData['brain-target-options'] = []
+  try {
+    canOperate = false; canAdmin = true
+    const html = renderToStaticMarkup(React.createElement(exports.BrainUpdatesPage))
+    assert.match(html, /Run on your infrastructure/)
+    assert.doesNotMatch(html, /Select an authorized active target/)
+    assert.equal(exportProps.targetProfileId, '')
+    assert.equal(exportProps.environment, 'staging')
+    assert.equal(exportProps.customerId, 'customer')
+    assert.equal(exportProps.canOperate, true, 'owned resource admin is not gated by an existing runtime operator selection')
+    canOperate = true; canAdmin = false
+    renderToStaticMarkup(React.createElement(exports.BrainUpdatesPage))
+    assert.equal(exportProps.canOperate, false, 'an operator without Brain administration cannot issue target credentials')
+  } finally {
+    selectedTargetAvailable = true; locationSearch = '?targetProfileId=target-1'; canOperate = true; canAdmin = true
+    queryData['deployment-releases'] = oldReleases
+    queryData['brain-target-options'] = oldTargets
+  }
 })
 
 test('outcome summaries use declared names/counts, not raw action names or prompt content', () => {

@@ -97,7 +97,7 @@ public class DeploymentReleaseEntity {
     @Column(nullable = false)
     private Instant createdAt;
 
-    @Column(nullable = false)
+    @Column
     private Instant appliedAt;
 
     @Column(nullable = false)

@@ -103,6 +103,14 @@ public class DeploymentTargetContextService {
         if (!profile.isActive() || profile.getProviderType() != release.getProviderType()) {
             throw conflict("Release target is inactive or its provider evidence is inconsistent.");
         }
+        if (CustomerHostedTargetOwnership.isCustomerHosted(profile)) {
+            if (!CustomerHostedTargetOwnership.belongsTo(deployment, profile))
+                throw conflict("Customer-hosted target does not belong to this Brain.");
+            // Existing administrative proxies trust managed endpoints. Customer hosts use the
+            // DNS-pinned installation verifier and their own direct integration, not this transport.
+            throw conflict("Customer-hosted runtime administration runs on your infrastructure. Use Run on your infrastructure "
+                + "to verify the installation and connect its customer app; use the bundle's direct API guide for local operations.");
+        }
         if (!ADMINISTRABLE_STATES.contains(release.getStatus()) || !"ACTIVE".equals(release.getProvisioningStatus())) {
             throw conflict("Release runtime is not provisioned for administration.");
         }

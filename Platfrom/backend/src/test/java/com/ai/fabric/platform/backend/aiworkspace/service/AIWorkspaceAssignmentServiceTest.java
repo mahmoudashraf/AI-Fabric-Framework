@@ -108,4 +108,27 @@ class AIWorkspaceAssignmentServiceTest {
         consumer.setBoundTargetProfileId(null);
         assertThatThrownBy(() -> service.resolveCurrent(consumer)).isInstanceOf(IllegalStateException.class);
     }
+
+    @Test
+    void customerHostedAssignmentProjectsFrozenDestinationSecurityWithoutChangingManagedProjection() {
+        var deployment = deployments.findById("dep-1").orElseThrow(); deployment.setTenantId("tenant-1");
+        var profile = profiles.findById("stage").orElseThrow();
+        profile.setProviderType(com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE);
+        profile.setProviderConfigJson("""
+            {"customerHosted":{"contract":"loomai-customer-hosted-compose-v1","deploymentId":"dep-1",
+              "customerId":"customer-1","tenantId":"tenant-1","targetId":"stage","environment":"staging","fundingMode":"CUSTOMER_KEY"}}
+            """);
+        release.setProviderType(profile.getProviderType());
+        var version = versions.findById("ver-stage").orElseThrow();
+        var projection = mock(com.ai.fabric.platform.backend.deployment.service.CustomerHostedRuntimeSecurityProjection.class);
+        var frozen = new com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthorityBinding("customer-1", "tenant-1", "dep-1", "stage", "ver-stage", "hash", 1,
+            "private", "private-audience", "public", "public-audience", true, true, java.util.List.of("https://destination.example"), java.util.Map.of());
+        when(projection.binding(deployment, version, release)).thenReturn(frozen);
+        when(projection.project(version, frozen)).thenReturn(mapper.createObjectNode().put("corsAllowedOrigins", "https://destination.example"));
+        service.setCustomerHostedSecurity(projection);
+        assertThat(service.resolveCurrent(consumer).securityConfig().path("corsAllowedOrigins").asText()).isEqualTo("https://destination.example");
+        assertThat(deployment.getRuntimeBaseUrl()).isEqualTo("https://wrong-production.example");
+        profile.setProviderConfigJson(profile.getProviderConfigJson().replace("customer-1", "another-customer"));
+        assertThatThrownBy(() -> service.resolveCurrent(consumer)).hasMessageContaining("another Brain");
+    }
 }

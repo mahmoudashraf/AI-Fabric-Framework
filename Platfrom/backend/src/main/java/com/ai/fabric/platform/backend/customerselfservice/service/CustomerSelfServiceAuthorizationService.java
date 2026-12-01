@@ -129,6 +129,15 @@ public class CustomerSelfServiceAuthorizationService {
             || !blank(request.releaseId()))) throw deny(RESOURCE_SCOPE_MISMATCH);
         var profile = request.targetProfileId() == null ? null : profiles.findById(request.targetProfileId())
             .filter(value -> value.isActive()).orElseThrow(() -> deny(UNENTITLED_TARGET));
+        boolean customerHosted = com.ai.fabric.platform.backend.deployment.service.CustomerHostedTargetOwnership.isCustomerHosted(profile);
+        if (customerHosted) {
+            if (!com.ai.fabric.platform.backend.deployment.service.CustomerHostedTargetOwnership.belongsTo(deployment, profile))
+                throw deny(RESOURCE_SCOPE_MISMATCH);
+            com.ai.fabric.platform.backend.deployment.service.DeploymentEnvironmentPolicyGuard.requireAllowed(deployment, profile);
+            // These commands author configuration or bind an app; they do not administer an untrusted remote host.
+            if (!Set.of(Operation.READ, Operation.DRAFT_EDIT, Operation.VERSION_PUBLISH, Operation.APP_CONFIGURE,
+                    Operation.DOMAIN_CONFIGURE, Operation.AUTH_CONFIGURE).contains(request.operation())) throw deny(OPERATION_FORBIDDEN);
+        }
         TargetIntent intent = profile == null ? null : switch (profile.getEnvironmentName()) {
             case "staging" -> TargetIntent.CUSTOMER_STAGING;
             case "production" -> TargetIntent.CUSTOMER_PRODUCTION;
@@ -136,7 +145,7 @@ public class CustomerSelfServiceAuthorizationService {
         };
         if (profile != null && PlatformSecurityContext.currentPrincipal().role() == PlatformRole.CUSTOMER_ADMIN) {
             if (intent == null || !row.targetIntents().contains(intent)) throw deny(UNENTITLED_TARGET);
-            placement.requireConfiguredPlacement(profile, intent);
+            if (!customerHosted) placement.requireConfiguredPlacement(profile, intent);
         }
         if (!blank(request.releaseId())) {
             var release = releases.findById(request.releaseId()).orElseThrow(() -> deny(RESOURCE_SCOPE_MISMATCH));

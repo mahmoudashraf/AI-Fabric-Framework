@@ -223,6 +223,20 @@ class DeploymentTargetContextServiceTest {
         assertConflict("application evidence");
     }
 
+    @Test
+    void customerHostCannotEnterTheManagedAdministrativeHttpTransport() {
+        profile.setProviderType(DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE);
+        release.setProviderType(DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE);
+        deployment.setCustomerId("customer"); deployment.setTenantId("tenant");
+        profile.setEnvironmentName("staging");
+        profile.setProviderConfigJson("""
+            {"customerHosted":{"contract":"loomai-customer-hosted-compose-v1","deploymentId":"dep-1",
+              "customerId":"customer","tenantId":"tenant","targetId":"stage","environment":"staging","fundingMode":"CUSTOMER_KEY"}}
+            """);
+        assertConflict("administration runs on your infrastructure");
+        verifyNoInteractions(versions, handles);
+    }
+
     private DeploymentTargetContextService.Context resolve(boolean mutate) {
         return service.resolve("dep-1", "stage", "rel-stage", mutate);
     }

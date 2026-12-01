@@ -1,3 +1,5 @@
+import type { DeploymentTargetProfileSummary, DeploymentTenantBindingSummary } from '../api/platformApi'
+
 export const brainSections = [
   { path: '', label: 'Overview', group: 'Build' },
   { path: 'knowledge', label: 'Knowledge', group: 'Build' },
@@ -43,6 +45,19 @@ export function brainIdFromPath(pathname: string): string {
 export function brainPath(brainId: string, section = '', targetProfileId?: string | null): string {
   const path = `/smart-brains/${encodeURIComponent(brainId)}${section ? `/${section.replace(/^\/+/, '')}` : ''}`
   return targetProfileId ? `${path}?${new URLSearchParams({ targetProfileId })}` : path
+}
+
+// Navigation filtering only; server-side target authorization remains authoritative.
+export function brainTargetVisible(profile: DeploymentTargetProfileSummary, brainId: string,
+  binding?: Pick<DeploymentTenantBindingSummary, 'customerId' | 'tenantId'> | null): boolean {
+  if (profile.providerType !== 'CUSTOMER_HOSTED_COMPOSE') return true
+  if (!brainId || !binding?.customerId || !binding.tenantId) return false
+  const config = profile.providerConfig
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return false
+  const metadata = (config as Record<string, unknown>).customerHosted
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false
+  const owner = metadata as Record<string, unknown>
+  return owner.deploymentId === brainId && owner.customerId === binding.customerId && owner.tenantId === binding.tenantId
 }
 
 export const legacyBrainSections: Record<string, string> = {

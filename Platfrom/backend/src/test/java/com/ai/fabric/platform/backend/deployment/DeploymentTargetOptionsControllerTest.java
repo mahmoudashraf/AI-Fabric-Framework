@@ -72,6 +72,28 @@ class DeploymentTargetOptionsControllerTest {
         assertThatThrownBy(() -> controller.list(deployment.getId())).hasMessage(RESOURCE_SCOPE_MISMATCH.name());
     }
 
+    @Test void anotherBrainsCustomerHostedTargetIsNeverEnumeratedEvenWhenPlacementWouldAllowIt() {
+        var deployment = deployment(); deployment.setCustomerId("customer"); deployment.setTenantId("tenant");
+        var owned = profile("owned-host"); owned.setEnvironmentName("staging");
+        owned.setProviderType(com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE);
+        owned.setProviderConfigJson("""
+            {"customerHosted":{"contract":"loomai-customer-hosted-compose-v1","deploymentId":"owned",
+              "customerId":"customer","tenantId":"tenant","targetId":"owned-host","environment":"staging","fundingMode":"CUSTOMER_KEY"}}
+            """);
+        var foreign = profile("foreign-host"); foreign.setEnvironmentName("staging");
+        foreign.setProviderType(owned.getProviderType());
+        foreign.setProviderConfigJson(owned.getProviderConfigJson().replace("owned-host", "foreign-host").replace("\"owned\"", "\"another-brain\""));
+        when(profiles.findAll()).thenReturn(List.of(owned, foreign));
+        var result = controller.list(deployment.getId());
+        assertThat(result).extracting(value -> value.id()).containsExactly("owned-host");
+        assertThat(result.getFirst().providerConfig().path("customerHosted").path("deploymentId").asText()).isEqualTo("owned");
+        assertThat(result.getFirst().providerConfig().path("customerHosted").path("customerId").asText()).isEqualTo("customer");
+        assertThat(result.getFirst().providerConfig().path("customerHosted").path("tenantId").asText()).isEqualTo("tenant");
+        assertThat(result.getFirst().providerConfig().path("customerHosted").size()).isEqualTo(3);
+        assertThat(result.getFirst().credentialRefId()).isNull();
+        verify(authorization, never()).require(eq(deployment), eq("foreign-host"), any(), any(), any(), any(), any(), any(), any());
+    }
+
     private DeploymentEntity deployment() {
         var value = new DeploymentEntity(); value.setId("owned");
         when(deployments.findById(value.getId())).thenReturn(Optional.of(value));

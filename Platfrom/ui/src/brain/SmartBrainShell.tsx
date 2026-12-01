@@ -31,7 +31,7 @@ import { CustomerSupportAssistant } from '../components/customer/CustomerSupport
 import { SupportResourceDialog } from '../components/customer/SupportResourceDialog'
 import { useDeploymentWorkspace } from '../workspace/DeploymentWorkspaceContext'
 import { BrainEditorContext, BrainWorkspaceContext, type BrainEditorState } from './BrainWorkspaceContext'
-import { brainAdvancedSections, brainIdFromPath, brainPath, brainSections, currentBrainSection, isUsableRelease, retainEditingRelease } from './brainNavigation'
+import { brainAdvancedSections, brainIdFromPath, brainPath, brainSections, brainTargetVisible, currentBrainSection, isUsableRelease, retainEditingRelease } from './brainNavigation'
 import { deploymentTerm } from '../deploymentTerminology'
 import { accountPath } from '../account/accountNavigation'
 import { BrainEnvironmentSwitch } from './BrainEnvironmentSwitch'
@@ -79,7 +79,8 @@ function SmartBrainFrame({ session, onSignOut, children }: Props) {
   const releases = useQuery({ queryKey: ['deployment-releases', brainId], queryFn: () => fetchDeploymentReleases(brainId), enabled: valid })
   const versions = useQuery({ queryKey: ['deployment-versions', brainId], queryFn: () => fetchDeploymentVersions(brainId), enabled: valid })
   const brain = workspace.selectedDeploymentSummary
-  const options = (profiles.data ?? []).filter(profile => environmentAllowed(brain?.deploymentPolicy, profile.environmentName))
+  const options = (profiles.data ?? []).filter(profile => environmentAllowed(brain?.deploymentPolicy, profile.environmentName)
+    && brainTargetVisible(profile, brainId, brain?.id === brainId ? brain.binding : null))
   const targetProfile = options.find(item => item.id === requestedTarget) ?? null
   const targetProfileId = targetProfile?.id ?? ''
   const scopedReleases = (releases.data ?? []).filter(item => item.targetProfileId === targetProfileId)
@@ -88,6 +89,7 @@ function SmartBrainFrame({ session, onSignOut, children }: Props) {
   const requestedRelease = params.get('releaseId')
   const candidateRelease = requestedRelease ? scopedReleases.find(item => item.id === requestedRelease && isUsableRelease(item)) ?? null : applied
   const section = currentBrainSection(location.pathname)
+  const customerHostedSetup = section === 'updates' && params.get('panel') === 'customer-hosted'
   const sectionLabel = brainSections.find(item => item.path === section)?.label ?? 'Overview'
   const childLabel = section === 'advanced' ? brainAdvancedSections.find(item => item.path === location.pathname.split('/')[4])?.label
     : section === 'knowledge' && location.pathname.split('/')[4] === 'search' ? 'Search settings'
@@ -159,6 +161,9 @@ function SmartBrainFrame({ session, onSignOut, children }: Props) {
     if (requestedRelease) query.set('releaseId', requestedRelease)
     return `${pathname}${query.size ? `?${query}` : ''}`
   }, [brainId, requestedTarget, requestedRelease])
+  const bundleParams = new URLSearchParams(location.search)
+  bundleParams.set('panel', 'customer-hosted')
+  const customerHostedBundleHref = `${brainPath(brainId, 'updates')}?${bundleParams}`
   const context = useMemo(() => ({ brainId, targetProfileId, targetProfile, release,
     target: release && targetProfileId ? { deploymentId: brainId, targetProfileId, releaseId: release.id } : null,
     href }), [brainId, targetProfileId, targetProfile, release, href])
@@ -247,11 +252,17 @@ function SmartBrainFrame({ session, onSignOut, children }: Props) {
           <Stack direction="row" gap={2} alignItems="center" flexWrap="wrap" sx={{ px: { xs: 2, md: 3 }, py: 1.5, minHeight: 64, flexShrink: 0, borderBottom: 1, borderColor: 'divider' }}>
             <BrainEnvironmentSwitch profiles={options} releases={releases.data ?? []} versions={versions.data ?? []}
               selectedId={requestedTarget} loading={profiles.isPending || releases.isPending} unavailable={profiles.isError || releases.isError}
+              emptyLabel={customerHostedSetup && workspace.workspace?.access.canAdmin && ['staging', 'production'].some(environment => environmentAllowed(brain?.deploymentPolicy, environment)) ? 'Choose installation environment below' : undefined}
               disabled={busy} onChange={id => { const next = new URLSearchParams(location.search); next.set('targetProfileId', id); next.delete('releaseId'); navigate({ pathname: location.pathname, search: next.toString() }) }} />
             <Stack spacing={0.25} sx={{ ml: { sm: 'auto' } }}><Tooltip title={stagingOnly(brain?.deploymentPolicy) ? 'This developer Brain can only run in staging. Publishing saves a version; applying updates its staging environment.' : 'Saved configuration is shared by Staging and Production; published versions are applied separately.'}><Typography fontSize={12} fontWeight={600}>Shared draft{workspace.workspace?.draft ? ` r${workspace.workspace.draft.revisionNumber}` : ''}</Typography></Tooltip>
               <Typography fontSize={11} color={changed ? 'warning.main' : 'text.secondary'}>{changed ? 'Changes not applied' : 'Saved configuration'}</Typography></Stack>
             {!customer && <Typography sx={{ ml: 'auto', fontSize: 11, color: 'text.secondary' }}>{brain?.binding?.customerName ? `Assisting ${brain.binding.customerName}` : 'Staff access'}</Typography>}
           </Stack>
+          {targetProfile?.providerType === 'CUSTOMER_HOSTED_COMPOSE' && <Stack data-customer-managed-runtime direction={{ xs: 'column', sm: 'row' }} gap={1} alignItems={{ sm: 'center' }} sx={{ px: { xs: 2, md: 3 }, py: 1, flexShrink: 0, borderBottom: 1, borderColor: 'divider' }}>
+            <Box sx={{ flex: 1, minWidth: 0 }}><Typography fontSize={12} fontWeight={600}>Customer-managed runtime</Typography>
+              <Typography fontSize={12} color="text.secondary">Host operations use the bundle's direct API guide.</Typography></Box>
+            <Button component={RouterLink} to={customerHostedBundleHref} size="small" startIcon={<SystemUpdateAltOutlined />} sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }}>Deployment bundle</Button>
+          </Stack>}
           <Box component="main" id="brain-main" sx={{ flex: 1, minHeight: 0, overflow: { md: 'hidden' }, display: 'flex', flexDirection: 'column', p: { xs: 2, md: 3 } }}>
             {['human-support', 'action-reviews'].includes(section) && <Stack component="nav" aria-label="Human support tasks" direction="row" gap={1} flexWrap="wrap" sx={{ mb: 2 }}>
               <Button component={RouterLink} to={href('human-support')} aria-current={section === 'human-support' && !specialistRoute ? 'page' : undefined}>Handover</Button>
@@ -261,7 +272,7 @@ function SmartBrainFrame({ session, onSignOut, children }: Props) {
             {releaseHeld && <Alert severity="info" sx={{ mb: 2 }}>A newer release is available. Finish or discard your current task before switching its context. The header shows the latest applied state.</Alert>}
             {workspace.deploymentsLoading ? <CircularProgress size={26} aria-label={`Loading ${deploymentTerm.singular}`} /> : !valid ? <Alert severity="error">This {deploymentTerm.lowercase} is unavailable or you do not have access. <Link component={RouterLink} to="/deployments">Return to your {deploymentTerm.pluralLowercase}</Link></Alert> : <>
               {profiles.isError && <Alert severity="error">{profiles.error.message}</Alert>}
-              {requestedTarget && profiles.isSuccess && !targetProfile ? <Alert severity="error">The requested environment is not available. No alternative environment has been selected.</Alert> : requestedRelease && releases.isSuccess && !release ? <Alert severity="error">The requested release is not active in this environment. Choose a current environment before continuing.</Alert> : <Fragment key={revision}>{specialistRoute ? <Box sx={{ overflow: 'auto' }}><Typography component="h1" fontSize={20} fontWeight={650} sx={{ mb: 2 }}>Specialists</Typography><CustomerEditorSections scopeKey={JSON.stringify([session?.actorId, session?.customerId, session?.role, brainId])}><CustomerSpecialistAssistance deploymentId={brainId} /></CustomerEditorSections></Box> : children}</Fragment>}
+              {!customerHostedSetup && requestedTarget && profiles.isSuccess && !targetProfile ? <Alert severity="error">The requested environment is not available. No alternative environment has been selected.</Alert> : !customerHostedSetup && requestedRelease && releases.isSuccess && !release ? <Alert severity="error">The requested release is not active in this environment. Choose a current environment before continuing.</Alert> : <Fragment key={revision}>{specialistRoute ? <Box sx={{ overflow: 'auto' }}><Typography component="h1" fontSize={20} fontWeight={650} sx={{ mb: 2 }}>Specialists</Typography><CustomerEditorSections scopeKey={JSON.stringify([session?.actorId, session?.customerId, session?.role, brainId])}><CustomerSpecialistAssistance deploymentId={brainId} /></CustomerEditorSections></Box> : children}</Fragment>}
             </>}
           </Box>
           {valid && <Box component="footer" ref={footerRef} aria-label="Workspace actions" sx={{ borderTop: 1, borderColor: 'divider', flexShrink: 0, px: { xs: 2, md: 3 }, py: 1.5, bgcolor: 'background.paper' }}>

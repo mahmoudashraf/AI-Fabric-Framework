@@ -36,13 +36,13 @@ class CustomerEnvironmentQuotaTest {
         }
         jdbc.execute("CREATE TABLE platform_customers(id varchar(64) PRIMARY KEY, infrastructure_environment_limit integer DEFAULT 2 NOT NULL, updated_at timestamp)");
         jdbc.execute("CREATE TABLE platform_deployments(id varchar(64) PRIMARY KEY, customer_id varchar(64), name varchar(255), archived_at timestamp)");
-        jdbc.execute("CREATE TABLE deployment_target_profiles(id varchar(64) PRIMARY KEY, environment_name varchar(64))");
-        jdbc.execute("CREATE TABLE deployment_provider_resource_handles(id varchar(64) PRIMARY KEY, deployment_id varchar(64), target_profile_id varchar(64), resource_kind varchar(64), status varchar(64))");
-        jdbc.execute("CREATE TABLE platform_deployment_releases(id varchar(64) PRIMARY KEY, deployment_id varchar(64), target_profile_id varchar(64), status varchar(64), provisioning_status varchar(64), created_at timestamp)");
+        jdbc.execute("CREATE TABLE deployment_target_profiles(id varchar(64) PRIMARY KEY, environment_name varchar(64), provider_type varchar(64) DEFAULT 'COOLIFY')");
+        jdbc.execute("CREATE TABLE deployment_provider_resource_handles(id varchar(64) PRIMARY KEY, deployment_id varchar(64), target_profile_id varchar(64), resource_kind varchar(64), status varchar(64), provider_type varchar(64) DEFAULT 'COOLIFY')");
+        jdbc.execute("CREATE TABLE platform_deployment_releases(id varchar(64) PRIMARY KEY, deployment_id varchar(64), target_profile_id varchar(64), status varchar(64), provisioning_status varchar(64), created_at timestamp, provider_type varchar(64) DEFAULT 'COOLIFY')");
         jdbc.execute("CREATE TABLE deployment_managed_dependency_graphs(id varchar(64) PRIMARY KEY, deployment_id varchar(64), target_profile_id varchar(64), status varchar(64), worker_token varchar(64), state_json text)");
         jdbc.update("INSERT INTO platform_customers(id) VALUES ('owner'),('other')");
         for (String id : new String[]{"a","b","c","d"}) jdbc.update("INSERT INTO platform_deployments(id,customer_id,name) VALUES (?,?,?)", id, id.equals("d") ? "other" : "owner", id);
-        jdbc.update("INSERT INTO deployment_target_profiles VALUES ('stage','staging'),('prod','production')");
+        jdbc.update("INSERT INTO deployment_target_profiles(id,environment_name) VALUES ('stage','staging'),('prod','production')");
         transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
         audit = mock(PlatformAuditService.class);
         service = new CustomerEnvironmentQuotaService(jdbc, new ObjectMapper(), audit);
@@ -97,6 +97,17 @@ class CustomerEnvironmentQuotaTest {
         assertThat(service.summary("owner").used()).isEqualTo(1);
         jdbc.update("UPDATE platform_deployment_releases SET status='FAILED', provisioning_status='FAILED'");
         assertThat(service.summary("owner").used()).isZero();
+    }
+
+    @Test void customerOwnedHostsDoNotConsumeManagedServerAllowance() {
+        release("external", "a", "stage", "APPLIED_VERIFIED", "ACTIVE");
+        jdbc.update("UPDATE platform_deployment_releases SET provider_type='CUSTOMER_HOSTED_COMPOSE' WHERE id='external'");
+        assertThat(service.summary("owner").used()).isZero();
+        resource("external-observation", "a", "stage", "EXTERNAL_RUNTIME", "ACTIVE");
+        jdbc.update("UPDATE deployment_provider_resource_handles SET provider_type='CUSTOMER_HOSTED_COMPOSE' WHERE id='external-observation'");
+        assertThat(service.summary("owner").used()).isZero();
+        resource("managed", "b", "prod", "APPLICATION", "ACTIVE");
+        assertThat(service.summary("owner").used()).isEqualTo(1);
     }
 
     @Test void dependencyWorkerAndUncertainCreateIntentsHoldOneSlotUntilRetired() {
@@ -162,7 +173,7 @@ class CustomerEnvironmentQuotaTest {
 
     private void reserve(String id, String target) { transactions.executeWithoutResult(tx -> service.requireAvailable(deployment(id), target)); }
     private DeploymentEntity deployment(String id) { var d=new DeploymentEntity(); d.setId(id); d.setCustomerId(id.equals("d") ? "other":"owner"); return d; }
-    protected void resource(String id,String dep,String target,String kind,String status) { jdbc.update("INSERT INTO deployment_provider_resource_handles VALUES (?,?,?,?,?)",id,dep,target,kind,status); }
-    protected void release(String id,String dep,String target,String status,String provisioning) { jdbc.update("INSERT INTO platform_deployment_releases VALUES (?,?,?,?,?,CURRENT_TIMESTAMP)",id,dep,target,status,provisioning); }
+    protected void resource(String id,String dep,String target,String kind,String status) { jdbc.update("INSERT INTO deployment_provider_resource_handles(id,deployment_id,target_profile_id,resource_kind,status) VALUES (?,?,?,?,?)",id,dep,target,kind,status); }
+    protected void release(String id,String dep,String target,String status,String provisioning) { jdbc.update("INSERT INTO platform_deployment_releases(id,deployment_id,target_profile_id,status,provisioning_status,created_at) VALUES (?,?,?,?,?,CURRENT_TIMESTAMP)",id,dep,target,status,provisioning); }
     private void graph(String dep,String target,String status,String worker,String state) { jdbc.update("INSERT INTO deployment_managed_dependency_graphs VALUES (?,?,?,?,?,?)","graph-"+dep+target,dep,target,status,worker,state); }
 }

@@ -23,6 +23,7 @@ export function deploymentEnumLabel(value: string, fallback: string = value): st
     DEPLOYMENT_OPERATOR: `${deploymentTerm.singular} operator`,
     DEPLOYMENT_VIEWER: `${deploymentTerm.singular} viewer`,
     DELETE_DEPLOYMENT: `Delete ${deploymentTerm.lowercase}`,
+    CUSTOMER_HOSTED_COMPOSE: 'Your infrastructure',
     // SMART_BRAIN is an existing behavior, distinct from the renamed resource.
     SMART_BRAIN: 'Event-driven',
   }

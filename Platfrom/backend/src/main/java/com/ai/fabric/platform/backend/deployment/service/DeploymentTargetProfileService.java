@@ -104,6 +104,12 @@ public class DeploymentTargetProfileService {
         if (request == null) {
             return toSummary(profile);
         }
+        if (CustomerHostedTargetOwnership.isCustomerHosted(profile)
+            && (Boolean.TRUE.equals(request.defaultForRuntime()) || Boolean.TRUE.equals(request.defaultForRestartableServices())
+                || Boolean.TRUE.equals(request.platformServicesAllowed()))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "Customer-owned targets cannot become shared runtime, service or Platform defaults.");
+        }
 
         Instant now = Instant.now();
         if (request.active() != null) {

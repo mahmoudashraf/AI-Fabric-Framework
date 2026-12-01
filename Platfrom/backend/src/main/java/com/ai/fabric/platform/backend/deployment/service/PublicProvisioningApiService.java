@@ -80,6 +80,12 @@ public class PublicProvisioningApiService {
     private final PlatformSecretService platformSecretService;
     private final PlatformCustomerConsumerService platformCustomerConsumerService;
     private final ObjectMapper objectMapper;
+    private CustomerHostedRuntimeSecurityProjection customerHostedSecurity;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setCustomerHostedSecurity(CustomerHostedRuntimeSecurityProjection projection) {
+        this.customerHostedSecurity = projection;
+    }
 
     public PublicProvisioningApiService(PublicApiDeploymentRepository publicApiDeploymentRepository,
                                         DeploymentService deploymentService,
@@ -268,19 +274,19 @@ public class PublicProvisioningApiService {
     public PublicConsumerDeploymentSummary getConsumerDeployment(String consumerId) {
         PlatformCustomerConsumerService.ResolvedPublicConsumer resolved = platformCustomerConsumerService.resolvePublicConsumer(consumerId);
         DeploymentOverviewSummary overview = overviewForResolvedConsumer(resolved);
-        return toPublicConsumerSummary(resolved.consumer().getConsumerId(), overview);
+        return toPublicConsumerSummary(resolved.consumer().getConsumerId(), overview, consumerAccessSummary(resolved, overview));
     }
 
     public PublicConsumerDeploymentStatusResponse getConsumerDeploymentStatus(String consumerId) {
         PlatformCustomerConsumerService.ResolvedPublicConsumer resolved = platformCustomerConsumerService.resolvePublicConsumer(consumerId);
         DeploymentOverviewSummary overview = overviewForResolvedConsumer(resolved);
-        return toPublicConsumerStatusResponse(resolved.consumer().getConsumerId(), overview);
+        return toPublicConsumerStatusResponse(resolved.consumer().getConsumerId(), overview, consumerAccessSummary(resolved, overview));
     }
 
     public PublicConsumerDeploymentCredentialsResponse getConsumerDeploymentCredentials(String consumerId) {
         PlatformCustomerConsumerService.ResolvedPublicConsumer resolved = platformCustomerConsumerService.resolvePublicConsumer(consumerId);
         DeploymentOverviewSummary overview = overviewForResolvedConsumer(resolved);
-        return toPublicConsumerCredentialsResponse(resolved.consumer().getConsumerId(), overview);
+        return toPublicConsumerCredentialsResponse(resolved.consumer().getConsumerId(), overview, consumerAccessSummary(resolved, overview));
     }
 
     public PublicConsumerRuntimeAssignmentResponse getConsumerRuntimeAssignment(String consumerId) {
@@ -290,11 +296,13 @@ public class PublicProvisioningApiService {
         com.fasterxml.jackson.databind.JsonNode securityConfig = assignmentVersion == null
             ? objectMapper.createObjectNode()
             : readJson(assignmentVersion.getSecurityConfigJson());
-        PublicDeploymentAccessSummary access = accessSummary(overview, securityConfig);
+        var hostedBinding = customerHostedBinding(resolved, assignmentVersion);
+        if (hostedBinding != null) securityConfig = customerHostedSecurity.project(assignmentVersion, hostedBinding);
+        PublicDeploymentAccessSummary access = accessSummary(overview, securityConfig, hostedBinding);
         PublicDeploymentIntegrationSummary integration = integrationSummary(access);
-        String issuer = preferredPrivateRuntimeIssuer(securityConfig);
-        String audience = preferredPrivateRuntimeAudience(resolved.consumer().getConsumerId());
-        String audienceMode = "CONSUMER_ID";
+        String issuer = hostedBinding == null ? preferredPrivateRuntimeIssuer(securityConfig) : hostedBinding.privateIssuer();
+        String audience = hostedBinding == null ? preferredPrivateRuntimeAudience(resolved.consumer().getConsumerId()) : hostedBinding.privateAudience();
+        String audienceMode = hostedBinding == null ? "CONSUMER_ID" : "TARGET_SCOPED";
         boolean externalIntegrationReady = access.trustedBackend().externalIntegrationReady()
             && csvValues(ManagedDeploymentProfileCatalog.privateRuntimeAcceptedIssuers(securityConfig)).contains(issuer)
             && csvValues(ManagedDeploymentProfileCatalog.privateRuntimeAcceptedAudiences(securityConfig)).contains(audience);
@@ -348,19 +356,22 @@ public class PublicProvisioningApiService {
                 "Consumer release binding does not include a runtime URL."
             );
         }
+        boolean customerHosted = resolved.release().getProviderType()
+            == com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE;
+        JsonNode hosted = customerHosted ? readJson(resolved.release().getProvisioningDetailsJson()).path("customerHosted") : null;
         return new DeploymentOverviewSummary(
             overview.id(),
             overview.name(),
-            overview.environment(),
+            customerHosted ? hosted.path("environment").asText() : overview.environment(),
             overview.templateId(),
             overview.behaviorType(),
             overview.binding(),
             overview.source(),
             overview.access(),
-            overview.status(),
-            overview.activeVersion(),
-            overview.healthStatus(),
-            overview.healthSummary(),
+            customerHosted ? "ACTIVE" : overview.status(),
+            customerHosted ? resolved.release().getDeploymentVersionId() : overview.activeVersion(),
+            customerHosted ? "UNKNOWN" : overview.healthStatus(),
+            customerHosted ? "Customer-managed installation verified; this metadata is not continuous host-health monitoring." : overview.healthSummary(),
             releaseRuntimeBaseUrl,
             releaseConnectorProvisioned(resolved.release()),
             overview.approvalRequiredForApply(),
@@ -522,9 +533,8 @@ public class PublicProvisioningApiService {
     }
 
     private PublicConsumerDeploymentSummary toPublicConsumerSummary(String consumerId,
-                                                                    DeploymentOverviewSummary overview) {
+                                                                    DeploymentOverviewSummary overview, PublicDeploymentAccessSummary access) {
         DeploymentVersionSummary latestVersion = findLatestVersionForExternalResolution(overview.id());
-        PublicDeploymentAccessSummary access = accessSummary(overview, latestPublishedSecurityConfig(overview.id()));
         return new PublicConsumerDeploymentSummary(
             consumerId,
             overview.id(),
@@ -546,9 +556,8 @@ public class PublicProvisioningApiService {
     }
 
     private PublicConsumerDeploymentStatusResponse toPublicConsumerStatusResponse(String consumerId,
-                                                                                  DeploymentOverviewSummary overview) {
+                                                                                  DeploymentOverviewSummary overview, PublicDeploymentAccessSummary access) {
         DeploymentVersionSummary latestVersion = findLatestVersionForExternalResolution(overview.id());
-        PublicDeploymentAccessSummary access = accessSummary(overview, latestPublishedSecurityConfig(overview.id()));
         return new PublicConsumerDeploymentStatusResponse(
             consumerId,
             overview.id(),
@@ -569,8 +578,7 @@ public class PublicProvisioningApiService {
     }
 
     private PublicConsumerDeploymentCredentialsResponse toPublicConsumerCredentialsResponse(String consumerId,
-                                                                                           DeploymentOverviewSummary overview) {
-        PublicDeploymentAccessSummary access = accessSummary(overview, latestPublishedSecurityConfig(overview.id()));
+                                                                                           DeploymentOverviewSummary overview, PublicDeploymentAccessSummary access) {
         return new PublicConsumerDeploymentCredentialsResponse(
             consumerId,
             overview.id(),
@@ -678,10 +686,35 @@ public class PublicProvisioningApiService {
 
     private PublicDeploymentAccessSummary accessSummary(DeploymentOverviewSummary overview,
                                                         com.fasterxml.jackson.databind.JsonNode securityConfig) {
+        return accessSummary(overview, securityConfig, null);
+    }
+
+    private com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthorityBinding customerHostedBinding(
+            PlatformCustomerConsumerService.ResolvedPublicConsumer resolved, DeploymentVersionEntity version) {
+        if (resolved.release() == null || resolved.release().getProviderType()
+            != com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE) return null;
+        if (customerHostedSecurity == null || version == null) throw new ResponseStatusException(CONFLICT, "Customer-hosted assignment security is unavailable.");
+        return customerHostedSecurity.binding(resolved.deployment(), version, resolved.release());
+    }
+
+    private PublicDeploymentAccessSummary consumerAccessSummary(PlatformCustomerConsumerService.ResolvedPublicConsumer resolved,
+            DeploymentOverviewSummary overview) {
+        if (resolved.release() == null || resolved.release().getProviderType()
+            != com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE)
+            return accessSummary(overview, latestPublishedSecurityConfig(overview.id()));
+        var version = assignmentVersion(resolved, overview);
+        var binding = customerHostedBinding(resolved, version);
+        return accessSummary(overview, customerHostedSecurity.project(version, binding), binding);
+    }
+
+    private PublicDeploymentAccessSummary accessSummary(DeploymentOverviewSummary overview,
+            JsonNode securityConfig, com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthorityBinding hostedBinding) {
         String runtimeBaseUrl = overview.runtimeBaseUrl();
         boolean connectorProvisioned = overview.connectorProvisioned();
-        boolean trustedBackendConfigured = platformSecretService.isSecretPresent(RUNTIME_TRUSTED_BACKEND_SECRET_NAME);
-        boolean privateAssertionConfigured = platformSecretService.isSecretPresent(RUNTIME_PRIVATE_ASSERTION_SIGNING_KEY_SECRET_NAME);
+        boolean trustedBackendConfigured = hostedBinding == null ? platformSecretService.isSecretPresent(RUNTIME_TRUSTED_BACKEND_SECRET_NAME)
+            : hostedBinding.secrets().containsKey(com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthorityPurpose.TRUSTED_BACKEND_API_KEY);
+        boolean privateAssertionConfigured = hostedBinding == null ? platformSecretService.isSecretPresent(RUNTIME_PRIVATE_ASSERTION_SIGNING_KEY_SECRET_NAME)
+            : hostedBinding.secrets().containsKey(com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthorityPurpose.PRIVATE_ASSERTION_SIGNING_KEY);
         String privateRuntimeAcceptedIssuers =
             ManagedDeploymentProfileCatalog.effectivePrivateRuntimeAcceptedIssuers(securityConfig);
         String privateRuntimeAcceptedAudiences =
@@ -706,7 +739,8 @@ public class PublicProvisioningApiService {
                 && trustedBackendConfigured
                 && privateAssertionConfigured;
         boolean publicTokenRequested = ManagedDeploymentProfileCatalog.publicRuntimeRequested(securityConfig);
-        boolean publicTokenConfigured = platformSecretService.isSecretPresent(RUNTIME_PUBLIC_TOKEN_SIGNING_KEY_SECRET_NAME)
+        boolean publicTokenConfigured = (hostedBinding == null ? platformSecretService.isSecretPresent(RUNTIME_PUBLIC_TOKEN_SIGNING_KEY_SECRET_NAME)
+            : hostedBinding.secrets().containsKey(com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthorityPurpose.PUBLIC_TOKEN_SIGNING_KEY))
             && publicTokenRequested;
         boolean bootstrapEnabled = ManagedDeploymentProfileCatalog.publicRuntimeBootstrapEnabled(securityConfig);
         String publicRuntimeTokenIssuer = ManagedDeploymentProfileCatalog.publicRuntimeTokenIssuer(securityConfig);

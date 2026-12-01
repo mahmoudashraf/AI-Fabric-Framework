@@ -1804,6 +1804,11 @@ public class DeploymentService {
             throw new ResponseStatusException(BAD_REQUEST, "Version does not belong to deployment: " + deploymentId);
         }
         DeploymentTargetProfileEntity targetProfile = deploymentProvisioningService.selectedTargetProfile(targetProfileId);
+        if (CustomerHostedTargetOwnership.isCustomerHosted(targetProfile)) {
+            throw new ResponseStatusException(CONFLICT,
+                "CUSTOMER_HOSTED_USE_INSTALLATION_FLOW: Prepare and verify a deployment bundle under Run on your infrastructure. "
+                    + "LoomAI does not start or replace containers on customer-managed hosts.");
+        }
         DeploymentEnvironmentPolicyGuard.requireAllowed(deployment, targetProfile);
         if (!skipAccessCheck) {
             if (offerBoundary == null) throw new IllegalStateException("Reviewed offer authorization boundary is required.");
