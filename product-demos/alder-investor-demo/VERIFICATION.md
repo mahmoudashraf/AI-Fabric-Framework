@@ -218,7 +218,47 @@ Sanitized ignored evidence: `verification/forms-live-matrix/report.json`,
 `verification/forms-runtime-auth/report.json` and
 `verification/forms-hosted-sdk74-sequential/report.json`.
 
-### Replacement Recording
+### New Missing-Information Recording
+
+`verification/phone-v2/ALDER-missing-information-partial-answers.mp4` records the
+current generic-prompt GPT-5.4 staging Brain, not the older prompt/model setup.
+One fresh empty session used the real UI file chooser to upload both original
+PDFs. Three actual autonomous turns saved 29/31, 30/31 and 31/31 fields. The AI
+asked for commitment/income, accepted GBP180,000 alone, requested only income,
+then saved the natural-language distribution choice. Turns took 11.778s, 3.897s
+and 6.080s. No operator correction, inference retry, scripted response or direct
+provider call was used.
+
+The video returns to all six original form sections. Every one of the 32 form
+controls was compared to the saved backend application. Refresh retained 31/31
+required values and all three conversation entries. The final declaration stayed
+unchecked, and no compliance approval, review request or investment was executed.
+The recording has mouse highlights and chapter captions, with no voiceover or
+speed change. Only the initial blank load is trimmed; no model failure is hidden.
+
+Export: 185.026 seconds, 430x960 portrait, H.264/yuv420p, fast-start MP4, nine
+embedded chapters. Full-file decode passed. SHA256
+`a3ff556ee2f279b23848a4a857f5ff84a69819a43677ca7a408752132ccbfae2`.
+Actual frames of the missing question, partial reply and saved investment form
+were visually checked. The public player passed at 390px/1280px, including
+duration/dimensions, actual playback, two chapter seeks, nonblank decoded pixels,
+no page/media errors or horizontal overflow, and a 1024-byte HTTP206 request for
+the new MP4. This is browser/phone-viewport testing, not a physical iPhone claim.
+
+The existing ALDER-only 8767 gallery and tunnel were reused. Its player now opens
+the new recording and retains a link to the original MP4; that file and the
+unrelated Harbor gallery were not replaced or stopped. Only the video, posters
+and player are shared, not private credentials or raw qualification reports.
+The URL remains temporary and unauthenticated, not permanent hosting.
+
+Ignored evidence: `verification/partial-answers-video-20261201/live-report.json`,
+`video-export.json`, `playback-report.json` and the inspected frame/player PNGs.
+Capture/export/player sources are in `scripts/record-partial-answers-staging.mjs`,
+`scripts/export-partial-answers-video.mjs` and `scripts/partial-answers-player.html`.
+No serving application, Brain prompt/model, framework, infrastructure or spending
+cap changed during this recording task. Local contract tests still pass 31/31.
+
+### Earlier Replacement Recording
 
 `verification/phone-v2/ALDER-forms-to-AI.mp4`: H.264/yuv420p, 1600x1000,
 113.92 seconds, fast-start metadata, mouse highlights and eight chapter captions.

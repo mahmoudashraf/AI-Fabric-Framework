@@ -9,6 +9,28 @@
 
 This is an independent LoomAI demonstration, not a Vega integration or an investment service. All people, company records and funds are fictional. Do not upload real personal or financial information.
 
+## Latest Phone Recording
+
+[Watch the missing-information journey](https://drop-buffalo-club-indexes.trycloudflare.com/player.html).
+The new portrait recording is 3 minutes 5 seconds. It shows an empty application,
+actual PDF uploads, the AI's missing-information question, an amount-only reply
+saved to 30/31 fields, the final income answer saved to 31/31, every original form
+section and a refresh retaining the saved values and conversation. Declarations
+stay unchecked. All three real-model turns passed; no response was scripted or
+replaced and the model waits remain at their original speed.
+
+The player has chapter links, native phone playback, an MP4 download and access
+to the earlier recording. Captions and mouse highlights are included; there is
+no voiceover. Phone-sized and desktop browser playback, seeking and HTTP206 byte
+ranges passed. The URL is unlisted, not authenticated; the Mac must remain awake
+and online with the gallery/tunnel running. A restarted tunnel may change it.
+
+Local file: `verification/phone-v2/ALDER-missing-information-partial-answers.mp4`.
+Reproduction uses `scripts/record-partial-answers-staging.mjs`, followed by
+`scripts/export-partial-answers-video.mjs`; private admission material is never
+included in the recording or shared gallery. Exact receipts are in
+`VERIFICATION.md`.
+
 ## The Story To Demonstrate
 
 An investor has an existing corporate application with many inputs. They switch to an AI experience, provide company records, answer the genuinely missing questions, and return to the same completed forms. The AI saves real draft data through the application's authorised APIs. It does not merely produce text to copy into a form.

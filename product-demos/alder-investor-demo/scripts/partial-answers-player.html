@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ALDER - Missing information and partial answers</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, sans-serif; color: #1b3029; background: #f4f7f5; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 920px; margin: auto; padding: 22px 14px 36px; }
+    header { max-width: 620px; margin: 0 auto 18px; }
+    .brand { color: #17634b; font-weight: 750; font-size: 14px; }
+    h1 { font-size: 23px; line-height: 1.3; margin: 8px 0; letter-spacing: 0; }
+    p { font-size: 14px; line-height: 1.6; margin: 8px 0; color: #51665d; }
+    .content { display: grid; grid-template-columns: minmax(0,430px) minmax(0,1fr); gap: 24px; align-items: start; }
+    video { display: block; width: 100%; height: auto; aspect-ratio: 430/960; background: #081711; border: 1px solid #c7d6ce; border-radius: 6px; }
+    h2 { font-size: 16px; margin: 0 0 12px; }
+    nav { display: grid; gap: 7px; }
+    button { display: flex; gap: 12px; text-align: left; padding: 11px; border: 1px solid #d1ddd6; border-radius: 5px; color: #254d3d; background: white; font: inherit; font-size: 13px; line-height: 1.5; cursor: pointer; min-height: 44px; }
+    button:hover, button:focus-visible { border-color: #168367; background: #eaf5f0; }
+    button time { font-variant-numeric: tabular-nums; flex: 0 0 36px; font-weight: 700; }
+    a { color: #14634c; text-underline-offset: 3px; }
+    .notes { margin-top: 18px; font-size: 12px; }
+    @media(max-width: 650px) {
+      main { max-width: 460px; padding-top: 16px; }
+      .content { display: block; }
+      aside { margin-top: 20px; }
+      h1 { font-size: 21px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand">ALDER / LoomAI</div>
+      <h1>AI asks. You answer. Your forms are saved.</h1>
+      <p>A live staging journey with missing information, partial answers and the original saved application.</p>
+    </header>
+    <div class="content">
+      <video id="video" controls playsinline preload="metadata" poster="partial-answers-poster.jpg" aria-label="ALDER missing-information journey">
+        <source src="ALDER-missing-information-partial-answers.mp4" type="video/mp4">
+      </video>
+      <aside>
+        <h2>Jump To A Step</h2>
+        <nav id="chapters" aria-label="Video chapters"></nav>
+        <p class="notes"><a href="ALDER-missing-information-partial-answers.mp4" download>Download MP4</a></p>
+        <p class="notes"><a href="ALDER-forms-to-AI.mp4">Earlier walkthrough</a></p>
+        <p class="notes">Real model responses at their original speed. Captions and mouse highlights; no voiceover. All people and records are fictional. No investment is submitted.</p>
+      </aside>
+    </div>
+  </main>
+  <script>
+    const chapters = __CHAPTERS_JSON__;
+    const video = document.getElementById("video");
+    for (const chapter of chapters) {
+      const button = document.createElement("button");
+      button.type = "button";
+      const time = document.createElement("time");
+      time.textContent = `${Math.floor(chapter.seconds / 60)}:${String(Math.floor(chapter.seconds % 60)).padStart(2, "0")}`;
+      const title = document.createElement("span");
+      title.textContent = chapter.title;
+      button.append(time, title);
+      button.addEventListener("click", () => {
+        video.currentTime = chapter.seconds;
+        video.play().catch(() => {});
+        video.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      document.getElementById("chapters").append(button);
+    }
+  </script>
+</body>
+</html>
