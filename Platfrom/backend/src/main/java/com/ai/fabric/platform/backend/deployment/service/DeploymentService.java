@@ -2602,7 +2602,9 @@ public class DeploymentService {
 
     private JsonNode defaultSecurityConfig() {
         ObjectNode root = objectMapper.createObjectNode();
-        root.put("authzMode", "REMOTE_HTTP");
+        root.put("authzMode", ManagedDeploymentProfileCatalog.AUTHZ_MODE_ALLOW_VERIFIED);
+        root.put("targetScopedAuthorityEnabled", true);
+        root.put("publicRuntimeBootstrapEnabled", false);
         root.put("adminApiKeyEnabled", true);
         root.put("connectorApiKeyEnabled", true);
         return root;

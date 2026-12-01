@@ -137,6 +137,23 @@ class ManagedAssistantBootstrapIntegrationTest {
         assertThat(after.path("openaiModel").asText()).isEqualTo(ManagedBrainQualityDefaults.openAiModel());
     }
 
+    @Test void newBareBrainHasPrivateTargetAuthorityAndDoesNotRequireAnUnconfiguredExternalPolicy() throws Exception {
+        var owner = owner(false);
+        var created = service.createDeploymentConfiguration(new CreateDeploymentRequest("Private bare Brain", "staging",
+            "dev-openai-lucene", "default", null, owner.customerId(), owner.tenantId(), "CONVERSATIONAL"));
+        var deployment = deployments.findById(created.id()).orElseThrow();
+        var draft = drafts.findById(deployment.getActiveDraftId()).orElseThrow();
+        var security = mapper.readTree(draft.getSecurityConfigJson());
+        assertThat(security.path("targetScopedAuthorityEnabled").asBoolean()).isTrue();
+        assertThat(security.path("authzMode").asText()).isEqualTo("ALLOW_VERIFIED");
+        assertThat(security.path("publicRuntimeBootstrapEnabled").asBoolean(true)).isFalse();
+        assertThat(security.has("publicRuntimeTokenIssuer")).isFalse();
+        assertThat(security.has("authzBaseUrl")).isFalse();
+        assertThat(deployment.getRuntimeBaseUrl()).isNull();
+        assertThat(versions.countByDeploymentId(created.id())).isZero();
+        assertThat(mapper.readTree(deployment.getTemplateDefaultsJson()).path("securityConfig")).isEqualTo(security);
+    }
+
     @Test void bootstrapStillRequiresAnAdministratorBeforeCreatingAnInternalDeployment() {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
             new PlatformPrincipal("customer@example.test", PlatformRole.CUSTOMER_ADMIN, "Customer", "TEST"), null, List.of()));

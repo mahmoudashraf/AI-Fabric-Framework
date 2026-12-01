@@ -182,6 +182,7 @@ public class DeploymentDraftValidationService {
             }
             validateEmbeddingDimensionsCompatibility(entityNode, providerNode, issues);
             validateSecurity(securityNode, issues);
+            validateTargetAuthorizationConnection(securityNode, routingNode, issues);
             validatePrompts(promptNode, issues);
             validateKnowledgeSources(knowledgeSourceNode, providerNode, issues);
             validateShellConfig(shellNode, issues);
@@ -2819,6 +2820,30 @@ public class DeploymentDraftValidationService {
                 "$.milvusFlushOnWrite",
                 "milvusFlushOnWrite must be a boolean when provided."
             ));
+        }
+    }
+
+    private void validateTargetAuthorizationConnection(JsonNode securityNode, JsonNode routingNode,
+                                                       List<DraftValidationIssue> issues) {
+        if (!ManagedDeploymentProfileCatalog.targetScopedAuthorityEnabled(securityNode)
+            || !ManagedDeploymentProfileCatalog.AUTHZ_MODE_REMOTE_HTTP.equals(
+                ManagedDeploymentProfileCatalog.resolveAuthzMode(securityNode))) {
+            return;
+        }
+        String direct = securityNode.path("authzBaseUrl").asText("").trim();
+        if (!direct.isEmpty()) {
+            if (!isAbsoluteHttpUrl(direct)) {
+                issues.add(error("security", "REMOTE_AUTHZ_BASE_URL_INVALID", "$.authzBaseUrl",
+                    "Your authorization service needs a valid absolute HTTP(S) address."));
+            }
+            return;
+        }
+        // A selected remote policy needs an executable check, not an implicit permission fallback.
+        if (!routingNode.path("authz").path("enabled").asBoolean(false)) {
+            issues.add(error("security", "REMOTE_AUTHZ_CONNECTION_REQUIRED", "$.authzBaseUrl",
+                "Connect your authorization service before publishing remote authorization: provide its address "
+                    + "or enable and configure the connector's authorization route. Verified-caller authorization "
+                    + "is a separate explicit choice for a self-contained Brain, not a fallback for a failed service."));
         }
     }
 

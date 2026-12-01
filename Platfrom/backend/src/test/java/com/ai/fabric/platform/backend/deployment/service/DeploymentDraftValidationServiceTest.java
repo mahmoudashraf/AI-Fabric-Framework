@@ -24,6 +24,54 @@ class DeploymentDraftValidationServiceTest {
 
     private final DeploymentDraftValidationService service = new DeploymentDraftValidationService(new ObjectMapper());
 
+    @Test
+    void targetScopedRemoteAuthorizationRequiresAConfiguredPolicyWithoutChangingTheSelection() throws Exception {
+        var mapper = new ObjectMapper();
+        var draft = actionAccessModeDraft();
+        var security = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(draft.getSecurityConfigJson());
+        security.put("targetScopedAuthorityEnabled", true).put("authzMode", "REMOTE_HTTP");
+        security.remove("authzBaseUrl");
+        draft.setSecurityConfigJson(security.toString());
+        String before = draft.getSecurityConfigJson();
+        assertThat(service.validate(draft).issues()).anySatisfy(issue -> {
+            assertThat(issue.code()).isEqualTo("REMOTE_AUTHZ_CONNECTION_REQUIRED");
+            assertThat(issue.severity()).isEqualTo("ERROR");
+        });
+        assertThat(draft.getSecurityConfigJson()).isEqualTo(before);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void targetScopedRemoteAuthorizationAcceptsDirectOrConnectorPolicyConnections(boolean connector) throws Exception {
+        var mapper = new ObjectMapper();
+        var draft = actionAccessModeDraft();
+        var security = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(draft.getSecurityConfigJson());
+        security.put("targetScopedAuthorityEnabled", true).put("authzMode", "REMOTE_HTTP");
+        if (connector) {
+            security.remove("authzBaseUrl");
+            var routing = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(draft.getRoutingConfigJson());
+            var policy = routing.putObject("authz").put("enabled", true).put("path", "/api/authz/check");
+            policy.putObject("upstream").put("base-url", "https://policy.example.test");
+            draft.setRoutingConfigJson(routing.toString());
+        } else {
+            security.put("authzBaseUrl", "https://policy.example.test");
+        }
+        draft.setSecurityConfigJson(security.toString());
+        assertThat(service.validate(draft).publishReady()).isTrue();
+        assertThat(mapper.readTree(draft.getSecurityConfigJson()).path("authzMode").asText()).isEqualTo("REMOTE_HTTP");
+    }
+
+    @Test
+    void targetScopedRemoteAuthorizationRejectsAnInvalidDirectAddress() throws Exception {
+        var mapper = new ObjectMapper();
+        var draft = actionAccessModeDraft();
+        var security = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(draft.getSecurityConfigJson());
+        security.put("targetScopedAuthorityEnabled", true).put("authzMode", "REMOTE_HTTP").put("authzBaseUrl", "not-a-url");
+        draft.setSecurityConfigJson(security.toString());
+        assertThat(service.validate(draft).issues()).anySatisfy(issue ->
+            assertThat(issue.code()).isEqualTo("REMOTE_AUTHZ_BASE_URL_INVALID"));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"\"true\"", "null", "1", "{}"})
     void targetScopedAuthorityRejectsUntypedConfiguration(String value) throws Exception {
