@@ -1,0 +1,10 @@
+Harbor Service Policy
+Reference: HBR-CH-9462
+
+A loaner vehicle requires a refundable deposit of GBP 173.
+To cancel a service appointment without a late-cancellation charge, provide at
+least 43 hours of notice before the appointment starts.
+
+Saturday vehicle collection is available from 10:20 until 14:40.
+These terms apply to the Harbor customer-hosted document qualification only.
+This is synthetic test data, not a real business policy.

@@ -9,6 +9,8 @@ on:
       - "Platfrom/backend/src/**/CustomerHosted*"
       - "Platfrom/backend/src/**/DeploymentTarget*"
       - "Platfrom/backend/src/**/DeploymentDocumentKnowledge*"
+      - "Platfrom/backend/src/**/DeploymentDraftValidationService*"
+      - "Platfrom/backend/src/**/DocumentSourceAuthoring*"
       - "Platfrom/backend/src/**/CoreSourceAccess*"
       - "Platfrom/backend/src/**/DeploymentReleaseEntity.java"
       - "Platfrom/backend/src/**/ProviderUsageModeResolver*"
@@ -48,7 +50,7 @@ jobs:
       - name: Verify ownership, materialization, pending state, funding and assignment
         run: >-
           mvn -B -ntp -f Platfrom/backend/pom.xml
-          '-Dtest=CustomerHosted*,CustomerEnvironmentQuota*,DeploymentTargetOptionsControllerTest,DeploymentTargetContextServiceTest,DeploymentTargetContextControllerTest,DeploymentDocumentKnowledgeOperationsServiceTest,CustomerSelfServiceAuthorizationServiceTest,AIWorkspaceAssignmentServiceTest,PublicProvisioningApiServiceTest,DeploymentServiceRuntimeAuthorityFreezeTest,ProviderUsageModeResolverTest,RailwayProvisioningPlanServiceTest'
+          '-Dtest=CustomerHosted*,CustomerEnvironmentQuota*,DeploymentTargetOptionsControllerTest,DeploymentTargetContextServiceTest,DeploymentTargetContextControllerTest,DeploymentDocumentKnowledgeOperationsServiceTest,DeploymentDraftValidationServiceTest,DocumentSourceAuthoringTest,CustomerSelfServiceAuthorizationServiceTest,AIWorkspaceAssignmentServiceTest,PublicProvisioningApiServiceTest,DeploymentServiceRuntimeAuthorityFreezeTest,ProviderUsageModeResolverTest,RailwayProvisioningPlanServiceTest'
           test
       - name: Verify customer export UI, auth scope and downloads
         working-directory: Platfrom/ui

@@ -6,6 +6,93 @@ Date: 1 December 2026. Backend source:
 Both are deployed and qualified on staging and production. No existing Brain
 upgrade, resize, purchase or paid infrastructure change is part of this work.
 
+## Console Document Indexing Extension
+
+Qualification date: 1 December 2026. This extends, rather than repeats, the
+original export acceptance below. Backend source `7f57eda2c`, UI source
+`ef9ae8906`; runtime source `ef9ae8906370a17a48213f3a92466fa42705f868`,
+Framework 0.8.74, digest
+`sha256:5e26674e8ca06aa34cfcc0fe53ff4aef824d881658093bc42b724df0e71ed1d8`.
+Hosted rollout status is recorded separately; local proof alone is not a claim
+that a customer's older exported installation has acquired the new endpoint.
+
+### Full Local Journey
+
+The real Console, authenticated customer sessions, the migrated PostgreSQL
+control database and a freshly downloaded Docker bundle were used. Public HTTPS
+transport used the normal DNS-pinned verifier; no loopback/SSRF exception,
+mocked document response or runtime configuration edit was used to obtain a pass.
+
+- Brain `dep-597c6f69`, immutable version `ver-d508d6f8`, target
+  `ch-491f2bf3ca900a868de3a412628692bdfa490e32234c093d`, release
+  `rel-ch-a65961d8-b1c4-4e47-aaf2-7afc380a4511`.
+- All five real HTTPS readiness, version and target-identity checks passed.
+- In Knowledge -> Storage & uploads, the customer uploaded
+  `Harbor-service-policy.txt`. No source registration, approval or indexing
+  happened implicitly. The file was stored in the separate writable upload
+  volume; the imported customer folder remained read-only.
+- The customer discovered that file, explicitly approved the source/audience,
+  registered it, inspected extracted chunks and clicked Index document.
+  Source `doc-61978d7fc0239e95d9da632a4f0ffb13` reached ACTIVE, version 1.
+- Retrieval proof returned one active chunk containing the synthetic policy.
+  Real model chat returned GBP173 and 43 hours; its follow-up returned
+  10:20-14:40. The first answer's actual RAG result contained the exact uploaded
+  source, with one attempted/succeeded source and no failed source. This is not
+  merely a plausible answer or a direct-vector-preview-only success.
+- Runtime restart retained both chat turns and the active document version.
+  Retrieval proof still returned the file; a new conversation again answered
+  GBP173 with the actual document in its returned sources.
+- Desktop and 390px phone checks found no page exceptions or horizontal
+  overflow. Final desktop proof: [screenshot](documents/04-grounding-proof-desktop.png).
+  Phone proof: [screenshot](documents/05-grounding-proof-mobile.png).
+
+### Ownership And Authorization
+
+- An unauthenticated, otherwise valid upload returned 401.
+- Validly signed foreign customer, tenant and Brain identities returned 401.
+- A valid caller without `documents:upload` returned 403; an upload for an
+  unconfigured dataset returned 403.
+- A different customer received 404 for source listing, upload and indexing
+  against this exact target/release. The existing ACTIVE source stayed at
+  version 1 after all denied attempts.
+- Focused tests retain operator/delegation checks, unpublished/unverified target
+  denials, exact frozen endpoint/version/ownership checks, public-DNS pinning,
+  no redirects, allowed document paths, size limits, idempotent uploads and
+  symlink/traversal rejection. General runtime/connector administration remains
+  blocked for arbitrary external destinations.
+
+### Findings And Regression Checks
+
+Two genuine product gaps were exposed by the first browser run: the self-service
+operation allowlist rejected verified external document operations, and source
+registration incorrectly depended on a draft Marketplace install instead of the
+published document contract. Both are corrected without accepting unverified
+destinations or bypassing document audiences.
+
+The initial synthetic configuration omitted the exact knowledge-source dataset
+handle. The runtime found a vector chunk but correctly filtered it out. The
+filter was retained. A new immutable version corrected the source binding and
+fresh volumes repeated the whole journey successfully. Publication now reports
+`DOCUMENT_KNOWLEDGE_SOURCE_BINDING_REQUIRED` for a missing or mismatched document
+handle, rather than leaving the customer to discover it after indexing. The
+initial failed proof and its data were retained privately, not counted as passes.
+
+The final focused backend suite passed 256 tests (draft validation, target
+context, document operations, self-service authorization and document assistant
+authoring adapter). The focused UI suite passed 21 tests; the earlier full UI
+build/TypeScript and runtime upload/document/authentication suites also passed.
+The export CI workflow now includes the new binding and authoring-adapter tests.
+Runtime publication [passed](https://github.com/mahmoudashraf/AI-Fabric-Framework/actions/runs/46699424727)
+after retrying one Maven Central HTTP429 failure; no duplicate artifact or
+framework publication was created.
+
+This qualifies a small TXT policy, local Lucene/PostgreSQL, real OpenAI embedding
+and answers, and mounted-folder uploads. It does not claim live qualification of
+every file format, a customer's S3 bucket, hosted reranking or arbitrary external
+administration. S3 sources retain read-only runtime credentials and their existing
+direct-upload -> Console discovery/indexing workflow. No framework library
+source, general chat proxy, server size or existing Brain container was changed.
+
 ## Local Docker Proof
 
 Real authenticated customer accounts and a PostgreSQL control-plane database
@@ -200,7 +287,8 @@ business data, conversations, vectors and source documents are not migrated.
 S3 source configuration/local input projection is covered by materialization
 tests, not a live migration of a customer's bucket. Managed Desk/MCP brokers,
 hosted reranking, general external-vector export, air-gapped licensing, HA and
-Console remote administration/indexing proxies remain outside this contract.
+general Console remote administration remain outside this contract. Bounded
+document indexing is covered by the extension qualification above.
 
 Runtime connection verification is bounded read-only evidence, not hardware
 attestation, continuous health monitoring or a substitute for application tests.

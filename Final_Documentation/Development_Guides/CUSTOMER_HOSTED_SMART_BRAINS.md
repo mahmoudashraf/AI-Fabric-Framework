@@ -109,6 +109,17 @@ read-only: put files in that source using the customer's storage tools, then use
 Console discovery/indexing. Old runtime images show upload unavailability rather
 than pretending to accept files; install a compatible new bundle first.
 
+Console journey: select the verified customer-hosted destination, open Knowledge
+-> Storage & uploads, choose a document and upload it. Use Review and index
+documents to discover it, approve its source/audience, inspect extraction and
+explicitly index it. Check active evidence, then test chat through the bundle's
+signed backend API or an explicitly assigned Engage channel. Console does not
+gain a general external chat/admin proxy from enabling document operations.
+The selected published version, not a later draft, determines document datasets,
+limits and reviewed public audience. Its knowledge source must carry the exact
+document dataset handle; publication flags a missing/mismatched handle before
+the runtime's scoped-evidence filter would reject it.
+
 The runtime's existing indexing workers consume the durable work queue, perform
 document/vector processing and call the configured embedding provider. Their
 index lives in the installation's persistent local Lucene storage. The optional
