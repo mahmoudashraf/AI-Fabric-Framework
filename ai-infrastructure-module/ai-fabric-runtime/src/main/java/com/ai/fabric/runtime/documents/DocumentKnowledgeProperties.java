@@ -10,6 +10,9 @@ import java.util.List;
 public class DocumentKnowledgeProperties {
 
     private boolean enabled;
+    private boolean uploadEnabled;
+    public boolean isUploadEnabled() { return uploadEnabled; }
+    public void setUploadEnabled(boolean value) { uploadEnabled = value; }
     private String entityType = "document";
     private List<String> allowedDatasetIds = new ArrayList<>(List.of("document-knowledge"));
     private String datasetHandleRefsJson = "{}";

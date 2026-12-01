@@ -66,7 +66,8 @@ test('selected external runtime has a workspace-wide notice and context-preservi
   const source = await readFile(new URL('../src/brain/SmartBrainShell.tsx', import.meta.url), 'utf8')
   assert.match(source, /targetProfile\?\.providerType === 'CUSTOMER_HOSTED_COMPOSE' && <Stack data-customer-managed-runtime/)
   assert.match(source, /Customer-managed runtime/)
-  assert.match(source, /Host operations use the bundle's direct API guide/)
+  assert.match(source, /Documents are managed in Knowledge/)
+  assert.match(source, /Host administration uses the bundle's direct API guide/)
   assert.match(source, /to=\{customerHostedBundleHref\}[\s\S]*?>Deployment bundle<\/Button>/)
   const parsed = ts.createSourceFile('SmartBrainShell.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
   const statements = []

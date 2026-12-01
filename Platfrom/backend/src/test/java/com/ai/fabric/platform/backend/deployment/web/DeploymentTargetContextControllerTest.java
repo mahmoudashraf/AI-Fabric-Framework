@@ -28,7 +28,7 @@ class DeploymentTargetContextControllerTest {
                 + "{\"datasetId\":\"policies\",\"ingestionMode\":\"EXTERNAL_DOCUMENT_STORAGE\"}]}",
             "{\"conversationHandover\":{\"enabled\":true}}"
         );
-        when(service.resolve("dep-1", "stage", "rel-1", false)).thenReturn(context(version));
+        when(service.resolveDocuments("dep-1", "stage", "rel-1", false)).thenReturn(context(version));
 
         DeploymentTargetContextController.Summary summary = controller.context("dep-1", "stage", "rel-1");
 
@@ -41,7 +41,7 @@ class DeploymentTargetContextControllerTest {
     @Test
     void invalidSelectedReleaseCapabilityConfigurationFailsClosed() {
         DeploymentVersionEntity version = version("{broken", "{}");
-        when(service.resolve("dep-1", "stage", "rel-1", false)).thenReturn(context(version));
+        when(service.resolveDocuments("dep-1", "stage", "rel-1", false)).thenReturn(context(version));
 
         assertThatThrownBy(() -> controller.context("dep-1", "stage", "rel-1"))
             .isInstanceOf(ResponseStatusException.class)

@@ -46,6 +46,12 @@ public class DeploymentDocumentKnowledgeOperationsService {
     private final DeploymentRuntimeJsonTransport transport;
     private final CustomerSelfServiceOperationBoundary offerBoundary;
     private final CoreSourceAccessService sourceAccess;
+    private com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedProbeTransport customerHosted;
+
+    @Autowired
+    public void setCustomerHostedTransport(com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedProbeTransport transport) {
+        this.customerHosted = transport;
+    }
 
     @Autowired
     public DeploymentDocumentKnowledgeOperationsService(
@@ -86,6 +92,26 @@ public class DeploymentDocumentKnowledgeOperationsService {
 
     public RuntimeResponse connectorStatus(DeploymentTargetReference target) {
         return send(requireAccess(target, false, Operation.READ, null), "GET", "/api/documents/source-connector/status", null, null, READ_SCOPE);
+    }
+
+    public RuntimeResponse uploadStatus(DeploymentTargetReference target) {
+        return send(requireAccess(target, false, Operation.READ, null), "GET", "/api/documents/uploads", null, null, READ_SCOPE);
+    }
+
+    public RuntimeResponse upload(DeploymentTargetReference target, JsonNode body, String operationKey) {
+        String key = DeploymentOperationIdempotencyKey.require(operationKey);
+        if (body == null || !body.isObject() || body.toString().length() > 6 * 1024 * 1024)
+            throw new ResponseStatusException(BAD_REQUEST, "A document upload of at most 4 MiB is required.");
+        body.fieldNames().forEachRemaining(field -> {
+            if (!Set.of("datasetId", "filename", "contentBase64").contains(field))
+                throw new ResponseStatusException(BAD_REQUEST, "Unsupported upload field.");
+        });
+        var access = requireAccess(target, true, Operation.SOURCE_INDEX, key);
+        if (!CustomerHostedTargetOwnership.isCustomerHosted(access.context().target()))
+            throw new ResponseStatusException(BAD_REQUEST, "Use storage uploads for LoomAI-hosted installations.");
+        var result = send(access, "POST", "/api/documents/uploads", body, key, "documents:upload");
+        auditSuccess("CUSTOMER_HOSTED_DOCUMENT_UPLOADED", access, result, Map.of("indexed", false));
+        return result;
     }
 
     public RuntimeResponse discover(DeploymentTargetReference target, JsonNode body) {
@@ -246,7 +272,7 @@ public class DeploymentDocumentKnowledgeOperationsService {
 
     private OperationAccess requireAccess(DeploymentTargetReference target, boolean mutate, Operation operation, String operationKey) {
         if (target == null) throw new ResponseStatusException(BAD_REQUEST, "Explicit target and release context is required.");
-        DeploymentTargetContextService.Context context = targetContextService.resolve(
+        DeploymentTargetContextService.Context context = targetContextService.resolveDocuments(
             target.deploymentId(), target.targetProfileId(), target.releaseId(), mutate
         );
         DeploymentEntity deployment = context.deployment();
@@ -334,6 +360,10 @@ public class DeploymentDocumentKnowledgeOperationsService {
                                  String idempotencyKey,
                                  String scope) {
         var headers=runtimeHeaders(access,List.of(scope));
+        if (CustomerHostedTargetOwnership.isCustomerHosted(access.context().target())) {
+            var response = customerHosted.documents(access.context().runtimeBaseUrl(), method, path, headers, body, idempotencyKey);
+            return new RuntimeResponse(response.statusCode(), response.body());
+        }
         var response = path.endsWith("/preview") || path.endsWith("/index")
             ? transport.send(access.context().runtimeBaseUrl(),method,path,headers,body,idempotencyKey,Duration.ofSeconds(80))
             : transport.send(access.context().runtimeBaseUrl(),method,path,headers,body,idempotencyKey);

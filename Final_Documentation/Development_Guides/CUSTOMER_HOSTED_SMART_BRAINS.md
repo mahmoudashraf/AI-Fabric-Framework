@@ -86,8 +86,35 @@ This reuses the Smart Brain workspace, not a second deployment editor.
 External targets do not consume LoomAI's two managed-infrastructure slots. They
 cannot enter the Coolify apply/restart path. Existing runtime administration
 proxies assume trusted managed endpoints and are deliberately not used for
-arbitrary customer hosts. Use the DNS-pinned verifier and the direct API guide;
+arbitrary customer hosts. Document Knowledge is a separate bounded exception:
+Console uses the exact verified target/release, frozen authority and DNS-pinned
+HTTPS transport for its declared document endpoints only. General runtime and
+connector administration proxies remain unavailable. Use the direct API guide;
 do not repoint the Brain's global runtime URL to make legacy Console chat work.
+
+Knowledge supports source discovery, registration/approval, preparation, preview,
+indexing/reconciliation, retrieval proof and index removal on a verified external
+release. Normal Brain access/delegation, reviewed document audiences, operation
+scopes, source ownership and idempotency remain in force. A failed or changed
+installation cannot receive document-operation credentials through Console.
+
+Compatible mounted-folder bundles additionally support Console uploads, at most
+4 MiB per file. Uploaded files go into a separate persistent `document-uploads`
+volume mounted at `/customer-documents/_uploads`; the imported customer folder
+remains read-only. A dedicated `documents:upload` scope, allowed dataset/type,
+storage bounds and immutable operation receipt are enforced on the runtime.
+Uploading neither approves a source nor queues indexing. Follow discovery,
+approval, preview and explicit indexing afterward. S3 source credentials remain
+read-only: put files in that source using the customer's storage tools, then use
+Console discovery/indexing. Old runtime images show upload unavailability rather
+than pretending to accept files; install a compatible new bundle first.
+
+The runtime's existing indexing workers consume the durable work queue, perform
+document/vector processing and call the configured embedding provider. Their
+index lives in the installation's persistent local Lucene storage. The optional
+managed source-sync/vectorization runner is a different process for pulling or
+reconciling business datasets; document indexing does not require another worker
+container in this Compose profile.
 
 Engage discovery uses the exact verified consumer/release endpoint and frozen
 destination authority, not the latest draft, original target or shared keys.

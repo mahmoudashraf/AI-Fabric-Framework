@@ -317,7 +317,8 @@ function HostedInstallation({ brainId, scope, environment, canOperate, targetId,
       <Button variant="contained" startIcon={<CheckCircleOutlineRounded />} disabled={!canOperate || busy || query.isFetching} onClick={() => void command('verify')}>{busy && mutation.variables === 'verify' ? 'Checking connection...' : 'Test connection'}</Button>
       <Button startIcon={<RefreshRounded />} disabled={busy || query.isFetching} onClick={() => void query.refetch()}>Refresh state</Button>
       {verified && <Button component={RouterLink} to={customerHostedContextHref(brainId, 'channels', location.search, target)}>Open Engage setup</Button>}
+      {verified && <Button component={RouterLink} to={customerHostedContextHref(brainId, 'knowledge/storage', location.search, target)}>Manage documents</Button>}
     </Stack>
-    {verified && <Typography variant="body2" color="text.secondary">Connection verified for this target and release. PRIVATE_API.md in the downloaded bundle covers direct access from your backend; keep target credentials server-side. Engage app assignment is a separate explicit action. Console remote chat, indexing and administration are not part of this connection.</Typography>}
+    {verified && <Typography variant="body2" color="text.secondary">Connection verified for this target and release. Knowledge supports document discovery, approval and indexing; compatible mounted-folder bundles also support uploads. PRIVATE_API.md covers direct backend access. Keep target credentials server-side. Engage assignment is separate; general remote chat and host administration are not enabled by this connection.</Typography>}
   </Stack>
 }

@@ -27,7 +27,7 @@ public class CoreSourceAccessService {
             || !Set.of(Operation.SOURCE_DISCOVER, Operation.SOURCE_PREVIEW, Operation.SOURCE_INDEX,
                 Operation.SOURCE_REFRESH, Operation.SOURCE_REMOVE).contains(operation))
             throw new IllegalArgumentException("SOURCE_AUTHORIZATION_CONTEXT_REQUIRED");
-        var runtime = targets.resolve(target.deploymentId(), target.targetProfileId(), target.releaseId(), false);
+        var runtime = targets.resolveDocuments(target.deploymentId(), target.targetProfileId(), target.releaseId(), false);
         var association = associations.findById(target.deploymentId());
         if (association.isEmpty()) return;
         for (var audience : audiences) {

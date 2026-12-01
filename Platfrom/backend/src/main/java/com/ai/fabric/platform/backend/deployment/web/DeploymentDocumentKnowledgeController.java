@@ -30,6 +30,17 @@ public class DeploymentDocumentKnowledgeController {
         return response(service.connectorStatus(new DeploymentTargetReference(deploymentId, targetProfileId, releaseId)));
     }
 
+    @GetMapping("/uploads")
+    public ResponseEntity<JsonNode> uploadStatus(@PathVariable String deploymentId, @PathVariable String targetProfileId, @PathVariable String releaseId) {
+        return response(service.uploadStatus(new DeploymentTargetReference(deploymentId, targetProfileId, releaseId)));
+    }
+
+    @PostMapping("/uploads")
+    public ResponseEntity<JsonNode> upload(@PathVariable String deploymentId, @PathVariable String targetProfileId,
+        @PathVariable String releaseId, @RequestBody JsonNode body, @RequestHeader("Idempotency-Key") String key) {
+        return response(service.upload(new DeploymentTargetReference(deploymentId, targetProfileId, releaseId), body, key));
+    }
+
     @PostMapping("/discover")
     public ResponseEntity<JsonNode> discover(@PathVariable String deploymentId, @PathVariable String targetProfileId, @PathVariable String releaseId, @RequestBody JsonNode body) {
         return response(service.discover(new DeploymentTargetReference(deploymentId, targetProfileId, releaseId), body));

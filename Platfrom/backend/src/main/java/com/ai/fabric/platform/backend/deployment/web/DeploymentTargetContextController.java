@@ -29,14 +29,14 @@ public class DeploymentTargetContextController {
 
     @GetMapping("/context")
     public Summary context(@PathVariable String deploymentId, @PathVariable String targetProfileId, @PathVariable String releaseId) {
-        var context = service.resolve(deploymentId, targetProfileId, releaseId, false);
+        var context = service.resolveDocuments(deploymentId, targetProfileId, releaseId, false);
         List<String> documentDatasetIds = new ArrayList<>();
         boolean externalIntegrationConfigured = false;
         boolean conversationHandoverConfigured;
         try {
             JsonNode config = objectMapper.readTree(context.version().getMarketplaceDatasetConfigJson());
             for (JsonNode dataset : config.path("datasets")) {
-                if ("EXTERNAL_SYNC_HTTP".equals(dataset.path("ingestionMode").asText())) {
+                if (context.connectorBaseUrl() != null && "EXTERNAL_SYNC_HTTP".equals(dataset.path("ingestionMode").asText())) {
                     externalIntegrationConfigured = true;
                 }
                 if ("EXTERNAL_DOCUMENT_STORAGE".equals(dataset.path("ingestionMode").asText())) {

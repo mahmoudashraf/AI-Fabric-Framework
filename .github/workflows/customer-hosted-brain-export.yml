@@ -8,6 +8,8 @@ on:
       - "Platfrom/backend/src/**/customerhosted/**"
       - "Platfrom/backend/src/**/CustomerHosted*"
       - "Platfrom/backend/src/**/DeploymentTarget*"
+      - "Platfrom/backend/src/**/DeploymentDocumentKnowledge*"
+      - "Platfrom/backend/src/**/CoreSourceAccess*"
       - "Platfrom/backend/src/**/DeploymentReleaseEntity.java"
       - "Platfrom/backend/src/**/ProviderUsageModeResolver*"
       - "Platfrom/backend/src/**/CustomerEnvironmentQuota*"
@@ -18,6 +20,8 @@ on:
       - "Platfrom/backend/src/**/V249__customer_hosted_pending_release_timestamp.sql"
       - "Platfrom/backend/src/**/V120_35_1__customer_hosted_pending_release_timestamp_test.sql"
       - "Platfrom/ui/src/brain/**"
+      - "Platfrom/ui/src/components/documents/CustomerHostedDocumentUpload.tsx"
+      - "Platfrom/ui/src/pages/DocumentKnowledgePage.tsx"
       - "Platfrom/ui/src/api/customerHostedBrainApi.ts"
       - "Platfrom/ui/scripts/customer-hosted-brain-*.test.mjs"
   workflow_dispatch:
@@ -44,7 +48,7 @@ jobs:
       - name: Verify ownership, materialization, pending state, funding and assignment
         run: >-
           mvn -B -ntp -f Platfrom/backend/pom.xml
-          '-Dtest=CustomerHosted*,CustomerEnvironmentQuota*,DeploymentTargetOptionsControllerTest,DeploymentTargetContextServiceTest,CustomerSelfServiceAuthorizationServiceTest,AIWorkspaceAssignmentServiceTest,PublicProvisioningApiServiceTest,DeploymentServiceRuntimeAuthorityFreezeTest,ProviderUsageModeResolverTest,RailwayProvisioningPlanServiceTest'
+          '-Dtest=CustomerHosted*,CustomerEnvironmentQuota*,DeploymentTargetOptionsControllerTest,DeploymentTargetContextServiceTest,DeploymentTargetContextControllerTest,DeploymentDocumentKnowledgeOperationsServiceTest,CustomerSelfServiceAuthorizationServiceTest,AIWorkspaceAssignmentServiceTest,PublicProvisioningApiServiceTest,DeploymentServiceRuntimeAuthorityFreezeTest,ProviderUsageModeResolverTest,RailwayProvisioningPlanServiceTest'
           test
       - name: Verify customer export UI, auth scope and downloads
         working-directory: Platfrom/ui

@@ -119,8 +119,9 @@ public class CustomerHostedBundlePackager {
         postgres.put("volumes", List.of("postgres-data:/var/lib/postgresql/data", "./postgres-init:/docker-entrypoint-initdb.d:ro"));
         postgres.put("healthcheck", health(List.of("CMD-SHELL", "pg_isready -U brain -d brain")));
         limits(postgres, "POSTGRES", "0.25", "512m"); services.put("postgres", postgres);
+        if ("MOUNTED_FOLDER".equals(runtime.get("LOOMAI_DOCUMENTS_CONNECTOR_TYPE"))) runtime.put("LOOMAI_DOCUMENTS_UPLOAD_ENABLED", "true");
         services.put("runtime", service(image, runtime, List.of("./config:/opt/loomai/config:ro", "runtime-data:/app/data",
-            "${CUSTOMER_DOCUMENTS_DIR:-./documents}:/customer-documents:ro"), true));
+            "${CUSTOMER_DOCUMENTS_DIR:-./documents}:/customer-documents:ro", "document-uploads:/customer-documents/_uploads"), true));
         services.put("connector", service(image, connector, List.of("./config:/opt/loomai/config:ro", "connector-data:/app/data"), false));
         var required = requiredInputs(mapper.valueToTree(services));
         var generatedAuthority = new TreeSet<String>();
@@ -131,7 +132,7 @@ public class CustomerHostedBundlePackager {
         required.removeAll(generatedAuthority);
         try {
             files.put("compose.yaml", new YAMLMapper().writeValueAsString(Map.of("services", services,
-                "volumes", Map.of("postgres-data", Map.of(), "runtime-data", Map.of(), "connector-data", Map.of()))));
+                "volumes", Map.of("postgres-data", Map.of(), "runtime-data", Map.of(), "connector-data", Map.of(), "document-uploads", Map.of()))));
             var template = new StringBuilder("# Customer-owned inputs only. Never use LoomAI shared provider credentials.\n"
                 + "# Generated authority inputs are delivered separately in runtime-credentials.env.\n");
             for (String name : required) template.append(name).append("=\n");
@@ -139,6 +140,7 @@ public class CustomerHostedBundlePackager {
             OPTIONAL_LOCAL.forEach(name -> template.append(name).append("=\n"));
             files.put("local.env.example", template.toString());
             files.put("documents/.keep", "");
+            files.put("documents/_uploads/.keep", "");
             files.put(".gitignore", "local.env\nruntime-credentials.env\n");
             var metadata = mapper.createObjectNode().put("contract", CustomerHostedPolicy.CONTRACT)
                 .put("deploymentId", deployment.getId()).put("customerId", binding.customerId()).put("tenantId", binding.tenantId())
@@ -158,7 +160,7 @@ public class CustomerHostedBundlePackager {
                   ssl_certificate /etc/nginx/certs/fullchain.pem;
                   ssl_certificate_key /etc/nginx/certs/privkey.pem;
                   ssl_protocols TLSv1.2 TLSv1.3;
-                  client_max_body_size 4m;
+                  client_max_body_size 8m;
                   location / {
                     proxy_pass http://127.0.0.1:8097;
                     proxy_set_header Host $host;

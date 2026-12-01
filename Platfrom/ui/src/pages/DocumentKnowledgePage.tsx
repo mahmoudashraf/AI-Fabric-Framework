@@ -43,7 +43,7 @@ import {
   Typography,
 } from '@mui/material'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link as RouterLink } from 'react-router-dom'
 import {
   bindCustomerDocumentStorage,
@@ -91,6 +91,7 @@ import { customerDocumentStorageScope, requireFreshCustomerDocumentStorageScope,
 import { hasApprovedAnonymousDocumentSource } from './documentKnowledgeAudience'
 import { HostedDocumentStorageSetup } from '../components/documents/HostedDocumentStorageSetup'
 import { DocumentPreparationPanel } from '../components/documents/DocumentPreparationPanel'
+import { CustomerHostedDocumentUpload } from '../components/documents/CustomerHostedDocumentUpload'
 import type { BrainEditorState } from '../brain/BrainWorkspaceContext'
 
 const DOCUMENT_PLUGIN_IDS = new Set([
@@ -212,6 +213,7 @@ export function DocumentKnowledgePage({ initialReleaseId = '', initialSourceId =
   const [bindingForm, setBindingForm] = useState<BindingForm>(emptyBindingForm)
   const [bindingBaseline, setBindingBaseline] = useState<BindingForm>(emptyBindingForm)
   const [hostedEditor, setHostedEditor] = useState({ dirty: false, busy: false })
+  const onUploadBusyChange = useCallback((busy: boolean) => setHostedEditor({ dirty: false, busy }), [])
   const [preparationEditor, setPreparationEditor] = useState<BrainEditorState>({ dirty: false, busy: false })
   const [storageEditorKey, setStorageEditorKey] = useState(0)
   const [selectedSourceId, setSelectedSourceId] = useState(initialSourceId)
@@ -225,6 +227,7 @@ export function DocumentKnowledgePage({ initialReleaseId = '', initialSourceId =
     release.targetProfileId && release.provisioningStatus === 'ACTIVE'
     && ['VERIFYING', 'APPLIED_VERIFIED', 'APPLIED_VERIFICATION_FAILED'].includes(release.status))
   const selectedRelease = availableReleases.find((release) => release.id === selectedReleaseId)
+  const customerHosted = selectedRelease?.providerType === 'CUSTOMER_HOSTED_COMPOSE'
   const targetReference = {
     deploymentId: selectedDeploymentId,
     targetProfileId: selectedRelease?.targetProfileId ?? '',
@@ -668,7 +671,10 @@ export function DocumentKnowledgePage({ initialReleaseId = '', initialSourceId =
         </Alert>
       ) : null}
 
-      {(!workspaceView || workspaceView === 'storage') && <HostedDocumentStorageSetup deploymentId={selectedDeploymentId} targetProfiles={matchingProfiles} key={storageEditorKey}
+      {(!workspaceView || workspaceView === 'storage') && (customerHosted
+        ? <CustomerHostedDocumentUpload key={`${selectedDeploymentId}:${selectedReleaseId}`} target={targetReference} datasetId={datasetId} canManage={canAdmin}
+            discoveryHref={brainWorkspace?.href('knowledge/discover')} onBusyChange={onUploadBusyChange} />
+        : <HostedDocumentStorageSetup deploymentId={selectedDeploymentId} targetProfiles={matchingProfiles} key={storageEditorKey}
         lockTargetSelection={Boolean(workspaceView)}
         indexingHref={workspaceView ? brainWorkspace?.href('knowledge/discover') : undefined}
         onEditorStateChange={workspaceView ? setHostedEditor : undefined}
@@ -827,7 +833,7 @@ export function DocumentKnowledgePage({ initialReleaseId = '', initialSourceId =
             </Stack>
           ))}
         </Stack>
-      </Paper>} />}
+      </Paper>} />)}
 
       {(!workspaceView || workspaceView === 'discover') && <Paper variant="outlined" sx={{ p: 2.5 }}>
         <Stack spacing={2.5}>

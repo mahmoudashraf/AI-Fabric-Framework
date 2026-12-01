@@ -262,7 +262,7 @@ function SmartBrainFrame({ session, onSignOut, children }: Props) {
           </Stack>
           {targetProfile?.providerType === 'CUSTOMER_HOSTED_COMPOSE' && <Stack data-customer-managed-runtime direction={{ xs: 'column', sm: 'row' }} gap={1} alignItems={{ sm: 'center' }} sx={{ px: { xs: 2, md: 3 }, py: 1, flexShrink: 0, borderBottom: 1, borderColor: 'divider' }}>
             <Box sx={{ flex: 1, minWidth: 0 }}><Typography fontSize={12} fontWeight={600}>Customer-managed runtime</Typography>
-              <Typography fontSize={12} color="text.secondary">Host operations use the bundle's direct API guide.</Typography></Box>
+              <Typography fontSize={12} color="text.secondary">Documents are managed in Knowledge. Host administration uses the bundle's direct API guide.</Typography></Box>
             <Button component={RouterLink} to={customerHostedBundleHref} size="small" startIcon={<SystemUpdateAltOutlined />} sx={{ alignSelf: { xs: 'flex-start', sm: 'center' } }}>Deployment bundle</Button>
           </Stack>}
           <Box component="main" id="brain-main" sx={{ flex: 1, minHeight: 0, overflow: { md: 'hidden' }, display: 'flex', flexDirection: 'column', p: { xs: 2, md: 3 } }}>

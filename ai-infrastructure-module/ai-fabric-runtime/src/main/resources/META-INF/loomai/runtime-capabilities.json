@@ -68,6 +68,7 @@
     "document-preparation-v1",
     "document-rag-evaluation-v1",
     "document-source-connectors",
+    "customer-hosted-document-upload-v1",
     "document-version-lifecycle",
     "external-http-integration",
     "jdbc-review-state",
@@ -106,6 +107,7 @@
     "trigger-submit",
     "session-management"
     ,"document-connector-status"
+    ,"document-source-upload"
     ,"document-source-discovery"
     ,"document-source-register-refresh"
     ,"document-source-list-detail"

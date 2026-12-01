@@ -105,6 +105,13 @@ prepare_entity_config() {
 if [ "$(id -u)" = "0" ]; then
   mkdir -p /data /app/data /config
   chown -R "${RUNTIME_UID}:0" /data /app/data /config || true
+  if [ "${LOOMAI_DOCUMENTS_UPLOAD_ENABLED:-false}" = "true" ]; then
+    [ "${LOOMAI_DOCUMENTS_CONNECTOR_TYPE:-}" = "MOUNTED_FOLDER" ]
+    [ "${LOOMAI_DOCUMENTS_MOUNTED_ROOT:-}" = "/customer-documents" ]
+    [ -d /customer-documents/_uploads ] && [ ! -L /customer-documents/_uploads ]
+    # Only the dedicated writable volume, never the imported read-only host folder.
+    chown "${RUNTIME_UID}:0" /customer-documents/_uploads
+  fi
   prepare_entity_config
   prepare_specialist_bundle LOOMAI_SPECIALIST_ASSISTANCE
   prepare_specialist_bundle LOOMAI_WORKFLOW_ASSISTANCE

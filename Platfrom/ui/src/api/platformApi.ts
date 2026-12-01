@@ -5808,6 +5808,16 @@ export function fetchDocumentConnectorStatus(target: DeploymentTargetReference) 
   )
 }
 
+export function fetchCustomerHostedUploadStatus(target: DeploymentTargetReference, signal?: AbortSignal) {
+  return request<{ enabled: boolean; maxBytes: number; extensions: string[]; message?: string }>(`${documentOperationsPath(target)}/uploads`, { signal })
+}
+
+export function uploadCustomerHostedDocument(target: DeploymentTargetReference,
+  payload: { datasetId: string; filename: string; contentBase64: string }, operationKey: string, signal: AbortSignal) {
+  return request<{ objectReference: string; displayName: string; sizeBytes: number; indexed: boolean }>(
+    `${documentOperationsPath(target)}/uploads`, { method: 'POST', headers: { 'Idempotency-Key': operationKey }, body: JSON.stringify(payload), signal })
+}
+
 export function discoverDocumentSources(
   target: DeploymentTargetReference,
   payload: { datasetId: string; cursor?: string; limit?: number },

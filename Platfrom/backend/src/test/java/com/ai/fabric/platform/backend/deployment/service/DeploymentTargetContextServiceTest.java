@@ -241,6 +241,37 @@ class DeploymentTargetContextServiceTest {
         return service.resolve("dep-1", "stage", "rel-stage", mutate);
     }
 
+    private void customerHosted() throws Exception {
+        deployment.setCustomerId("customer"); deployment.setTenantId("tenant");
+        profile.setProviderType(DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE); profile.setEnvironmentName("staging");
+        release.setProviderType(DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE); release.setSourceArtifactId("source");
+        release.setVerificationStatus("PASSED"); release.setAppliedAt(java.time.Instant.now());
+        version.setStatus("PUBLISHED"); version.setConfigHash("published-hash");
+        var mapper = new ObjectMapper();
+        var metadata = mapper.createObjectNode().put("contract", "loomai-customer-hosted-compose-v1")
+            .put("deploymentId", "dep-1").put("customerId", "customer").put("tenantId", "tenant")
+            .put("targetId", "stage").put("environment", "staging").put("fundingMode", "CUSTOMER_KEY")
+            .put("confirmCustomerManagedCredentials", true).put("versionId", "ver-stage").put("sourceArtifactId", "source")
+            .put("versionConfigHash", "published-hash").put("runtimeBaseUrl", "https://customer.example");
+        profile.setProviderConfigJson(mapper.createObjectNode().set("customerHosted", metadata).toString());
+        var details = mapper.createObjectNode().put("runtimeBaseUrl", "https://customer.example").put("customerHostedVerifiedAt", java.time.Instant.now().toString());
+        details.set("customerHosted", metadata); release.setProvisioningDetailsJson(details.toString());
+    }
+
+    @Test void verifiedCustomerHostUsesOnlyDocumentContextWithoutOpeningManagedProxies() throws Exception {
+        customerHosted();
+        var result = service.resolveDocuments("dep-1", "stage", "rel-stage", true);
+        assertThat(result.runtimeBaseUrl()).isEqualTo("https://customer.example"); assertThat(result.connectorBaseUrl()).isNull();
+        verify(access).requireDeploymentOperatorAccess(deployment); verifyNoInteractions(handles);
+        assertConflict("administration runs on your infrastructure");
+    }
+    @Test void changedOrUnverifiedCustomerHostCannotReceiveDocumentCredentials() throws Exception {
+        customerHosted(); release.setVerificationStatus("FAILED");
+        assertThatThrownBy(() -> service.resolveDocuments("dep-1", "stage", "rel-stage", false)).hasMessageContaining("Verify this");
+        release.setVerificationStatus("PASSED"); version.setConfigHash("changed");
+        assertThatThrownBy(() -> service.resolveDocuments("dep-1", "stage", "rel-stage", false)).hasMessageContaining("evidence has changed");
+    }
+
     private void assertConflict(String message) {
         assertThatThrownBy(() -> resolve(false)).isInstanceOf(ResponseStatusException.class).hasMessageContaining(message);
     }

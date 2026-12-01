@@ -392,6 +392,7 @@ loomai:
     manifest-url: ${LOOMAI_DEPLOYMENT_MANIFEST_URL:}
   documents:
     enabled: ${LOOMAI_DOCUMENTS_ENABLED:false}
+    upload-enabled: ${LOOMAI_DOCUMENTS_UPLOAD_ENABLED:false}
     entity-type: ${LOOMAI_DOCUMENTS_ENTITY_TYPE:document}
     allowed-dataset-ids: ${LOOMAI_DOCUMENTS_ALLOWED_DATASET_IDS:document-knowledge}
     dataset-handle-refs-json: '${LOOMAI_DOCUMENTS_DATASET_HANDLE_REFS_JSON:{}}'

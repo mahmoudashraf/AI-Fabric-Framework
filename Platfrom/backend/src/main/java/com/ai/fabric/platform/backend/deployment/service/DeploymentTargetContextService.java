@@ -58,11 +58,21 @@ public class DeploymentTargetContextService {
 
     @Transactional(readOnly = true)
     public Context resolve(String deploymentId, String targetProfileId, String releaseId, boolean mutate) {
+        return resolveAccess(deploymentId, targetProfileId, releaseId, mutate, false);
+    }
+
+    /** Only document operations may use the separately DNS-pinned customer-host transport. */
+    @Transactional(readOnly = true)
+    public Context resolveDocuments(String deploymentId, String targetProfileId, String releaseId, boolean mutate) {
+        return resolveAccess(deploymentId, targetProfileId, releaseId, mutate, true);
+    }
+
+    private Context resolveAccess(String deploymentId, String targetProfileId, String releaseId, boolean mutate, boolean documents) {
         DeploymentEntity deployment = deployments.findById(required(deploymentId, "deploymentId"))
             .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "Deployment not found."));
         if (mutate) access.requireDeploymentOperatorAccess(deployment);
         else access.requireDeploymentAccess(deployment);
-        return resolve(deployment, targetProfileId, releaseId);
+        return resolve(deployment, targetProfileId, releaseId, documents);
     }
 
     @Transactional(readOnly = true)
@@ -90,6 +100,10 @@ public class DeploymentTargetContextService {
     }
 
     private Context resolve(DeploymentEntity deployment, String targetProfileId, String releaseId) {
+        return resolve(deployment, targetProfileId, releaseId, false);
+    }
+
+    private Context resolve(DeploymentEntity deployment, String targetProfileId, String releaseId, boolean documents) {
         if (deployment.getArchivedAt() != null || "ARCHIVED".equals(deployment.getStatus())) {
             throw conflict("Archived deployment cannot be administered.");
         }
@@ -106,6 +120,7 @@ public class DeploymentTargetContextService {
         if (CustomerHostedTargetOwnership.isCustomerHosted(profile)) {
             if (!CustomerHostedTargetOwnership.belongsTo(deployment, profile))
                 throw conflict("Customer-hosted target does not belong to this Brain.");
+            if (documents) return customerHostedDocuments(deployment, profile, release);
             // Existing administrative proxies trust managed endpoints. Customer hosts use the
             // DNS-pinned installation verifier and their own direct integration, not this transport.
             throw conflict("Customer-hosted runtime administration runs on your infrastructure. Use Run on your infrastructure "
@@ -139,6 +154,27 @@ public class DeploymentTargetContextService {
             }
         }
         return new Context(deployment, profile, release, version, endpoints.runtimeBaseUrl(release), endpoints.connectorBaseUrl(release));
+    }
+
+    private Context customerHostedDocuments(DeploymentEntity deployment, DeploymentTargetProfileEntity profile,
+                                             DeploymentReleaseEntity release) {
+        if (!"APPLIED_VERIFIED".equals(release.getStatus()) || !"ACTIVE".equals(release.getProvisioningStatus())
+            || !"PASSED".equals(release.getVerificationStatus()) || release.getAppliedAt() == null)
+            throw conflict("Verify this customer-hosted installation before managing documents.");
+        com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedPolicy.customerKeyRelease(deployment, release, objectMapper);
+        DeploymentEnvironmentPolicyGuard.requireEnvironmentAllowed(deployment, profile.getEnvironmentName());
+        var version = versions.findById(release.getDeploymentVersionId())
+            .filter(value -> deployment.getId().equals(value.getDeploymentId()) && "PUBLISHED".equals(value.getStatus()))
+            .orElseThrow(() -> conflict("Release candidate version is unavailable."));
+        try {
+            var details = objectMapper.readTree(release.getProvisioningDetailsJson());
+            var metadata = details.path("customerHosted");
+            if (!metadata.equals(objectMapper.readTree(profile.getProviderConfigJson()).path("customerHosted"))
+                || !version.getConfigHash().equals(metadata.path("versionConfigHash").asText())
+                || !metadata.path("runtimeBaseUrl").asText().equals(details.path("runtimeBaseUrl").asText())
+                || !details.hasNonNull("customerHostedVerifiedAt")) throw new IllegalArgumentException();
+            return new Context(deployment, profile, release, version, metadata.path("runtimeBaseUrl").asText(), null);
+        } catch (Exception invalid) { throw conflict("Customer-hosted document target evidence has changed. Verify the installation again."); }
     }
 
     private String required(String value, String name) {

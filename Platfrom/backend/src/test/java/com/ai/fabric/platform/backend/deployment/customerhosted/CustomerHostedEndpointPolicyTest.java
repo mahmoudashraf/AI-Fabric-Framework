@@ -11,6 +11,37 @@ import org.springframework.mock.env.MockEnvironment;
 import static org.assertj.core.api.Assertions.*;
 
 class CustomerHostedEndpointPolicyTest {
+    @Test void documentProxyAllowsOnlyDeclaredPathsAndNeverFollowsRedirects() throws Exception {
+        var env = new MockEnvironment(); env.setActiveProfiles("test");
+        var mapper = new ObjectMapper();
+        var transport = new CustomerHostedProbeTransport(new CustomerHostedEndpointPolicy(env, true), mapper);
+        var requests = new AtomicInteger(); var redirects = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/documents/sources/source-1/index", exchange -> {
+            requests.incrementAndGet();
+            assertThat(exchange.getRequestMethod()).isEqualTo("POST");
+            assertThat(exchange.getRequestHeaders().getFirst("Idempotency-Key")).isEqualTo("index-once");
+            assertThat(exchange.getRequestHeaders().getFirst("X-Target-Key")).isEqualTo("target-canary");
+            byte[] body = "{\"source\":{\"status\":\"INDEXING\"}}".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(202, body.length); exchange.getResponseBody().write(body); exchange.close();
+        });
+        server.createContext("/api/documents/sources", exchange -> {
+            exchange.getResponseHeaders().add("Location", "/secret-sink"); exchange.sendResponseHeaders(302, -1); exchange.close();
+        });
+        server.createContext("/secret-sink", exchange -> { redirects.incrementAndGet(); exchange.sendResponseHeaders(200, -1); exchange.close(); });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            var response = transport.documents(base, "POST", "/api/documents/sources/source-1/index", Map.of("X-Target-Key", "target-canary"), mapper.createObjectNode(), "index-once");
+            assertThat(response.statusCode()).isEqualTo(202); assertThat(requests.get()).isEqualTo(1);
+            assertThat(transport.documents(base, "GET", "/api/documents/sources", Map.of(), null, null).statusCode()).isEqualTo(502);
+            assertThat(redirects.get()).isZero();
+            for (String path : List.of("/api/admin/overview", "/api/documents/../admin", "//foreign.example/path", "/api/documents/sources/source%2fother/index", "/api/documents/sources?url=https://foreign.example"))
+                assertThatThrownBy(() -> transport.documents(base, "POST", path, Map.of(), null, null)).hasMessageContaining("PATH_INVALID");
+            assertThatThrownBy(() -> transport.documents(base, "PUT", "/api/documents/sources", Map.of(), null, null)).hasMessageContaining("PATH_INVALID");
+            assertThat(requests.get()).isEqualTo(1);
+        } finally { server.stop(0); }
+    }
     @Test void productionNeverAcceptsPrivateHttpOrLocalTestFlagAlone() {
         var environment = new MockEnvironment(); environment.setActiveProfiles("production");
         var policy = new CustomerHostedEndpointPolicy(environment, true);

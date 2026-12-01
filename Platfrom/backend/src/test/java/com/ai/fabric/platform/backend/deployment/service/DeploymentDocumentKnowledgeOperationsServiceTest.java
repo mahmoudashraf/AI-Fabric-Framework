@@ -42,6 +42,33 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class DeploymentDocumentKnowledgeOperationsServiceTest {
+    @Test void customerHostedIndexingUsesPinnedDocumentTransportAndFrozenTargetHeaders() throws Exception {
+        configureDocumentDeployment();
+        var context = context(documentVersion());
+        context.target().setProviderType(com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE);
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", true)).thenReturn(context);
+        var external = mock(com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedProbeTransport.class);
+        when(external.documents(any(), any(), any(), any(), any(), any())).thenReturn(
+            new com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedProbeTransport.JsonResponse(202, objectMapper.createObjectNode()));
+        var service = service(); service.setCustomerHostedTransport(external);
+        assertThat(service.index(target, "source-1", "index-external-once").statusCode()).isEqualTo(202);
+        verify(external).documents(eq("https://runtime.example"), eq("POST"), eq("/api/documents/sources/source-1/index"), any(), any(), eq("index-external-once"));
+        verify(runtimeAuthority).issuePlatformProxyHeaders(eq("dep-1"), eq("target-1"), eq("rel-1"), eq("sha256:authority-1"), eq(List.of("documents:index")), any());
+        org.mockito.Mockito.verifyNoInteractions(httpClient);
+    }
+
+    @Test void externalTransportReceivesNothingWhenDocumentAudienceIsDenied() {
+        configureDocumentDeployment();
+        var context = context(documentVersion());
+        context.target().setProviderType(com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE);
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", true)).thenReturn(context);
+        var external = mock(com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedProbeTransport.class);
+        org.mockito.Mockito.doThrow(new ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN))
+            .when(sourceAccess).require(any(), any(), any(), any());
+        var service = service(); service.setCustomerHostedTransport(external);
+        assertThatThrownBy(() -> service.index(target, "source-1", "denied-external-once")).isInstanceOf(ResponseStatusException.class);
+        org.mockito.Mockito.verifyNoInteractions(external, httpClient, runtimeAuthority);
+    }
     @Test
     @SuppressWarnings({"rawtypes","unchecked"})
     void documentPreparationAndEvaluationUseOwnedTargetAndNarrowScopes() throws Exception {
@@ -49,7 +76,7 @@ class DeploymentDocumentKnowledgeOperationsServiceTest {
         doReturn(runtimeResponse(200,"{}")).when(httpClient).send(any(),any());
         var service=service();
         service.savePreparation(target,"source-1",objectMapper.readTree("{\"expectedRevision\":3,\"configuration\":{}}"),false);
-        verify(targetContextService).resolve("dep-1","target-1","rel-1",true);
+        verify(targetContextService).resolveDocuments("dep-1","target-1","rel-1",true);
         verify(runtimeAuthority).issuePlatformProxyHeaders(any(),any(),any(),any(),eq(List.of("documents:index")),any());
         org.mockito.Mockito.clearInvocations(runtimeAuthority,targetContextService,httpClient);
         service.startEvaluation(target,"source-1",objectMapper.readTree("{\"expectedRevision\":3}"),"evaluation-once");
@@ -100,7 +127,7 @@ class DeploymentDocumentKnowledgeOperationsServiceTest {
             {"sources":[{"datasetRef":"document-knowledge","authModes":[
               "PUBLIC_RUNTIME_ANONYMOUS","PUBLIC_RUNTIME_AUTHENTICATED","PRIVATE_RUNTIME_BACKEND_MEDIATED","PLATFORM_PROXY_SESSION"]}]}
             """);
-        when(targetContextService.resolve("dep-1", "target-1", "rel-1", true)).thenReturn(context(version));
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", true)).thenReturn(context(version));
         doReturn(runtimeResponse(202, "{}")).when(httpClient).send(any(), any());
 
         service().index(target, "source-1", "mixed-modes-1");
@@ -123,7 +150,7 @@ class DeploymentDocumentKnowledgeOperationsServiceTest {
             {"sources":[{"datasetRef":"document-knowledge","authModes":[
               "PUBLIC_RUNTIME_ANONYMOUS","PUBLIC_RUNTIME_AUTHENTICATED"]}]}
             """);
-        when(targetContextService.resolve("dep-1", "target-1", "rel-1", true)).thenReturn(context(version));
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", true)).thenReturn(context(version));
         org.mockito.Mockito.doThrow(new ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "AUDIENCE_FORBIDDEN"))
             .when(offerBoundary).require(any(), any(), any(), any(), any(), any(), any(), any(), eq(DocumentAudience.AUTHENTICATED));
 
@@ -157,7 +184,7 @@ class DeploymentDocumentKnowledgeOperationsServiceTest {
         var version = documentVersion();
         version.setKnowledgeSourceConfigJson("{\"sources\":[{\"datasetRef\":\"document-knowledge\",\"authModes\":[\""
             + sourceMode + "\",\"PLATFORM_PROXY_SESSION\"]}]}");
-        when(targetContextService.resolve("dep-1", "target-1", "rel-1", false)).thenReturn(context(version));
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", false)).thenReturn(context(version));
         doReturn(runtimeResponse(200, "[]")).when(httpClient).send(any(), any());
 
         assertThat(service().list(target).statusCode()).isEqualTo(200);
@@ -181,7 +208,7 @@ class DeploymentDocumentKnowledgeOperationsServiceTest {
         version.setKnowledgeSourceConfigJson("""
             {"sources":[{"datasetRef":"document-knowledge","authModes":["PLATFORM_PROXY_SESSION"]}]}
             """);
-        when(targetContextService.resolve("dep-1", "target-1", "rel-1", mutate)).thenReturn(context(version));
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", mutate)).thenReturn(context(version));
 
         assertThatThrownBy(() -> {
             if (mutate) service().index(target, "source-1", "console-only-1");
@@ -244,7 +271,7 @@ class DeploymentDocumentKnowledgeOperationsServiceTest {
         version.setKnowledgeSourceConfigJson("""
             {"sources":[{"datasetRef":"document-knowledge","authModes":["PRIVATE_RUNTIME_BACKEND_MEDIATED"]}]}
             """);
-        when(targetContextService.resolve("dep-1", "target-1", "rel-1", true)).thenReturn(context(version));
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", true)).thenReturn(context(version));
 
         assertThatThrownBy(() -> service().index(target, "source-1", "disjoint-1")).hasMessageContaining("SETTING_FORBIDDEN");
 
@@ -272,7 +299,7 @@ class DeploymentDocumentKnowledgeOperationsServiceTest {
         configureDocumentDeployment();
         var version = documentVersion();
         version.setKnowledgeSourceConfigJson("{\"sources\":[{\"datasetRef\":\"document-knowledge\",\"authModes\":" + modes + "}]}");
-        when(targetContextService.resolve("dep-1", "target-1", "rel-1", true)).thenReturn(context(version));
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", true)).thenReturn(context(version));
 
         assertThatThrownBy(() -> service().index(target, "source-1", "invalid-modes-1"))
             .isInstanceOf(ResponseStatusException.class).hasMessageContaining("authModes");
@@ -285,7 +312,7 @@ class DeploymentDocumentKnowledgeOperationsServiceTest {
         configureDocumentDeployment();
         var version = documentVersion();
         version.setKnowledgeSourceConfigJson("{\"sources\":[]}");
-        when(targetContextService.resolve("dep-1", "target-1", "rel-1", false)).thenReturn(context(version));
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", false)).thenReturn(context(version));
         assertThatThrownBy(() -> service().list(target)).hasMessageContaining("audience evidence is required");
         verify(httpClient, never()).send(any(), any());
     }
@@ -344,7 +371,7 @@ class DeploymentDocumentKnowledgeOperationsServiceTest {
         var version = documentVersion();
         version.setMarketplaceDatasetConfigJson("{\"datasets\":[{\"datasetId\":\"policies\",\"ingestionMode\":\"EXTERNAL_DOCUMENT_STORAGE\"}]}");
         version.setKnowledgeSourceConfigJson("{\"sources\":[{\"datasetRef\":\"policies\",\"authModes\":[\"PUBLIC_RUNTIME_ANONYMOUS\"]}]}");
-        when(targetContextService.resolve("dep-1", "target-1", "rel-1", true)).thenReturn(context(version));
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", true)).thenReturn(context(version));
         doReturn(runtimeResponse(202, "{}"))
             .when(httpClient).send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class));
         service().index(target, "source-1", "index-1");
@@ -366,7 +393,7 @@ class DeploymentDocumentKnowledgeOperationsServiceTest {
         var version = documentVersion();
         version.setMarketplaceDatasetConfigJson("{\"datasets\":[{\"datasetId\":\"policies\",\"ingestionMode\":\"EXTERNAL_DOCUMENT_STORAGE\"}]}");
         version.setKnowledgeSourceConfigJson("{\"sources\":[{\"datasetRef\":\"policies\",\"authModes\":[\"PUBLIC_RUNTIME_ANONYMOUS\"]}]}");
-        when(targetContextService.resolve("dep-1", "target-1", "rel-1", true)).thenReturn(context(version));
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", true)).thenReturn(context(version));
         org.mockito.Mockito.doThrow(new ResponseStatusException(org.springframework.http.HttpStatus.PRECONDITION_FAILED,
             "SOURCE_CONNECTOR_PROBE_FAILED")).when(sourceAccess).require(eq(target), any(), eq("index-1"), any());
         assertThatThrownBy(() -> service().index(target, "source-1", "index-1"))
@@ -474,7 +501,7 @@ class DeploymentDocumentKnowledgeOperationsServiceTest {
         configureDocumentDeployment();
         DeploymentVersionEntity version = documentVersion();
         version.setMarketplaceDatasetConfigJson("{\"datasets\":[]}");
-        when(targetContextService.resolve("dep-1", "target-1", "rel-1", false)).thenReturn(context(version));
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", false)).thenReturn(context(version));
 
         assertThatThrownBy(() -> service().list(target))
             .isInstanceOf(ResponseStatusException.class)
@@ -497,8 +524,8 @@ class DeploymentDocumentKnowledgeOperationsServiceTest {
 
     private void configureDocumentDeployment() {
         authenticate();
-        when(targetContextService.resolve("dep-1", "target-1", "rel-1", false)).thenReturn(context(documentVersion()));
-        when(targetContextService.resolve("dep-1", "target-1", "rel-1", true)).thenReturn(context(documentVersion()));
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", false)).thenReturn(context(documentVersion()));
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", true)).thenReturn(context(documentVersion()));
         when(runtimeAuthority.issuePlatformProxyHeaders(any(), any(), any(), any(), any(), any()))
             .thenReturn(java.util.Map.of(
                 RuntimePrivateAccessSupport.TRUSTED_BACKEND_API_KEY_HEADER, "private-runtime-key",
@@ -512,8 +539,8 @@ class DeploymentDocumentKnowledgeOperationsServiceTest {
             {"sources":[{"datasetRef":"document-knowledge","authModes":[
               "PUBLIC_RUNTIME_ANONYMOUS","PUBLIC_RUNTIME_AUTHENTICATED","PRIVATE_RUNTIME_BACKEND_MEDIATED"]}]}
             """);
-        when(targetContextService.resolve("dep-1", "target-1", "rel-1", false)).thenReturn(context(version));
-        when(targetContextService.resolve("dep-1", "target-1", "rel-1", true)).thenReturn(context(version));
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", false)).thenReturn(context(version));
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", true)).thenReturn(context(version));
         when(offerBoundary.reviewedDocumentAudiences(any())).thenReturn(java.util.Set.of(DocumentAudience.PUBLIC));
         org.mockito.Mockito.doThrow(com.ai.fabric.platform.backend.customerselfservice.model.CustomerSelfServiceException.deny(
             com.ai.fabric.platform.backend.customerselfservice.model.CustomerSelfServiceException.Code.SETTING_FORBIDDEN))
