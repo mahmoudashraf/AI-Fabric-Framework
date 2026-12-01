@@ -24,6 +24,9 @@ try {
     await page.getByRole("button",{name:"Close Python experience",exact:true}).click();
     await page.getByRole("button",{name:"Activate AI experience",exact:true}).click();
     await page.getByRole("textbox",{name:"Message your application assistant",exact:true}).waitFor();
+    await page.getByRole("button",{name:"Try Python AI",exact:true}).click();
+    await page.getByRole("button",{name:"Back to saved forms",exact:true}).click();
+    await page.getByLabel(/Legal company name/).waitFor({state:"visible",timeout:3000});
     const after=await (await context.request.get(f.base+"/api/workspace")).json();
     assert.equal(after.application.revision,initial.application.revision);
     assert.equal(after.messages.length,0);assert.equal(after.python.messages.length,0);

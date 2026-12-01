@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Braces, CheckCircle2, FileText, LoaderCircle, Send, ShieldCheck, Square, Upload, X } from "lucide-react";
 import { formProgress } from "../shared/application.mjs";
 
-export function PythonExperience({ open, onClose, state, onSnapshot, request, upload, onActivity }) {
+export function PythonExperience({ open, onClose, onReturnToForms, state, onSnapshot, request, upload, onActivity }) {
   const [query, setQuery] = useState(""), [pending, setPending] = useState("");
   const [busy, setBusy] = useState(false), [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
@@ -75,7 +75,7 @@ export function PythonExperience({ open, onClose, state, onSnapshot, request, up
           {state.uploads.map(u => <a key={u.id} className="python-document" href={`/api/uploads/${u.id}`} target="_blank" rel="noreferrer"><FileText size={18}/><span>{u.name}<small>Text ready · Unverified</small></span></a>)}
           {!state.uploads.length && <button className="text-button" disabled={uploading} onClick={samples}>Use fictional example documents</button>}
           <div className="python-saved"><CheckCircle2 size={19}/><strong>{progress.completed} / {progress.total}</strong><span>Required fields saved</span></div>
-          <button className="secondary full python-back" onClick={onClose}><ArrowLeft size={16}/> Back to saved forms</button>
+          <button className="secondary full python-back" onClick={onReturnToForms}><ArrowLeft size={16}/> Back to saved forms</button>
           <p className="python-boundary"><ShieldCheck size={17}/> Declarations and final review stay yours.</p>
         </aside>
         <section className="conversation python-conversation" aria-label="Python application assistant">

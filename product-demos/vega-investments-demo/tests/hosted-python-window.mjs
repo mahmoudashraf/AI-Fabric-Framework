@@ -24,7 +24,8 @@ try{
   await page.getByRole("textbox",{name:"Message your application assistant",exact:true}).waitFor();
   await page.getByRole("button",{name:"Try Python AI",exact:true}).click();
   assert.ok(await page.locator(".python-conversation .message.assistant").count()>=3);
-  await page.keyboard.press("Escape");
+  await page.getByRole("button",{name:"Back to saved forms",exact:true}).click();
+  await page.getByLabel(/Legal company name/).waitFor({state:"visible",timeout:5000});
   assert.equal(inference,0);assert.deepEqual(errors,[]);report.widths.push({width,passed:true});
   await context.close();
  }

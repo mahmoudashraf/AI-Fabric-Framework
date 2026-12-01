@@ -1021,6 +1021,7 @@ function App() {
         </footer>
       </main>
       <PythonExperience open={pythonOpen} onClose={() => setPythonOpen(false)} state={state}
+        onReturnToForms={() => { setPythonOpen(false); setMode("forms"); }}
         onSnapshot={setState} request={call} upload={upload} onActivity={setPythonBusy} />
       {confirm && (
         <div
