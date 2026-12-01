@@ -25,6 +25,18 @@ class DeploymentDraftValidationServiceTest {
     private final DeploymentDraftValidationService service = new DeploymentDraftValidationService(new ObjectMapper());
 
     @ParameterizedTest
+    @ValueSource(strings = {"\"true\"", "null", "1", "{}"})
+    void targetScopedAuthorityRejectsUntypedConfiguration(String value) throws Exception {
+        var mapper = new ObjectMapper();
+        var draft = actionAccessModeDraft();
+        var security = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(draft.getSecurityConfigJson());
+        security.set("targetScopedAuthorityEnabled", mapper.readTree(value));
+        draft.setSecurityConfigJson(security.toString());
+        assertThat(service.validate(draft).issues()).anySatisfy(issue ->
+            assertThat(issue.code()).isEqualTo("TARGET_SCOPED_AUTHORITY_BOOLEAN_REQUIRED"));
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"-1", "11", "1.5", "\"three\"", "null", "true"})
     void decisionRecoveryRejectsUnboundedOrNonIntegralRepairLimits(String value) throws Exception {
         var mapper = new ObjectMapper();

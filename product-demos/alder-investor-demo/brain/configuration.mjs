@@ -150,7 +150,7 @@ export function brainDraft({
       connectorProfile: "connector-hosted",
       curatedModuleId: "default",
       canonicalConversationsEnabled: true,
-      operationalDrainEnabled: true,
+      operationalDrainEnabled: false,
       conversationalAutonomy: {
         enabled: true,
         defaultEnabled: true,
@@ -169,6 +169,7 @@ export function brainDraft({
     securityConfig: {
       ...existing.securityConfig,
       authzMode: "REMOTE_HTTP",
+      targetScopedAuthorityEnabled: true,
       adminApiKeyEnabled: true,
       connectorApiKeyEnabled: true,
       publicRuntimeBootstrapEnabled: false,

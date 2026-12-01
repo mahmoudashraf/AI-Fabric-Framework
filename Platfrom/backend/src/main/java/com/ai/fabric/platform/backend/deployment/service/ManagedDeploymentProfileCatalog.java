@@ -388,6 +388,11 @@ public final class ManagedDeploymentProfileCatalog {
         return trimmedText(securityConfig, "privateRuntimeAcceptedIssuers");
     }
 
+    public static boolean targetScopedAuthorityEnabled(JsonNode securityConfig) {
+        return securityConfig != null && securityConfig.path("targetScopedAuthorityEnabled").isBoolean()
+            && securityConfig.path("targetScopedAuthorityEnabled").booleanValue();
+    }
+
     public static String privateRuntimeAcceptedAudiences(JsonNode securityConfig) {
         return trimmedText(securityConfig, "privateRuntimeAcceptedAudiences");
     }

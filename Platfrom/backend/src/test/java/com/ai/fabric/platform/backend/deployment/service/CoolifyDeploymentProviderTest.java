@@ -319,6 +319,21 @@ class CoolifyDeploymentProviderTest {
     }
 
     @Test
+    void optedInPrivateBackendCannotProvisionWithoutCompleteFrozenTargetAuthority() {
+        var candidate = version();
+        candidate.setSecurityConfigJson("{\"publicRuntimeBootstrapEnabled\":false,\"targetScopedAuthorityEnabled\":true}");
+        var provider = provider();
+        assertThatThrownBy(() -> provider.mergeFrozenRuntimeAuthorityEnvironment(
+            deployment(), candidate, release(), "runtime", new LinkedHashMap<>()))
+            .isInstanceOf(ResponseStatusException.class).hasMessageContaining("frozen target authority");
+        var partial = release();
+        partial.setRuntimeAuthoritySnapshotId("snapshot-without-fingerprint");
+        assertThatThrownBy(() -> provider.mergeFrozenRuntimeAuthorityEnvironment(
+            deployment(), candidate, partial, "runtime", new LinkedHashMap<>()))
+            .isInstanceOf(ResponseStatusException.class).hasMessageContaining("frozen target authority");
+    }
+
+    @Test
     void rejectsExpectedProviderWebhookWithoutHttpsConnectorDomain() {
         CoolifyDeploymentProvider provider = provider();
         DeploymentVersionEntity version = version();

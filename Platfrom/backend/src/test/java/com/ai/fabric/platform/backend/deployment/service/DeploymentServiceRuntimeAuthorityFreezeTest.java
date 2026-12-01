@@ -414,6 +414,19 @@ class DeploymentServiceRuntimeAuthorityFreezeTest {
     }
 
     @Test
+    void privateBackendCanOptIntoFrozenTargetAuthorityWithoutEnablingDrainOrPublicBootstrap() {
+        version.setProviderConfigJson("{\"operationalDrainEnabled\":false}");
+        version.setSecurityConfigJson("{\"publicRuntimeBootstrapEnabled\":false,\"targetScopedAuthorityEnabled\":true}");
+        var candidate = new RuntimeAuthorityBinding.Snapshot("private-backend-candidate", null, "private-backend-fingerprint", null);
+        when(authorities.freezeCandidateForAuthorizedApply(deployment.getId(), target.getId(), version.getId(), List.of()))
+            .thenReturn(candidate);
+        Object result = ReflectionTestUtils.invokeMethod(service, "freezeRuntimeAuthorityCandidateIfRequired", deployment, version, target);
+        assertThat(result).isEqualTo(candidate);
+        verify(authorities).freezeCandidateForAuthorizedApply(deployment.getId(), target.getId(), version.getId(), List.of());
+        verifyNoInteractions(releases, execution);
+    }
+
+    @Test
     void privateDrainDoesNotWeakenReviewedProductOriginRequirements() {
         version.setProviderConfigJson("{\"operationalDrainEnabled\":true}");
         version.setSecurityConfigJson("{\"publicRuntimeBootstrapEnabled\":false}");

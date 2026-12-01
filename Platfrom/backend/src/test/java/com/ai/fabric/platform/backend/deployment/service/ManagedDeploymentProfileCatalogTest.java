@@ -128,4 +128,12 @@ class ManagedDeploymentProfileCatalogTest {
             {"enableFallback":true}
             """))).isTrue();
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"targetScopedAuthorityEnabled\":false}", "{\"targetScopedAuthorityEnabled\":\"true\"}"})
+    void targetScopedAuthorityNeedsAnExplicitTypedOptIn(String json) throws Exception {
+        assertThat(ManagedDeploymentProfileCatalog.targetScopedAuthorityEnabled(objectMapper.readTree(json))).isFalse();
+        assertThat(ManagedDeploymentProfileCatalog.targetScopedAuthorityEnabled(
+            objectMapper.readTree("{\"targetScopedAuthorityEnabled\":true}"))).isTrue();
+    }
 }

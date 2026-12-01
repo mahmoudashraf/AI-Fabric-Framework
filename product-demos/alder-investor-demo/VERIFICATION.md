@@ -28,8 +28,10 @@ below. It does not reinterpret historical failed releases as passing.
   Normal release `rel-c166f12c` provisioned the new runtime and connector.
   Its post-verification **failed** because the older manually wired private
   demo has no frozen target-authority snapshot. That result is retained.
-  The replacement configuration uses the existing managed target authority /
-  operational-drain lifecycle; no verification bypass is introduced.
+  A first replacement release `rel-86e69729` correctly stopped on operational
+  drain's indexed-entity prerequisite; no dummy entity or false absence claim
+  was added. The replacement now explicitly opts into the existing target-scoped
+  authority lifecycle, independently of drain. No verification bypass is used.
 
 Replacement UI: empty six-tab application, 32 editable fields (31 required),
 separate AI experience, bounded real PDF/TXT/Markdown extraction, shared saved

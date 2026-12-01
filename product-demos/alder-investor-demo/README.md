@@ -86,8 +86,9 @@ conversation ID and calls
 reach this application or browser. The SDK is 0.8.72; the authorization patch is
 in the runtime/connector image, not a new public Framework library release.
 
-The replacement configuration enables the existing target-scoped operational
-drain/authority lifecycle. Apply freezes exact customer/tenant/target/version
+The replacement configuration opts into the existing target-scoped authority
+lifecycle with `securityConfig.targetScopedAuthorityEnabled=true`. It does not
+enable operational drain or invent indexed entities. Apply freezes exact customer/tenant/target/version
 credentials. After apply, the demo backend must use that exact target's trusted
 backend/signing material and issuer/audience, not old manually wired defaults.
 Never bypass release verification, forge a passing release, loosen the receiver's

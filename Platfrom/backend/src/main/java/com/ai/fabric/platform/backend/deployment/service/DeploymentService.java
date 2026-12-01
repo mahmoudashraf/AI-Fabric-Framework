@@ -1936,7 +1936,9 @@ public class DeploymentService {
             readJson(version.getBehaviorConfigJson()));
         boolean privateWorkflows = com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.enabled(
             readJson(version.getBehaviorConfigJson()));
-        boolean authorityRequired = productized || publicRuntimeRequested || privateTasks || privateWorkflows || drain.isBoolean() && drain.booleanValue();
+        boolean authorityRequired = productized || publicRuntimeRequested || privateTasks || privateWorkflows
+            || ManagedDeploymentProfileCatalog.targetScopedAuthorityEnabled(securityConfig)
+            || drain.isBoolean() && drain.booleanValue();
         if (!authorityRequired) {
             return null;
         }

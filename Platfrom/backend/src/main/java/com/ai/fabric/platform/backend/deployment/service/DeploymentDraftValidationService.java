@@ -2824,6 +2824,11 @@ public class DeploymentDraftValidationService {
 
     private void validateSecurity(JsonNode securityNode, List<DraftValidationIssue> issues) {
         validateRequiredString(securityNode, "authzMode", "security", issues);
+        if (!securityNode.path("targetScopedAuthorityEnabled").isMissingNode()
+            && !securityNode.path("targetScopedAuthorityEnabled").isBoolean()) {
+            issues.add(error("security", "TARGET_SCOPED_AUTHORITY_BOOLEAN_REQUIRED", "$.targetScopedAuthorityEnabled",
+                "targetScopedAuthorityEnabled must be a boolean when provided."));
+        }
 
         if (!securityNode.path("adminApiKeyEnabled").isBoolean()) {
             issues.add(error("security", "ADMIN_API_KEY_BOOLEAN_REQUIRED", "$.adminApiKeyEnabled", "adminApiKeyEnabled must be a boolean."));
