@@ -32,7 +32,7 @@ expired/forged identity, known foreign conversation/application IDs, missing wri
 scope and protected declaration/account fields. Proof remains ignored under
 `verification/production-import-brain` and `verification/production-import-security`.
 
-## Python AI Experience Implementation
+## Python AI Experience Live Qualification
 
 The separate private repository `mahmoudashraf/vega-investments-python-agent`
 contains a real LangChain/LangGraph/FastAPI agent, five typed business-tool
@@ -41,11 +41,71 @@ uncertain-write receipt lookup, separate conversation checkpoints and persistent
 spending accounting. No forms, business backend or application database are moved
 into Python; there is no AI Fabric fallback in the Python path.
 
-This module adds its separate dismissible window, Node grant/gateway/callback
-adapters and independent history over the same application state. Local37 Node
-tests,23 Python tests, strict Python typing, lint, wheel build and desktop/phone
-window checks pass. Hosted Python image/UI/model qualification is still pending
-at this source checkpoint; local tests are not a live deployment claim.
+The current Python service runs source/image
+`51e0cd940476ba3a23fe4bf4a7ed72dbdfb5205b` (CI46753840790 SUCCESS), native job
+`kt3wk0occa1qcz4s5t3puizq` finished/healthy. The demo runs functional source/image
+`096bd0f317510f9c00fa7516db53e1da782c011c` (CI46756357980 SUCCESS), native job
+`b77prmdjpm7qjmlbv80pvomn` finished/healthy. The intermediate Stop release
+`37f8ff575` / native `micdafykkiz5bunkommpvlaq` is retained as history.
+
+Six fresh Python three-turn journeys passed: three varied Markdown journeys plus
+two PDF journeys on the baseline, and another positive journey after the final
+Python update. They reached 28->29->31 or 29->30->31 required saved fields. All
+expected field values, missing questions, partial answers, manual declarations,
+actual saved records and refresh passed. Same-user cross-engine qualification
+proved that the original Brain reads Python's saves, Python changes only the
+requested contact preference, and the Brain reads Phone without writing. Histories
+remain independent; no transcripts or final-answer fields are copied between engines.
+
+Six additional real-model edge turns passed: no documents/no prefill; one fact
+saved; approved-guidance READ; protected declaration/submission refused; unsupported
+AUD left unchanged; GBP follow-up saved. The short guides lack concrete liquidity
+terms; this is not financial-advice/compliance qualification. The no-document
+reply can be verbose, without any phrase-based answer rewriting.
+
+Live Python authorization (27 cases) and standard Java runtime/receiver (21 cases)
+passed again on the final paired services. Foreign application/conversation,
+tenant/customer/target, signature/expiry/scope, unapproved tool and protected field
+checks remain enforced. Owner/foreign data and both histories stayed unchanged.
+No model call was used for these access checks.
+
+Live cancellation-before-registration blocked a later WRITE run with HTTP409 without changing
+state/history. Actual UI Stop then returned HTTP409, followed by a fresh successful
+read-only request with no fields changed and only one successful Python display
+turn. Early-cancel markers are in-memory and run-specific, not a durable job system.
+Executed writes are retained and uncertain writes are not blindly replayed.
+
+All 38 Node and 27 Python tests, strict mypy/Ruff/wheel build and both release CIs
+passed. Final hosted forms/PDF/manual-save/reset checks and Python window checks
+at 1600/1280/768/390 passed with no page errors, missing assets, horizontal overflow
+or navigation-triggered inference. A discovered Back-to-forms bug was reproduced
+locally, fixed with its own navigation callback, and verified live from both
+underlying AI/form views. X/Escape still dismiss to the prior view.
+
+Python remains at 384 MiB / 0.25 CPU, Node at 192 MiB / 0.25 CPU, same keys/volumes/budgets. At 22:15 UTC
+the persistent Python ledger held 80 model calls / USD2.3576225 accounted against
+its unchanged USD3 ceiling. The new release preserved prior usage. Tracing stays
+off. Active managed source prompts and exact frozen Java/separate Python authority
+were independently checked. No VM resize, new server, S3/vector/paid DB or Build
+with AI allowance change occurred.
+
+The development-only Vite advisory was patched 6.4.3->6.4.6; full and production
+`npm audit` are clean. Build/38 tests/browser checks passed, and all resulting
+HTML/JS/CSS/font/image bytes SHA256-match the served096 release. Vite is omitted
+from its hosted runtime, so this development-tool patch needs no serving change.
+See ignored `verification/final-built-assets.json` and
+`verification/dual-agent-effective-configuration.json` for actual asset/image proof.
+
+The 53-second real Python PDF film is phone-playable with mouse highlights,
+chapter navigation and HTTP206 ranges; 390/1280 playback/seek/nonblank checks pass.
+It records the baseline B52 experience, with later Stop/navigation fixes qualified
+separately. Earlier staging films remain unchanged and explicitly labelled.
+The unlisted gallery is not authenticated and requires the Mac/server/tunnel online.
+
+Owner clarified that only one AI experience runs at a time. No cross-engine
+conflict detection, version preconditions, override approvals or merge service
+were added. Normal short atomic saves, idempotency, ownership, request/cancel and
+spending boundaries remain; requested edits can replace prior values directly.
 
 ## Production Transfer Attempt And Python Scope Update
 

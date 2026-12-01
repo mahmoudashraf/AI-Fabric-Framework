@@ -1,7 +1,7 @@
 # Vega Python AI Experience Implementation Plan
 
 Date: 1 December 2026
-Status: implementation in progress; production Brain transfer qualified, Python source/CI and shared-demo integration implemented. Hosted Python qualification pending.
+Status: implemented and live-qualified; production Brain export/import, separate Python AI service, shared-demo window, ownership, cancellation/recovery and user journeys verified.
 Owner clarification: **Python handles only the AI work. Keep the current demo and add a second AI experience window.** This supersedes the full Python business-backend proposal.
 
 ## Execution Checkpoint - 1 December 2026
@@ -22,12 +22,31 @@ Owner clarification: **Python handles only the AI work. Keep the current demo an
 - [x] Private Python CI image build passed. CI exports a private checksummed image
   archive for native local-image deployment without publishing private source or
   storing a broad GitHub credential on the host. No build runs on serving hosts.
-- [ ] Hosted Python service/window, repeated real-model parity and live negative
-  security qualification; actual saved-state proof, presenter guide and comparison recording.
+- [x] Hosted Python service/window, five fresh baseline journeys plus a final
+  updated-service journey, six edge turns, same-user cross-engine saved-state
+  proof and 48 live access cases. Stop/recovery and pre-registration cancellation
+  passed; current model/config/key/image/volume/usage checks passed.
+- [x] Presenter guide, current Python 53-second phone film and labelled earlier
+  staging recordings. Playback/seek/nonblank/range checks passed. No claim that
+  the earlier films show today's production binding.
 
-Implementation simplifications: seven focused Python modules replace the
+Current deployed Python source 51e0cd940476ba3a23fe4bf4a7ed72dbdfb5205b,
+CI46753840790/native kt3wk0occa1qcz4s5t3puizq. Current demo functional source
+096bd0f317510f9c00fa7516db53e1da782c011c, CI46756357980/native
+b77prmdjpm7qjmlbv80pvomn. Both healthy with verified TLS. 38 Node/27 Python tests,
+Ruff/mypy/build and hosted 1600/1280/768/390 checks passed. USD2.3576225 accounted
+for 80 Python model calls by 22:15 UTC, unchanged USD3 cap and retained usage.
+No VM/paid-capacity change. Full evidence in the demo and separate repository
+VERIFICATION.md files; raw synthetic proof remains ignored, secrets private.
+
+Owner clarification: one AI experience runs at a time. Do not add cross-engine
+conflict detection, draft-version preconditions, merge services or override
+approvals. Both use the current saved record and may replace requested values;
+normal atomic saves, idempotency, authorization, cancellation and budgets remain.
+
+Implementation simplifications: eight focused Python modules replace the
 speculative nested package tree below. The maintained LangGraph loop uses one
-115-second goal allowance,40 model calls and12 validation repairs, not a second
+115-second goal allowance, 40 model calls and 12 tool-validation repairs, not a second
 custom segment/continuation engine. There is therefore no internal segment counter
 that asks the user to say continue. The2,048-output-token cap is retained; a
 separate persistent USD3 service guard accounts for actual calls and conservatively
