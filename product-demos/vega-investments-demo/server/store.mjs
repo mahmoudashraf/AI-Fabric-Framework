@@ -12,7 +12,8 @@ export function createStore(filename = ":memory:") {
   db.exec(`PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, csrf TEXT NOT NULL, expires INTEGER NOT NULL, application TEXT NOT NULL, conversation TEXT, messages TEXT NOT NULL DEFAULT '[]');
     CREATE TABLE IF NOT EXISTS uploads (id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, data BLOB NOT NULL, created TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS receipts (owner TEXT NOT NULL, key TEXT NOT NULL, hash TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(owner,key));`);
+    CREATE TABLE IF NOT EXISTS receipts (owner TEXT NOT NULL, key TEXT NOT NULL, hash TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(owner,key));
+    CREATE TABLE IF NOT EXISTS python_threads (owner TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, messages TEXT NOT NULL DEFAULT '[]');`);
   if (
     !db
       .prepare("PRAGMA table_info(uploads)")
@@ -36,6 +37,7 @@ export function createStore(filename = ":memory:") {
   return {
     close: () => db.close(),
     createSession() {
+      db.prepare("DELETE FROM python_threads WHERE owner IN (SELECT id FROM sessions WHERE expires < ?)").run(Date.now());
       db.prepare(
         "DELETE FROM uploads WHERE owner IN (SELECT id FROM sessions WHERE expires < ?)",
       ).run(Date.now());
@@ -114,6 +116,23 @@ export function createStore(filename = ":memory:") {
         "UPDATE sessions SET conversation=?,messages=? WHERE id=?",
       ).run(conversation, JSON.stringify(messages.slice(-60)), id);
     },
+    pythonThread(owner, create = false) {
+      if (!this.session(owner)) return null;
+      if (create) db.prepare("INSERT OR IGNORE INTO python_threads(owner,id) VALUES(?,?)")
+        .run(owner, `py-vega-${randomUUID()}`);
+      const row = db.prepare("SELECT id,messages FROM python_threads WHERE owner=?").get(owner);
+      return row ? { id: row.id, messages: JSON.parse(row.messages) } : null;
+    },
+    savePythonConversation(owner, message) {
+      const thread = this.pythonThread(owner, true);
+      db.prepare("UPDATE python_threads SET messages=? WHERE owner=?")
+        .run(JSON.stringify([...thread.messages, message].slice(-60)), owner);
+    },
+    receipt(owner, key) {
+      if (!this.session(owner)) return null;
+      const row = db.prepare("SELECT result FROM receipts WHERE owner=? AND key=?").get(owner, key);
+      return row ? JSON.parse(row.result) : null;
+    },
     addUpload(id, name, type, data, extraction = {}) {
       if (!this.session(id))
         throw Object.assign(new Error("Open a new demo session."), {
@@ -185,6 +204,7 @@ export function createStore(filename = ":memory:") {
         .all(id);
     },
     reset(id) {
+      db.prepare("DELETE FROM python_threads WHERE owner=?").run(id);
       db.prepare("DELETE FROM uploads WHERE owner=?").run(id);
       db.prepare("DELETE FROM receipts WHERE owner=?").run(id);
       return this.saveApplication(

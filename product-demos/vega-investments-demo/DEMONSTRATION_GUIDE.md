@@ -3,10 +3,11 @@
 ## Open The Demo
 
 - Staging application: https://vega-investments-demo.46.224.145.148.sslip.io
-- Dedicated staging Brain: **Vega Investments**, `dep-9258e18b`, in the staging
-  Console. The customer, tenant, active action IDs, scopes, credential label,
-  hosting project, app, database file and source package now use Vega names.
-  Opaque ownership IDs, saved data and immutable release history are retained.
+- Current dedicated production Brain: **Vega Investments**, `dep-98994a4f`,
+  [open configuration](https://console.loomai.pro/smart-brains/dep-98994a4f).
+  It was transferred through normal configuration export/import, then rebound to
+  production-owned credentials and verified. The web application remains staging.
+  The old staging Brain `dep-9258e18b` is retained for rollback, not the active binding.
 - Open a fresh demo session on the new hostname. Old cookies are not transferred
   between hosts or silently attached to another subject namespace.
 - Use the existing private demo code. It is deliberately not stored in this public guide.
@@ -14,7 +15,10 @@
 
 This is an independent LoomAI demonstration, not a Vega integration or an investment service. All people, company records and funds are fictional. Do not upload real personal or financial information.
 
-## Current Vega Recordings
+## Earlier Staging Recordings
+
+These films predate the production transfer and Python window. They show the
+same form/document journey, but are not evidence for the current production binding.
 
 - [The actual Smart Brain configuration](https://tcp-wants-demo-conversation.trycloudflare.com/player.html?video=brain): 2:28, landscape. Shows **Vega Investments**, verified staging v10, GPT-5.4, autonomous execution settings, generic workflow instructions, `vega_*` READ/WRITE actions and stored prompts. No configuration is edited in the tour.
 - [The fully renamed customer journey](https://tcp-wants-demo-conversation.trycloudflare.com/player.html?video=journey): 3:16, portrait. Empty forms, uploaded PDFs, the model's question, amount-only reply, remaining answer, saved forms and refresh. All three real-model goals passed: 29/31 -> 30/31 -> 31/31. Declarations remain manual.

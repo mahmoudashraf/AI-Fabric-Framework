@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Building2,
+  Braces,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -27,8 +28,10 @@ import {
 import { fields, sections, fieldComplete } from "../shared/application.mjs";
 import { demoName, demoDisclaimer } from "../shared/branding.mjs";
 import "./styles.css";
+import { PythonExperience } from "./PythonExperience.jsx";
 
 function App() {
+  const [pythonOpen, setPythonOpen] = useState(false);
   const [declaration, setDeclaration] = useState(false);
   const [state, setState] = useState(null),
     [csrf, setCsrf] = useState("");
@@ -529,6 +532,9 @@ function App() {
               {mode === "ai" ? "AI experience" : "Activate AI experience"}
             </button>
           </div>
+          <button className="python-entry secondary" onClick={() => setPythonOpen(true)}>
+            <Braces size={17} /> Try Python AI
+          </button>
           <div className="field-progress">
             <span>
               <strong>{progress.completed}</strong> / {progress.total} required
@@ -1012,6 +1018,8 @@ function App() {
           </span>
         </footer>
       </main>
+      <PythonExperience open={pythonOpen} onClose={() => setPythonOpen(false)} state={state}
+        onSnapshot={setState} request={call} upload={upload} />
       {confirm && (
         <div
           className="backdrop"

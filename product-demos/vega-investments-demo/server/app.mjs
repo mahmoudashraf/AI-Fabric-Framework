@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { documents, funds, profile, readiness } from "./fixtures.mjs";
 import { fields, sections, validatePatch } from "../shared/application.mjs";
 import { extractDocument } from "./extract-document.mjs";
+import { pythonAgent } from "./python-agent.mjs";
 import {
   queryBrain,
   runtimeConfiguration,
@@ -50,6 +51,7 @@ export function createApp({
     turns = new Map(),
     admissions = new Map();
   let documentPreparationBusy = false;
+  const python = pythonAgent(env, runtime, transport);
   if (env.NODE_ENV === "production" && !env.DEMO_ACCESS_CODE)
     throw new Error("Production hosting requires DEMO_ACCESS_CODE.");
   app.disable("x-powered-by");
@@ -70,6 +72,7 @@ export function createApp({
       syntheticData: true,
       brainConfigured: runtime.configured,
       deploymentId: runtime.configured ? runtime.deploymentId : null,
+      pythonConfigured: python.configured,
     }),
   );
   app.get("/api/bootstrap", (_req, res) =>
@@ -126,6 +129,7 @@ export function createApp({
     documents: documents.map(({ text, ...d }) => d),
     uploads: store.uploads(session.id),
     messages: session.messages,
+    python: { configured: python.configured, messages: store.pythonThread(session.id)?.messages || [] },
     brain: {
       configured: runtime.configured,
       deploymentId: runtime.deploymentId || null,
@@ -435,6 +439,38 @@ export function createApp({
     });
   });
 
+  app.post("/api/assistant/python/messages", auth, csrf, async (req, res) => {
+    exactKeys(req.body, ["query"]);
+    if (typeof req.body.query !== "string" || !req.body.query.trim() || req.body.query.length > 8000)
+      throw fail(400, "Enter a request under 8,000 characters.");
+    if (!python.configured) throw fail(503, "The Python AI experience is not connected yet.");
+    if (active.has(req.session.id) || active.size >= 2)
+      throw fail(409, "An AI request is already running. Wait or stop it first.");
+    const prior = turns.get(req.session.id), now = Date.now();
+    if (prior?.until > now && prior.count >= 30)
+      throw fail(429, "This demo session has reached its hourly AI limit.");
+    turns.set(req.session.id, { until: prior?.until > now ? prior.until : now + 3600_000,
+      count: prior?.until > now ? prior.count + 1 : 1 });
+    const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 130_000);
+    active.set(req.session.id, controller);
+    try {
+      const thread = store.pythonThread(req.session.id, true), runId = randomUUID();
+      const result = await python.run(req.session, thread, req.body.query.trim(), runId, controller.signal);
+      const message = { id: runId, query: req.body.query.trim(), answer: result.answer,
+        success: result.success === true, at: new Date().toISOString(), execution: result.execution,
+        effects: result.effects, conversationId: thread.id };
+      store.savePythonConversation(req.session.id, message);
+      res.json({ message, ...snapshot(store.session(req.session.id)) });
+    } finally { clearTimeout(timeout); active.delete(req.session.id); }
+  });
+  app.post("/api/assistant/python/cancel", auth, csrf, async (req, res) => {
+    const thread = store.pythonThread(req.session.id), running = active.get(req.session.id);
+    if (!thread || !running) return res.json({ cancelRequested: false });
+    const result = await python.cancel(req.session, thread);
+    running.abort();
+    res.json({ ...result, message: "Stop requested. Executed saves are retained." });
+  });
+
   const internalAuth = (req, _res, next) => {
     if (
       !env.VEGA_INTERNAL_KEY ||
@@ -486,7 +522,7 @@ export function createApp({
       res.json({ granted: false, policyVersion: "vega-demo-v1" });
     }
   });
-  app.post("/api/internal/actions/execute", internalAuth, (req, res) => {
+  const actionHandler = (resolveSession) => async (req, res) => {
     exactKeys(req.body, ["actionId", "params", "idempotencyKey", "trace"]);
     const { actionId, params = {}, idempotencyKey, trace } = req.body;
     const write = [
@@ -494,7 +530,7 @@ export function createApp({
       "vega_update_contact",
       "vega_update_application",
     ].includes(actionId);
-    const session = trustedSession(trace?.authContext, write);
+    const session = await resolveSession(req, write, trace);
     if (params.applicationId && params.applicationId !== session.application.id)
       throw fail(403, "Access denied.");
     const view = (layout, focus = "overview") => ({
@@ -631,6 +667,16 @@ export function createApp({
         throw fail(404, "Unsupported capability.");
     }
     res.json({ success: true, data });
+  };
+  app.post("/api/internal/actions/execute", internalAuth,
+    actionHandler((_req, write, trace) => trustedSession(trace?.authContext, write)));
+  app.post("/api/internal/python/actions/execute",
+    actionHandler((req, write) => python.authorize(req, store, write)));
+  app.get("/api/internal/python/receipts/:key", async (req, res) => {
+    const session = await python.authorize(req, store, true);
+    const result = store.receipt(session.id, req.params.key);
+    if (!result) throw fail(404, "No write receipt was found.");
+    res.json({ success: true, data: result });
   });
   app.use("/api", (_req, res) =>
     res.status(404).json({ error: "API endpoint not found." }),

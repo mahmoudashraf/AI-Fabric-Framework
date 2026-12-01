@@ -181,7 +181,8 @@ export function brainDraft({
         maxCorrectionsPerSegment: 6,
         maxConsecutiveNoProgress: 8,
         maxConsecutivePlannerFailures: 6,
-        instructions: assistantGoalInstructions,
+        // Keep free-form guidance in the managed artifact, not Coolify dotenv text.
+        instructions: "",
       },
     },
     securityConfig: {
@@ -197,6 +198,7 @@ export function brainDraft({
     promptConfig: {
       ...existing.promptConfig,
       ...assistantPrompts,
+      systemPrompt: assistantGoalInstructions + "\n\n" + assistantPrompts.systemPrompt,
     },
     knowledgeSourceConfig: {
       contractVersion: "KNOWLEDGE_SOURCE_CONFIG_V1",

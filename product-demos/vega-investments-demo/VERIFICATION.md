@@ -1,5 +1,52 @@
 # Vega Investments Verification - 1 December 2026
 
+## Production Export/Import Qualified
+
+The current staging web demo now uses production Brain `dep-98994a4f`.
+CONFIG_ONLY export `dxb-65638325` / import `dimp-33b4246c` was exercised normally;
+secrets, runtime authority and conversation state were not copied from staging.
+New version `ver-8d94fad9`, release `rel-d078bda5`, is
+**APPLIED_VERIFIED / PASSED** on `dtp-coolify-production-behavior` (SDK0.8.74).
+
+The first failed release below remains truthful history. The correction preserves
+the complete autonomy guidance byte-for-byte at the start of the managed system
+prompt artifact instead of putting free text through Coolify's broken single-quote
+dotenv serializer. Framework0.8.74's ordinary autonomy path consumes that published
+system overlay. No prompt wording, ownership, scope, model or execution budget was
+relaxed. The optional raw instructions environment key and preview counterpart
+were removed from this owned runtime, and normal publication/apply verified the
+new version. Shared hosting code was not patched; this is a scoped packaging fix.
+The source Brain recipe now uses this same supported artifact placement.
+
+App image `a8f46223d`, native job `cequ3uxfbrs6vwfwahcvmdlm`, uses the actual new
+target-frozen private authority and `vega_session_production_v1`. Old staging
+conversation cookies cannot resume production history. The same demo database,
+documents and resource capacity remain; old staging Brain resources are retained.
+
+Hosted real-model journey passed: 28 saved required fields from the uploaded
+synthetic document -> 29 after a partial answer -> all31 after the final answer.
+Real saves, follow-up history, return to forms and refresh passed; declarations
+were not confirmed, and nothing was submitted. The21-case standard runtime and
+receiver security matrix passed, including foreign tenant/customer/target,
+expired/forged identity, known foreign conversation/application IDs, missing write
+scope and protected declaration/account fields. Proof remains ignored under
+`verification/production-import-brain` and `verification/production-import-security`.
+
+## Python AI Experience Implementation
+
+The separate private repository `mahmoudashraf/vega-investments-python-agent`
+contains a real LangChain/LangGraph/FastAPI agent, five typed business-tool
+adapters, signed owner-scoped callbacks, validation feedback, cancellation,
+uncertain-write receipt lookup, separate conversation checkpoints and persistent
+spending accounting. No forms, business backend or application database are moved
+into Python; there is no AI Fabric fallback in the Python path.
+
+This module adds its separate dismissible window, Node grant/gateway/callback
+adapters and independent history over the same application state. Local37 Node
+tests,23 Python tests, strict Python typing, lint, wheel build and desktop/phone
+window checks pass. Hosted Python image/UI/model qualification is still pending
+at this source checkpoint; local tests are not a live deployment claim.
+
 ## Production Transfer Attempt And Python Scope Update
 
 Owner requested the existing web demo stay on staging and the Brain move to

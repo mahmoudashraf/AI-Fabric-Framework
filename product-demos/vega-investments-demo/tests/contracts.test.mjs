@@ -76,10 +76,11 @@ test("generic goal guidance keeps requirements in capability schemas and preserv
   assert.deepEqual(draft.promptConfig, {
     unrelatedPrompt: "Keep existing configuration",
     ...assistantPrompts,
+    systemPrompt: assistantGoalInstructions + "\n\n" + assistantPrompts.systemPrompt,
   });
   assert.equal(
     draft.providerConfig.conversationalAutonomy.instructions,
-    assistantGoalInstructions,
+    "",
   );
   assert.deepEqual(draft.providerConfig.unrelatedSetting, { keep: true });
   assert.deepEqual(
