@@ -3,6 +3,7 @@ package com.ai.fabric.platform.backend.deployment.repository;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 
 import jakarta.persistence.LockModeType;
@@ -26,4 +27,8 @@ public interface DeploymentRepository extends JpaRepository<DeploymentEntity, St
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select deployment from DeploymentEntity deployment where deployment.id = :id")
     Optional<DeploymentEntity> findByIdForUpdate(String id);
+
+    @Modifying
+    @Query("update DeploymentEntity deployment set deployment.name = :name, deployment.updatedAt = :updatedAt where deployment.id = :id")
+    int updateName(String id, String name, java.time.Instant updatedAt);
 }
