@@ -1,5 +1,41 @@
 # Vega Investments Verification - 1 December 2026
 
+## Production Transfer Attempt And Python Scope Update
+
+Owner requested the existing web demo stay on staging and the Brain move to
+production through normal export/import. CONFIG_ONLY export `dxb-65638325`
+included zero secret values. Production preview passed schema/integrity with no
+blocking issues. Import `dimp-33b4246c` created Brain `dep-98994a4f` under the new
+production-owned customer/tenant. Nine configuration sections matched source;
+the importer remapped the audience. Production-specific credentials and connector
+address were then rebound normally, without copying source authority or state.
+
+Version `ver-179ef84c` published SDK0.8.74, but release `rel-2a42e1b1` remains
+FAILED/SKIPPED, not live-qualified. Native startup failed parsing a quoted
+environment value containing the unchanged generic autonomy prompt. This is a
+deployment serialization failure before AI/user execution, not an import-integrity
+failure. No prompt wording was weakened, no authority check bypassed, and no
+verification state was manually overwritten. The working staging app still uses
+its verified staging Brain. Production application wiring and chat/security
+acceptance remain pending.
+
+The production publisher's version expectation changed0.8.72->0.8.74 on its same
+backend image/limits; existing running Brains were not redeployed. No server
+resize, VM, external paid service or spending allowance changed. Normal apply
+created only the requested isolated Brain's owned supporting resources on the
+existing production server. Its failed resources/history remain for diagnosis.
+
+App source `a8f46223d` adds an optional session-cookie namespace so a future
+production binding cannot resume a conversation from the old runtime. All33
+local tests and immutable image CI46736742497 passed. This app image has not yet
+been deployed or represented as a successful production switch.
+
+Owner then clarified Python's scope: only AI execution belongs in the separate
+Python repository; retain this React/Node/business database and add a second AI
+experience window. Plan010.80 records the revised design and acceptance criteria.
+No Python repository, service, new window or full business-backend rewrite has
+been implemented in this scope update.
+
 ## Full Vega Resource And Configuration Rename
 
 The full rename supersedes the branding-only qualification below. Application
