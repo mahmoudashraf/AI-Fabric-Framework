@@ -22,7 +22,7 @@ public class DocumentSourceAuthoring {
     }
     public AuthoringResourceService.Snapshot load(String id) {
         var reference=reference(id);
-        var context=targets.resolve(reference.target().deploymentId(),reference.target().targetProfileId(),reference.target().releaseId(),true);
+        var context=targets.resolveDocuments(reference.target().deploymentId(),reference.target().targetProfileId(),reference.target().releaseId(),true);
         var preparation=body(documents.preparation(reference.target(),reference.sourceId()));
         var catalogue=mapper.createObjectNode();
         catalogue.put("contractVersion","loomai-document-preparation-v1");

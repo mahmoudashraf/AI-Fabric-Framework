@@ -180,6 +180,37 @@ class CustomerSelfServiceAuthorizationServiceTest {
         assertThatThrownBy(() -> service.authorize("customer", source)).hasMessage("STORAGE_BINDING_CHANGED");
     }
 
+    @Test void customerHostedSourceCommandsRequireVerifiedDocumentBindingNotAPlacementLease() throws Exception {
+        var target = new DeploymentTargetProfileEntity(); target.setId("customer-host"); target.setActive(true);
+        target.setEnvironmentName("staging"); target.setProviderType(com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE);
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var metadata = mapper.createObjectNode().put("contract","loomai-customer-hosted-compose-v1").put("deploymentId","deployment")
+            .put("customerId","customer").put("tenantId","tenant").put("targetId","customer-host").put("environment","staging")
+            .put("fundingMode","CUSTOMER_KEY").put("confirmCustomerManagedCredentials",true).put("versionId","version")
+            .put("sourceArtifactId","runtime-artifact").put("versionConfigHash","published-config-hash").put("runtimeBaseUrl","https://customer.example");
+        target.setProviderConfigJson(mapper.createObjectNode().set("customerHosted",metadata).toString());
+        when(profiles.findById(target.getId())).thenReturn(Optional.of(target));
+        var release = new DeploymentReleaseEntity(); release.setId("external-release"); release.setDeploymentId("deployment");
+        release.setTargetProfileId(target.getId()); release.setDeploymentVersionId("version"); release.setSourceArtifactId("runtime-artifact");
+        release.setProviderType(target.getProviderType()); release.setStatus("APPLIED_VERIFIED"); release.setProvisioningStatus("ACTIVE");
+        release.setVerificationStatus("PASSED"); release.setAppliedAt(Instant.now());
+        var details = mapper.createObjectNode().put("runtimeBaseUrl","https://customer.example").put("customerHostedVerifiedAt",Instant.now().toString());
+        details.set("customerHosted",metadata); release.setProvisioningDetailsJson(details.toString());
+        when(releases.findById(release.getId())).thenReturn(Optional.of(release));
+        var version=versions.findById("version").orElseThrow();
+        version.setMarketplaceDatasetConfigJson("{\"datasets\":[{\"ingestionMode\":\"EXTERNAL_DOCUMENT_STORAGE\"}]}");
+        var request = new AuthorizationRequest(null,target.getId(),"deployment","tenant",release.getId(),Operation.SOURCE_PREVIEW,"preview-external",Set.of(),null,null,DocumentAudience.PUBLIC);
+        assertThat(service.authorize("customer",request).context().releaseId()).isEqualTo(release.getId());
+        verifyNoInteractions(placement,bindings);
+        release.setVerificationStatus("FAILED");
+        assertThatThrownBy(() -> service.authorize("customer",request)).hasMessageContaining("Verify this customer-hosted");
+        release.setVerificationStatus("PASSED"); version.setMarketplaceDatasetConfigJson("{\"datasets\":[]}");
+        assertCode(OPERATION_FORBIDDEN,() -> service.authorize("customer",request));
+        version.setMarketplaceDatasetConfigJson("{\"datasets\":[{\"ingestionMode\":\"EXTERNAL_DOCUMENT_STORAGE\"}]}");
+        metadata.put("runtimeBaseUrl","https://changed.example"); target.setProviderConfigJson(mapper.createObjectNode().set("customerHosted",metadata).toString());
+        assertThatThrownBy(() -> service.authorize("customer",request)).hasMessageContaining("evidence has changed");
+    }
+
     @Test void authorityCandidatePreflightChecksOwnedActiveTargetNotOriginalOfferOrInvitation() {
         var boundary = new CustomerSelfServiceOperationBoundary(associations, deployments, service, entitlements, codec);
 

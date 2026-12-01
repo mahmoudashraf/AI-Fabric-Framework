@@ -9,6 +9,17 @@ import static org.mockito.Mockito.*;
 
 class DocumentSourceAuthoringTest {
     private final ObjectMapper mapper=new ObjectMapper();
+    @Test void preparationUsesDocumentOnlyTargetResolutionAndExistingScopedOperations() {
+        var documents=mock(DeploymentDocumentKnowledgeOperationsService.class);
+        var targets=mock(DeploymentTargetContextService.class);
+        var deployment=new com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity(); deployment.setCustomerId("owner");
+        when(targets.resolveDocuments("dep","target","release",true)).thenReturn(new DeploymentTargetContextService.Context(deployment,null,null,null,"https://customer.example",null));
+        when(documents.preparation(new DeploymentTargetReference("dep","target","release"),"source"))
+            .thenReturn(new DeploymentDocumentKnowledgeOperationsService.RuntimeResponse(200,mapper.createObjectNode().put("revision",1).set("configuration",mapper.createObjectNode())));
+        assertThat(new DocumentSourceAuthoring(documents,targets,mapper).load("dep|target|release|source")).isNotNull();
+        verify(targets).resolveDocuments("dep","target","release",true);
+        verify(targets,never()).resolve(any(),any(),any(),anyBoolean());
+    }
     @Test void requiresTheFullExactTargetContext() {
         var reference=DocumentSourceAuthoring.reference("dep-a|stage|release-a|source-a");
         assertThat(reference.target()).isEqualTo(new DeploymentTargetReference("dep-a","stage","release-a"));

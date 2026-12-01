@@ -158,23 +158,12 @@ public class DeploymentTargetContextService {
 
     private Context customerHostedDocuments(DeploymentEntity deployment, DeploymentTargetProfileEntity profile,
                                              DeploymentReleaseEntity release) {
-        if (!"APPLIED_VERIFIED".equals(release.getStatus()) || !"ACTIVE".equals(release.getProvisioningStatus())
-            || !"PASSED".equals(release.getVerificationStatus()) || release.getAppliedAt() == null)
-            throw conflict("Verify this customer-hosted installation before managing documents.");
-        com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedPolicy.customerKeyRelease(deployment, release, objectMapper);
         DeploymentEnvironmentPolicyGuard.requireEnvironmentAllowed(deployment, profile.getEnvironmentName());
         var version = versions.findById(release.getDeploymentVersionId())
             .filter(value -> deployment.getId().equals(value.getDeploymentId()) && "PUBLISHED".equals(value.getStatus()))
             .orElseThrow(() -> conflict("Release candidate version is unavailable."));
-        try {
-            var details = objectMapper.readTree(release.getProvisioningDetailsJson());
-            var metadata = details.path("customerHosted");
-            if (!metadata.equals(objectMapper.readTree(profile.getProviderConfigJson()).path("customerHosted"))
-                || !version.getConfigHash().equals(metadata.path("versionConfigHash").asText())
-                || !metadata.path("runtimeBaseUrl").asText().equals(details.path("runtimeBaseUrl").asText())
-                || !details.hasNonNull("customerHostedVerifiedAt")) throw new IllegalArgumentException();
-            return new Context(deployment, profile, release, version, metadata.path("runtimeBaseUrl").asText(), null);
-        } catch (Exception invalid) { throw conflict("Customer-hosted document target evidence has changed. Verify the installation again."); }
+        String origin = com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedPolicy.verifiedRuntimeOrigin(deployment, profile, release, version);
+        return new Context(deployment, profile, release, version, origin, null);
     }
 
     private String required(String value, String name) {

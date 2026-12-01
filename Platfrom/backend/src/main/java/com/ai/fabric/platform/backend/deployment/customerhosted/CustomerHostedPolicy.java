@@ -119,6 +119,35 @@ public final class CustomerHostedPolicy {
         return true;
     }
 
+    /** Shared external document boundary: no managed handle or mutable deployment-global endpoint is trusted. */
+    public static String verifiedRuntimeOrigin(DeploymentEntity deployment, DeploymentTargetProfileEntity target,
+                                               DeploymentReleaseEntity release, DeploymentVersionEntity version) {
+        var mapper = new ObjectMapper();
+        if (target.getProviderType() != DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE
+            || !com.ai.fabric.platform.backend.deployment.service.CustomerHostedTargetOwnership.belongsTo(deployment, target)
+            || !target.isActive() || target.getProviderType() != release.getProviderType()
+            || !"APPLIED_VERIFIED".equals(release.getStatus()) || !"ACTIVE".equals(release.getProvisioningStatus())
+            || !"PASSED".equals(release.getVerificationStatus()) || release.getAppliedAt() == null
+            || !deployment.getId().equals(version.getDeploymentId()) || !Objects.equals(release.getDeploymentVersionId(), version.getId())
+            || !"PUBLISHED".equals(version.getStatus()))
+            throw conflict("Verify this customer-hosted installation before managing documents.");
+        customerKeyRelease(deployment, release, mapper);
+        var details = tree(release.getProvisioningDetailsJson(), mapper);
+        var metadata = details.path("customerHosted");
+        if (!metadata.equals(tree(target.getProviderConfigJson(), mapper).path("customerHosted"))
+            || !Objects.equals(version.getConfigHash(), metadata.path("versionConfigHash").asText())
+            || !metadata.path("runtimeBaseUrl").asText().equals(details.path("runtimeBaseUrl").asText())
+            || !details.hasNonNull("customerHostedVerifiedAt"))
+            throw conflict("Customer-hosted document target evidence has changed. Verify the installation again.");
+        return metadata.path("runtimeBaseUrl").asText();
+    }
+
+    public static boolean hasDocumentDataset(DeploymentVersionEntity version) {
+        for (var dataset : tree(version.getMarketplaceDatasetConfigJson(), new ObjectMapper()).path("datasets"))
+            if ("EXTERNAL_DOCUMENT_STORAGE".equals(dataset.path("ingestionMode").asText())) return true;
+        return false;
+    }
+
     static List<String> configs(DeploymentVersionEntity version) {
         return Arrays.asList(version.getActionsConfigJson(), version.getEntityConfigJson(), version.getRoutingConfigJson(),
             version.getProviderConfigJson(), version.getSecurityConfigJson(), version.getPromptConfigJson(),

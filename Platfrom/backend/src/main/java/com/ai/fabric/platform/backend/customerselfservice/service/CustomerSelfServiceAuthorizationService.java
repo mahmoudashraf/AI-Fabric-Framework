@@ -134,9 +134,10 @@ public class CustomerSelfServiceAuthorizationService {
             if (!com.ai.fabric.platform.backend.deployment.service.CustomerHostedTargetOwnership.belongsTo(deployment, profile))
                 throw deny(RESOURCE_SCOPE_MISMATCH);
             com.ai.fabric.platform.backend.deployment.service.DeploymentEnvironmentPolicyGuard.requireAllowed(deployment, profile);
-            // These commands author configuration or bind an app; they do not administer an untrusted remote host.
+            // Source operations additionally require the verified document contract below. No generic host administration.
             if (!Set.of(Operation.READ, Operation.DRAFT_EDIT, Operation.VERSION_PUBLISH, Operation.APP_CONFIGURE,
-                    Operation.DOMAIN_CONFIGURE, Operation.AUTH_CONFIGURE).contains(request.operation())) throw deny(OPERATION_FORBIDDEN);
+                    Operation.DOMAIN_CONFIGURE, Operation.AUTH_CONFIGURE).contains(request.operation())
+                && !isSourceOperation(request.operation())) throw deny(OPERATION_FORBIDDEN);
         }
         TargetIntent intent = profile == null ? null : switch (profile.getEnvironmentName()) {
             case "staging" -> TargetIntent.CUSTOMER_STAGING;
@@ -154,6 +155,10 @@ public class CustomerSelfServiceAuthorizationService {
             var version = versions.findById(release.getDeploymentVersionId())
                 .orElseThrow(() -> deny(RESOURCE_SCOPE_MISMATCH));
             requirePublishedVersion(deployment.getId(), version);
+            if (customerHosted && isSourceOperation(request.operation())) {
+                com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedPolicy.verifiedRuntimeOrigin(deployment, profile, release, version);
+                if (!com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedPolicy.hasDocumentDataset(version)) throw deny(OPERATION_FORBIDDEN);
+            }
         } else if (request.operation() == Operation.ACTIVATE || request.operation() == Operation.ROLLBACK
             || request.operation() == Operation.TARGET_RETIRE || request.operation() == Operation.VERIFY
             || isSourceOperation(request.operation())) throw deny(RESOURCE_SCOPE_MISMATCH);
@@ -352,8 +357,13 @@ public class CustomerSelfServiceAuthorizationService {
             || !Objects.equals(context.customerId(), deployment.getCustomerId()) || !Objects.equals(context.tenantId(), deployment.getTenantId())
             || !deployment.getId().equals(version.getDeploymentId()) || !"PUBLISHED".equals(version.getStatus()))
             throw deny(RESOURCE_SCOPE_MISMATCH);
-        if (required.contains(Prerequisite.STORAGE) && documentBindings.required(version))
-            documentBindings.requireUnchanged(deployment, version, release);
+        if (required.contains(Prerequisite.STORAGE)) {
+            var target = profiles.findById(context.targetProfileId()).orElseThrow(() -> deny(RESOURCE_SCOPE_MISMATCH));
+            if (com.ai.fabric.platform.backend.deployment.service.CustomerHostedTargetOwnership.isCustomerHosted(target)) {
+                com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedPolicy.verifiedRuntimeOrigin(deployment, target, release, version);
+                if (!com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedPolicy.hasDocumentDataset(version)) throw deny(OPERATION_FORBIDDEN);
+            } else if (documentBindings.required(version)) documentBindings.requireUnchanged(deployment, version, release);
+        }
     }
 
     /** Validate actual values, not just the caller's declaration of changed field names. */
