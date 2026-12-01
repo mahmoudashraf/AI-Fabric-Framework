@@ -833,11 +833,13 @@ function App() {
                       <p>{m.query}</p>
                     </div>
                     <div
-                      className={`message assistant ${m.success ? "" : "failed"}`}
+                      className={`message assistant ${m.type === "ERROR" ? "failed" : ""}`}
                     >
                       <span>
                         <Sparkles size={13} />
-                        ALDER assistant{!m.success && " · request incomplete"}
+                        ALDER assistant
+                        {m.type === "ERROR" && " · request incomplete"}
+                        {m.execution?.mode === "AUTONOMOUS" && " · Autonomous"}
                       </span>
                       <p>{m.answer}</p>
                       <small>

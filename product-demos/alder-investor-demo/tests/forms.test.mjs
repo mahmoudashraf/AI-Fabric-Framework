@@ -211,3 +211,66 @@ test("field-level validation preserves optional unknown input by rejecting it ra
     vatNumber: "",
   });
 });
+
+test("the new journey never resumes an older synthetic demo cookie", async () => {
+  const f = await fixture();
+  try {
+    const old = f.store.createSession();
+    const result = await f.request("/api/session", {
+      method: "POST",
+      cookie: `alder_session=${old.id}`,
+      body: {},
+    });
+    assert.equal(result.status, 200);
+    assert.ok(result.headers.get("set-cookie").startsWith("alder_session_v2="));
+    assert.notEqual(
+      result.headers.get("set-cookie").split(";")[0],
+      `alder_session_v2=${old.id}`,
+    );
+    assert.equal(result.data.readiness.fields.completed, 0);
+    assert.ok(
+      f.store.session(old.id),
+      "Older synthetic data is not deleted or copied into the new journey",
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test("safe execution presentation comes from actual runtime metadata, not a configured-mode claim", async () => {
+  const f = await fixture({
+    transport: async (_url, options) =>
+      Response.json({
+        success: true,
+        type: "CLARIFICATION_REQUIRED",
+        answer: "What commitment amount would you like?",
+        providerRequestId: "rag-test-proof",
+        conversationId: JSON.parse(options.body).conversationId,
+        metadata: {
+          conversationalAutonomy: { enabled: true },
+          workflow: { state: "WAITING_FOR_USER", totalStepCount: 3 },
+          privateToken: "must-not-return",
+        },
+      }),
+  });
+  try {
+    const s = await f.session();
+    const result = await f.request("/api/assistant/messages", {
+      method: "POST",
+      headers: s.headers,
+      body: { query: "Complete my application" },
+    });
+    assert.deepEqual(result.data.message.execution, {
+      mode: "AUTONOMOUS",
+      state: "WAITING_FOR_USER",
+      steps: 3,
+    });
+    assert.equal(result.data.message.providerRequestId, "rag-test-proof");
+    assert.equal(
+      JSON.stringify(result.data).includes("must-not-return"),
+      false,
+    );
+  } finally {
+    await f.close();
+  }
+});

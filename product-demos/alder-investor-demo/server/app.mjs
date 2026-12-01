@@ -24,6 +24,8 @@ const constantEquals = (a, b) =>
   timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const fail = (status, message, code) =>
   Object.assign(new Error(message), { status, code });
+// The new journey starts a fresh session; old synthetic conversations remain untouched.
+const sessionCookie = "alder_session_v2";
 const exactKeys = (value, allowed) => {
   if (
     !value ||
@@ -97,8 +99,8 @@ export function createApp({
     req.headers.cookie
       ?.split(";")
       .map((x) => x.trim())
-      .find((x) => x.startsWith("alder_session="))
-      ?.slice(14);
+      .find((x) => x.startsWith(sessionCookie + "="))
+      ?.slice(sessionCookie.length + 1);
   const auth = (req, _res, next) => {
     req.session = store.session(sessionId(req));
     if (!req.session)
@@ -148,7 +150,7 @@ export function createApp({
     )
       throw fail(401, "The demo access code is incorrect.");
     const session = store.session(sessionId(req)) || store.createSession();
-    res.cookie("alder_session", session.id, {
+    res.cookie(sessionCookie, session.id, {
       httpOnly: true,
       sameSite: "strict",
       secure: env.NODE_ENV === "production",
@@ -378,6 +380,23 @@ export function createApp({
         at: new Date().toISOString(),
         success: result.success === true,
         type: result.type,
+        providerRequestId:
+          typeof result.providerRequestId === "string"
+            ? result.providerRequestId
+            : null,
+        execution: {
+          mode:
+            result.metadata?.conversationalAutonomy?.enabled === true
+              ? "AUTONOMOUS"
+              : "STANDARD",
+          state:
+            typeof result.metadata?.workflow?.state === "string"
+              ? result.metadata.workflow.state
+              : null,
+          steps: Number.isInteger(result.metadata?.workflow?.totalStepCount)
+            ? result.metadata.workflow.totalStepCount
+            : null,
+        },
         workspace: workspaceFromResult(result),
       };
       store.saveConversation(
