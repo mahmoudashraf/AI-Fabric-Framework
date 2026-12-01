@@ -93,11 +93,14 @@ not a Desk assignment, compliance decision, email or investment submission.
    supported native POST API. Their actual rendered version, packaged SDK,
    health and working API contract were verified independently. No fake apply
    receipt, direct database status edit or broad Platform rollout was made.
-2. **Initial real request was denied before planning** at `rag:intent`. No
-   action executed. Subsequent direct and Connector authorization probes granted
-   the same valid session contract, and all three subsequent goals passed. A
-   cold-path connectivity/timeout explanation is plausible but not proven from
-   the retained logs. Do not claim this transient has a confirmed root-cause fix.
+2. **Initial authorization denial: cold-connection failure reproduced.** The
+   original request spent 1673 ms in access control before stopping, with no
+   planner/model/action work. The matched retest reproduced connection timeouts
+   with the current 500/1500 ms transport limits and granted the same authorized
+   identity after warming. Longer bounded probe timeouts passed without relaxing
+   any identity checks. The original transport exception was not logged, so its
+   precise historical exception remains unproven. Candidate settings are tested,
+   not deployed; see the authorization retest below.
 3. The first Node app hosting attempt failed because Coolify's HTTP probe needed
    missing curl/wget. A portable Node probe was added to the image and selected
    through Coolify's supported command-health option. The next deployment passed.
@@ -114,6 +117,55 @@ not a Desk assignment, compliance decision, email or investment submission.
    automatic indexing. No real identity/financial document should be uploaded.
 7. Stop waiting cancels the backend wait, not necessarily already admitted runtime
    work. Active-request autonomy is not a durable background-job guarantee.
+
+## Authorization Retest - 03:00 UTC
+
+No model calls, business actions, service restarts, capacity changes or live
+configuration changes were needed. `scripts/AuthorizationProbe.java` was compiled
+for Java 21 and run in fresh probe JVMs inside the actual ALDER runtime and
+connector containers. Credentials arrived through stdin, never command arguments
+or output. TLS certificate checks remained enabled. These are actual authorization
+HTTP calls, not mocked policy results or full chat-model retests.
+
+The control and candidate runs used the same 128 MiB probe heap, one active CPU
+and Serial GC. These temporary probe settings did not change either serving JVM.
+The runtime container has one CPU; the connector is limited to one quarter CPU.
+
+- **Current 500 ms connect / 1500 ms request limits:** 4 of 6 first/cold requests
+  threw `HttpConnectTimeoutException`; 7 of 18 total calls timed out. Later calls
+  on the same clients returned genuine grants with the identical verified identity.
+- **Candidate 5000 ms connect, 10000 ms inner request and 15000 ms outer request:**
+  all 18 valid calls granted, including all six cold first requests. Cold runtime
+  calls took 508-1417 ms; cold connector calls took 3702-4098 ms. Warm candidate
+  calls took 5-13 ms. This qualifies individual hops, not a simultaneous restart
+  of the coupled serving services.
+- **Eight negative cases:** changed customer, tenant, deployment, issuer, subject,
+  session, missing scope and expired identity all returned `granted:false` under
+  the longer probe timeouts. The policy was reached and explicitly denied them;
+  transport failures were not counted as passing policy-negative tests.
+- A preliminary 32 MiB probe run also reproduced failures. A 2000 ms connect
+  candidate still failed on the connector. Those exploratory results are retained
+  privately, but are not mixed into the matched 128 MiB comparison above.
+
+**Finding:** both runtime remote access policy and connector authz forwarding use
+short default HTTP deadlines. A connection failure is collapsed into a generic
+access denial. Reusing the warmed Java HTTP clients then hides the cold-start
+problem. This reproduces a strong explanation for the initial 1673 ms denial;
+it is not evidence that the investor lacked ownership or a required permission.
+
+**Recommended next change, not applied:** qualify bounded per-deployment timeout
+configuration first, with the outer runtime deadline greater than the connector's
+inner deadline. Use the candidate values above for ALDER's next release test;
+retain fail-closed behavior on genuine denials and unavailable authorization.
+Add safe, classified transport-failure diagnostics so a timeout is distinguishable
+from a policy rejection. Do not add allow-on-timeout, replay business actions,
+change prompts/models or rely only on warm-up calls to hide the problem.
+
+Sanitized results: ignored `verification/auth-denial/summary.json`. Raw identity,
+credential and operator records remain in private `alder-auth-20261201` material.
+The compiled diagnostic class was removed from both containers and host temp
+storage after testing. Existing application state and recorded walkthrough remain
+unchanged.
 
 ## Recording
 
