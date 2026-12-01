@@ -454,7 +454,7 @@ test("real HTTP assistant adapter uses the configured endpoint, preserves histor
   }
 });
 
-test("available-source context is current, owner-scoped metadata rather than document text or client claims", async () => {
+test("available-source READ metadata is owner-scoped and document text is not copied into chat context", async () => {
   const captured = [];
   const f = await fixture({
     transport: async (_url, options) => {
@@ -487,11 +487,13 @@ test("available-source context is current, owner-scoped metadata rather than doc
     const empty = {
       uploadedDocuments: { count: 0, textReady: 0, verification: "UNVERIFIED" },
     };
-    assert.deepEqual(
-      (await f.action(owner, "alder_read_application")).data.data
-        .availableInformation,
-      ready,
-    );
+    const overview = (await f.action(owner, "alder_read_application")).data
+      .data;
+    assert.deepEqual(Object.keys(overview).slice(0, 2), [
+      "availableInformation",
+      "manualOnly",
+    ]);
+    assert.deepEqual(overview.availableInformation, ready);
     assert.deepEqual(
       (await f.action(other, "alder_read_application")).data.data
         .availableInformation,
@@ -506,8 +508,8 @@ test("available-source context is current, owner-scoped metadata rather than doc
       assert.equal(result.status, 200);
       assert.equal(result.data.readiness.fields.completed, 0);
     }
-    assert.deepEqual(captured[0].context.availableInformation, ready);
-    assert.deepEqual(captured[1].context.availableInformation, empty);
+    assert.equal(captured[0].context.availableInformation, undefined);
+    assert.equal(captured[1].context.availableInformation, undefined);
     assert.equal(
       JSON.stringify(captured).includes("Owner-only document contents"),
       false,

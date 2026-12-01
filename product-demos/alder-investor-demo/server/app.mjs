@@ -378,7 +378,6 @@ export function createApp({
         req.body.query.trim(),
         controller.signal,
         transport,
-        availableInformation(req.session),
       );
       const session = store.session(req.session.id);
       const answer =
@@ -505,10 +504,8 @@ export function createApp({
     switch (actionId) {
       case "alder_get_profile":
       case "alder_read_application":
+        // Keep availability visible before the verbose form schema in bounded action evidence.
         data = {
-          application: session.application,
-          readiness: readiness(session.application),
-          fieldSchema: fields,
           availableInformation: availableInformation(session),
           manualOnly: [
             "declarationsConfirmed",
@@ -516,6 +513,9 @@ export function createApp({
             "investmentSubmission",
             "complianceApproval",
           ],
+          application: session.application,
+          readiness: readiness(session.application),
+          fieldSchema: fields,
         };
         break;
       case "alder_read_documents":
