@@ -25,6 +25,8 @@ INSPECT = (
     '{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Config.Image}},'
     '"providerId":{{json (index .Config.Labels "coolify.name")}},'
     '"providerType":{{json (index .Config.Labels "coolify.type")}},'
+    '"coolifyManaged":{{json (index .Config.Labels "coolify.managed")}},'
+    '"composeProject":{{json (index .Config.Labels "com.docker.compose.project")}},'
     '"resourceName":{{json (index .Config.Labels "coolify.resourceName")}},'
     '"pid":{{json .State.Pid}},"startedAt":{{json .State.StartedAt}},'
     '"state":{{json .State.Status}},"health":{{if index .State "Health"}}{{json (index .State "Health").Status}}{{else}}null{{end}},'
@@ -176,6 +178,10 @@ def resource_snapshot(inspected, stats, previous, now):
     if not running:
         working = cores = 0
     provider_id = inspected.get("providerId")
+    # Native Coolify databases omit coolify.name; the backend still resolves
+    # this observed project ID against its own server-scoped resource handles.
+    if not provider_id and inspected.get("providerType") == "database" and inspected.get("coolifyManaged") == "true":
+        provider_id = inspected.get("composeProject")
     if provider_id and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", provider_id):
         provider_id = None
     provider_type = {"application": "APPLICATION", "database": "DATABASE"}.get(inspected.get("providerType"), "UNMAPPED")

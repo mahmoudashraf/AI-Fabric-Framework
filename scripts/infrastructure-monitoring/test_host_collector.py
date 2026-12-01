@@ -71,6 +71,22 @@ class HostCollectorTest(unittest.TestCase):
         self.assertEqual(row["cpuCoresUsed"], .1)
         self.assertEqual(row["cpuThrottledPeriodsPercent"], 20)
 
+    def test_native_managed_database_uses_compose_project_without_inventing_owner(self):
+        data = {"id": "a" * 64, "name": "/db", "image": "postgres:16", "providerId": None,
+                "providerType": "database", "coolifyManaged": "true", "composeProject": "database-uuid",
+                "state": "exited", "pid": 0, "startedAt": "2026-11-05T00:00:00Z", "health": None,
+                "memoryLimit": 512, "memoryReservation": 0, "memorySwapLimit": 512, "nanoCpus": 0,
+                "cpuQuota": 0, "cpuPeriod": 0, "cpusetCpus": "", "restartCount": 0, "oomKilled": False}
+        row, _ = collector.resource_snapshot(data, {}, {}, 100)
+        self.assertEqual(row["providerResourceId"], "database-uuid")
+        self.assertEqual(row["providerKind"], "DATABASE")
+        self.assertNotIn("deploymentId", row)
+        for change in [{"coolifyManaged": "false"}, {"providerType": "application"},
+                       {"composeProject": "../invalid"}]:
+            with self.subTest(change=change):
+                row, _ = collector.resource_snapshot(data | change, {}, {}, 100)
+                self.assertIsNone(row["providerResourceId"])
+
 
 if __name__ == "__main__":
     unittest.main()
