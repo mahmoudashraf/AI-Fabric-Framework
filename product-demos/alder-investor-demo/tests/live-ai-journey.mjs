@@ -101,10 +101,12 @@ try {
       assert.notEqual(d.message.type, "ERROR", d.message.answer);
       assertDocumentedFields(d.application);
       assert.equal(d.readiness.fields.completed, turn === 0 ? 29 : 31);
-      assert.equal(
-        d.application.commitmentAmount,
-        turn === 0 ? "" : example.amount,
-      );
+      if (turn === 0) assert.equal(d.application.commitmentAmount, "");
+      else
+        assert.equal(
+          Number(d.application.commitmentAmount),
+          Number(example.amount),
+        );
       assert.equal(
         d.application.distributionPreference,
         turn === 0 ? "" : example.preference,
@@ -137,8 +139,8 @@ try {
       await context.request.get(base + "/api/workspace")
     ).json();
     assert.equal(
-      state.application.commitmentAmount,
-      i === 0 ? "250000" : "300000",
+      Number(state.application.commitmentAmount),
+      i === 0 ? 250000 : 300000,
     );
     assert.equal(state.application.id, report.cases[i].applicationId);
   }

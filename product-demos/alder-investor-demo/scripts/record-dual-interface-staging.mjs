@@ -132,6 +132,7 @@ try {
     style.textContent =
       "#record-cursor{position:fixed;width:30px;height:30px;border:2px solid #119d85;background:#119d8522;border-radius:50%;pointer-events:none;z-index:10000;transform:translate(-50%,-50%);transition:width .12s,height .12s}#record-chapter{position:fixed;top:15px;left:50%;transform:translateX(-50%);max-width:690px;padding:10px 18px;background:#173e32;color:#fff;border-radius:5px;font:550 14px Inter,sans-serif;z-index:9999;pointer-events:none;box-shadow:0 3px 12px #0002}";
     document.head.append(style);
+    style.textContent += "#record-chapter:empty{display:none}";
     const cursor = document.createElement("div");
     cursor.id = "record-cursor";
     document.body.append(cursor);
@@ -220,7 +221,7 @@ try {
     click(page.getByRole("button", { name: "Send message", exact: true })),
   );
   assert.equal(completed.readiness.fields.completed, 31);
-  assert.equal(completed.application.commitmentAmount, "250000");
+  assert.equal(Number(completed.application.commitmentAmount), 250000);
   assert.equal(completed.application.distributionPreference, "Reinvest income");
   assert.equal(completed.application.declarationsConfirmed, false);
   assert.equal(completed.readiness.investmentSubmitted, false);

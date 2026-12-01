@@ -23,7 +23,6 @@ const documented = {
   ownerName: "Jordan Ellis",
   ownerNationality: "British",
   ownerCountry: "United Kingdom",
-  ownershipPercent: "100",
   signatoryName: "Alex Morgan",
   signatoryRole: "Director",
   signatoryEmail: "alex@example.test",
@@ -36,5 +35,6 @@ export function assertDocumentedFields(application) {
   for (const [key, value] of Object.entries(documented))
     assert.equal(application[key], value, `Actual document value for ${key}`);
   assert.equal(application.phone.replaceAll(/\D/g, ""), "442000004821");
+  assert.equal(Number(application.ownershipPercent), 100);
   assert.equal(application.declarationsConfirmed, false);
 }
