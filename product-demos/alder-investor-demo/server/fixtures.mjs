@@ -1,3 +1,10 @@
+import {
+  emptyValues,
+  fields,
+  formProgress,
+  sections as formSections,
+  fieldComplete,
+} from "../shared/application.mjs";
 export const profile = {
   entity: "Northfield Family Office Ltd",
   country: "United Kingdom",
@@ -60,10 +67,11 @@ export const documents = [
 
 export function initialApplication() {
   return {
+    ...emptyValues(),
     id: "APP-1048",
-    fundId: "credit-ii",
     status: "DRAFT",
-    ...profile,
+    schemaVersion: 2,
+    fieldOrigins: {},
     prepared: false,
     declarationsConfirmed: false,
     registryReceived: false,
@@ -74,40 +82,28 @@ export function initialApplication() {
 }
 
 export function readiness(application) {
-  const sections = [
-    {
-      id: "company",
-      label: "Company details",
-      ready: Boolean(application.entity && application.registration),
-    },
-    {
-      id: "contact",
-      label: "Operations contact",
-      ready: Boolean(application.contactName && application.email),
-    },
-    { id: "tax", label: "Tax details", ready: application.taxDetailsReady },
-    {
-      id: "signatory",
-      label: "Signatory details",
-      ready: application.signatoryDetailsReady,
-    },
-    {
-      id: "registry",
-      label: "Company registry extract",
-      ready: application.registryReceived,
-      note: application.registryReceived
-        ? "Received, not verified"
-        : "Current copy needed",
-    },
-    {
-      id: "declarations",
-      label: "Declarations",
-      ready: application.declarationsConfirmed,
-      note: application.declarationsConfirmed
-        ? "Confirmed by you"
-        : "Your confirmation needed",
-    },
-  ];
+  const sections = formSections
+    .filter((s) => s.id !== "review")
+    .map((s) => {
+      const required = fields.filter((f) => f.section === s.id && f.required);
+      const missing = required.filter((f) => !fieldComplete(application, f));
+      return {
+        ...s,
+        ready: !missing.length,
+        missing: missing.map((f) => ({ name: f.name, label: f.label })),
+        completed: required.length - missing.length,
+        total: required.length,
+      };
+    });
+  sections.push({
+    id: "review",
+    label: "Your final check",
+    ready: Boolean(
+      application.registryReceived && application.declarationsConfirmed,
+    ),
+    missing: [],
+    note: "Documents are received, not compliance verified. Declarations require your own confirmation.",
+  });
   return {
     sections,
     readyCount: sections.filter((s) => s.ready).length,
@@ -115,5 +111,9 @@ export function readiness(application) {
     canRequestReview: sections.every((s) => s.ready),
     complianceApproved: false,
     investmentSubmitted: false,
+    fields: formProgress(application),
+    missingFields: fields
+      .filter((f) => f.required && !fieldComplete(application, f))
+      .map((f) => ({ name: f.name, label: f.label, section: f.section })),
   };
 }

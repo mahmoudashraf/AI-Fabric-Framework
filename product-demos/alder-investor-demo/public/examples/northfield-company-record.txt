@@ -1,0 +1,20 @@
+NORTHFIELD FAMILY OFFICE LTD
+Fictional company record for the ALDER / LoomAI demonstration. No real personal data.
+
+Legal company name: Northfield Family Office Ltd
+Company registration number: DEMO-4821
+Date of incorporation: 2017-04-12
+Legal structure: Private limited company
+Country of incorporation: United Kingdom
+Principal business activity: Family office investment management
+Registered address: 12 Example Street
+Town / city: London
+Postal code: SW1A 0DE
+
+Operations contact: Alex Morgan
+Job title: Operations Director
+Email address: alex@example.test
+Telephone: +44 20 0000 4821
+Preferred contact method: Email
+
+This record is supplied by the applicant. It has not been independently verified.

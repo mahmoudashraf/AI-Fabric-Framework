@@ -1,18 +1,35 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fixture, testEnv } from "./helpers.mjs";
+import { fixture, testEnv, completeValues } from "./helpers.mjs";
+import { fields, sections } from "../shared/application.mjs";
 
 test("manual draft, upload, declaration and review journey has real state and idempotent receipt", async () => {
   const f = await fixture();
   try {
     const s = await f.session();
-    assert.equal(s.readiness.readyCount, 4);
+    assert.equal(s.readiness.readyCount, 0);
+    assert.equal(s.readiness.fields.completed, 0);
     const premature = await f.request("/api/application/review", {
       method: "POST",
       headers: s.headers,
       body: { confirmed: true },
     });
     assert.equal(premature.status, 409);
+    for (const section of sections.filter((s) => s.id !== "review")) {
+      const result = await f.request(
+        `/api/application/sections/${section.id}`,
+        {
+          method: "PATCH",
+          headers: s.headers,
+          body: Object.fromEntries(
+            fields
+              .filter((x) => x.section === section.id)
+              .map((x) => [x.name, completeValues[x.name]]),
+          ),
+        },
+      );
+      assert.equal(result.status, 200);
+    }
     const uploaded = await f.request("/api/uploads/registry", {
       method: "POST",
       headers: {
@@ -24,7 +41,7 @@ test("manual draft, upload, declaration and review journey has real state and id
       raw: true,
     });
     assert.equal(uploaded.status, 201);
-    assert.equal(uploaded.data.upload.status, "RECEIVED_UNVERIFIED");
+    assert.equal(uploaded.data.upload.status, "TEXT_READY_UNVERIFIED");
     assert.equal(uploaded.data.readiness.readyCount, 5);
     assert.equal(uploaded.data.readiness.complianceApproved, false);
     const declared = await f.request("/api/application/declarations", {
@@ -468,7 +485,12 @@ test("post-review contact edits return the current application to Draft", async 
     const s = await f.session();
     f.store.saveApplication(
       s.id,
-      { ...s.application, registryReceived: true, declarationsConfirmed: true },
+      {
+        ...s.application,
+        ...completeValues,
+        registryReceived: true,
+        declarationsConfirmed: true,
+      },
       "Test setup",
     );
     const reviewed = await f.request("/api/application/review", {

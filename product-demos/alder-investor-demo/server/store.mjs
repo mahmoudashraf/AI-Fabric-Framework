@@ -3,6 +3,7 @@ import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { initialApplication } from "./fixtures.mjs";
+import { fields } from "../shared/application.mjs";
 
 export function createStore(filename = ":memory:") {
   if (filename !== ":memory:")
@@ -12,11 +13,23 @@ export function createStore(filename = ":memory:") {
     CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, csrf TEXT NOT NULL, expires INTEGER NOT NULL, application TEXT NOT NULL, conversation TEXT, messages TEXT NOT NULL DEFAULT '[]');
     CREATE TABLE IF NOT EXISTS uploads (id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, type TEXT NOT NULL, data BLOB NOT NULL, created TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS receipts (owner TEXT NOT NULL, key TEXT NOT NULL, hash TEXT NOT NULL, result TEXT NOT NULL, PRIMARY KEY(owner,key));`);
+  if (
+    !db
+      .prepare("PRAGMA table_info(uploads)")
+      .all()
+      .some((c) => c.name === "extracted_text")
+  )
+    db.exec(
+      "ALTER TABLE uploads ADD COLUMN extracted_text TEXT NOT NULL DEFAULT ''; ALTER TABLE uploads ADD COLUMN pages INTEGER;",
+    );
   const decode = (row) =>
     row
       ? {
           ...row,
-          application: JSON.parse(row.application),
+          application: {
+            ...initialApplication(),
+            ...JSON.parse(row.application),
+          },
           messages: JSON.parse(row.messages),
         }
       : null;
@@ -49,12 +62,12 @@ export function createStore(filename = ":memory:") {
           .get(id || "", Date.now()),
       );
     },
-    saveApplication(id, application, event) {
+    saveApplication(id, application, event, actor = "YOU") {
       const current = this.session(id);
       if (!current) throw new Error("SESSION_EXPIRED");
+      const editable = fields.map((f) => f.name);
       const changed = [
-        "contactName",
-        "email",
+        ...editable,
         "declarationsConfirmed",
         "registryReceived",
         "registryUploadId",
@@ -69,6 +82,22 @@ export function createStore(filename = ":memory:") {
         status,
         revision: current.application.revision + 1,
         updatedAt: new Date().toISOString(),
+        fieldOrigins:
+          actor === "RESET"
+            ? {}
+            : {
+                ...current.application.fieldOrigins,
+                ...Object.fromEntries(
+                  editable
+                    .filter(
+                      (key) => current.application[key] !== application[key],
+                    )
+                    .map((key) => [
+                      key,
+                      { actor, at: new Date().toISOString() },
+                    ]),
+                ),
+              },
         activity: [
           { id: randomUUID(), label: event, at: new Date().toISOString() },
           ...current.application.activity,
@@ -85,7 +114,11 @@ export function createStore(filename = ":memory:") {
         "UPDATE sessions SET conversation=?,messages=? WHERE id=?",
       ).run(conversation, JSON.stringify(messages.slice(-60)), id);
     },
-    addUpload(id, name, type, data) {
+    addUpload(id, name, type, data, extraction = {}) {
+      if (!this.session(id))
+        throw Object.assign(new Error("Open a new demo session."), {
+          status: 401,
+        });
       const count = db
         .prepare("SELECT COUNT(*) AS count FROM uploads WHERE owner=?")
         .get(id).count;
@@ -94,43 +127,71 @@ export function createStore(filename = ":memory:") {
           new Error("Remove an uploaded file before adding more."),
           { status: 409 },
         );
+      const totalText = db
+        .prepare(
+          "SELECT coalesce(sum(length(extracted_text)),0) AS size FROM uploads WHERE owner=?",
+        )
+        .get(id).size;
+      if (totalText + (extraction.text?.length || 0) > 60000)
+        throw Object.assign(
+          new Error(
+            "The demo document set exceeds 60,000 characters. Reset the demo or upload shorter extracts.",
+          ),
+          { status: 413 },
+        );
       const upload = {
         id: randomUUID(),
         name,
         type,
         created: new Date().toISOString(),
         size: data.length,
-        status: "RECEIVED_UNVERIFIED",
+        status: "TEXT_READY_UNVERIFIED",
       };
-      db.prepare("INSERT INTO uploads VALUES(?,?,?,?,?,?)").run(
+      db.prepare(
+        "INSERT INTO uploads(id,owner,name,type,data,created,extracted_text,pages) VALUES(?,?,?,?,?,?,?,?)",
+      ).run(
         upload.id,
         id,
         name,
         type,
         data,
         upload.created,
+        extraction.text || "",
+        extraction.pages || null,
       );
       return upload;
     },
     uploads(id) {
       return db
         .prepare(
-          "SELECT id,name,type,created,length(data) AS size FROM uploads WHERE owner=? ORDER BY created DESC",
+          "SELECT id,name,type,created,length(data) AS size,length(extracted_text) AS characters,pages FROM uploads WHERE owner=? ORDER BY created DESC",
         )
         .all(id)
-        .map((u) => ({ ...u, status: "RECEIVED_UNVERIFIED" }));
+        .map((u) => ({
+          ...u,
+          status: u.characters ? "TEXT_READY_UNVERIFIED" : "REUPLOAD_REQUIRED",
+        }));
     },
     upload(id, uploadId) {
       return db
         .prepare("SELECT * FROM uploads WHERE owner=? AND id=?")
         .get(id, uploadId);
     },
+    documentTexts(id) {
+      return db
+        .prepare(
+          "SELECT id,name,extracted_text AS text,pages FROM uploads WHERE owner=? ORDER BY created",
+        )
+        .all(id);
+    },
     reset(id) {
       db.prepare("DELETE FROM uploads WHERE owner=?").run(id);
+      db.prepare("DELETE FROM receipts WHERE owner=?").run(id);
       return this.saveApplication(
         id,
         initialApplication(),
         "Demo application reset by you",
+        "RESET",
       );
     },
     once(id, key, input, action) {

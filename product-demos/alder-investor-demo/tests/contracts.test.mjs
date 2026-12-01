@@ -8,7 +8,7 @@ import {
 } from "../server/runtime.mjs";
 import { createStore } from "../server/store.mjs";
 
-test("Brain package uses only supported capabilities and two scoped draft writes", () => {
+test("Brain package uses supported READs and one scoped partial-draft WRITE", () => {
   const existing = {
     providerConfig: {
       generationModel: "existing-qualified-model",
@@ -21,10 +21,10 @@ test("Brain package uses only supported capabilities and two scoped draft writes
     deploymentId: "dep-alder",
     upstreamUrl: "https://alder-staging.example.test",
   });
-  assert.equal(draft.actionsConfig.actions.length, 7);
+  assert.equal(draft.actionsConfig.actions.length, 5);
   assert.deepEqual(
     actions.filter((a) => a.accessMode === "WRITE_ONLY").map((a) => a.name),
-    ["alder_prepare_application", "alder_update_contact"],
+    ["alder_update_application"],
   );
   assert.equal(
     draft.providerConfig.generationModel,
@@ -161,7 +161,7 @@ test("operation exceptions roll back both state and idempotency receipt", () => 
         throw new Error("failure");
       }),
     );
-    assert.equal(store.session(s.id).application.email, "alex@example.test");
+    assert.equal(store.session(s.id).application.email, "");
     assert.equal(
       store.once(s.id, "atomic-test", { one: 1 }, () => ({ worked: true }))
         .worked,

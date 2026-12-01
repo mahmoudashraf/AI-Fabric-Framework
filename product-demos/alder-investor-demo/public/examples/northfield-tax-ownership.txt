@@ -1,0 +1,25 @@
+NORTHFIELD - TAX, OWNERSHIP AND DRAFT PREFERENCES
+Fictional information for this independent demonstration only.
+
+Country of tax residence: United Kingdom
+Tax identification number: DEMO-TAX-4821
+FATCA classification: Active NFFE
+CRS classification: Active NFE
+VAT number: DEMO-VAT-4821
+
+Beneficial owner: Jordan Ellis
+Nationality: British
+Country of residence: United Kingdom
+Ownership: 100 percent
+Authorised signatory: Alex Morgan
+Signatory role: Director
+Signatory email: alex@example.test
+
+Draft fund preference: ALDER Private Credit II
+Currency: GBP
+Source of funds: Retained company earnings
+Investment horizon: 5-10 years
+
+The proposed commitment amount and income distribution preference have not been decided.
+These are draft preferences only, not suitability advice or an investment instruction.
+The applicant must personally review and confirm declarations. No signature is included.

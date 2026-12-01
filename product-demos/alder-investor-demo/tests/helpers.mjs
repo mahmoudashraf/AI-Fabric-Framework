@@ -1,5 +1,20 @@
 import { createApp } from "../server/app.mjs";
 import { createStore } from "../server/store.mjs";
+import { fields } from "../shared/application.mjs";
+
+export const completeValues = Object.fromEntries(
+  fields.map((f) => [
+    f.name,
+    f.options?.[0] ||
+      (f.type === "email"
+        ? "person@example.test"
+        : f.type === "date"
+          ? "2017-04-12"
+          : f.type === "number"
+            ? String(f.min + 1)
+            : `Synthetic ${f.label}`),
+  ]),
+);
 
 export const testEnv = {
   LOOMAI_RUNTIME_URL: "https://alder-staging-runtime.example.test",

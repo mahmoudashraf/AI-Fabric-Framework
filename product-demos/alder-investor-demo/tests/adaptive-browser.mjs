@@ -1,172 +1,132 @@
-import assert from "node:assert/strict";
-import { resolve } from "node:path";
-import { mkdirSync, writeFileSync } from "node:fs";
 import { chromium } from "playwright";
-import { fixture, testEnv } from "./helpers.mjs";
-
-let calls = 0,
-  base;
-const f = await fixture({
-  staticRoot: resolve("dist"),
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { fixture, completeValues } from "./helpers.mjs";
+import { fields } from "../shared/application.mjs";
+// Controlled provider transport tests UI/state integration, not model reasoning or live autonomy quality.
+let f;
+const writes = [];
+f = await fixture({
   transport: async (_url, options) => {
-    const request = JSON.parse(options.body);
     const claims = JSON.parse(
       Buffer.from(
         options.headers["X-AIFABRIC-RUNTIME-AUTHORIZATION"].split(".")[1],
         "base64url",
       ),
     );
-    const steps = [
-      {
-        action: "alder_prepare_application",
-        params: {},
-        answer:
-          "Your application draft is prepared. A current extract and your declaration confirmation remain.",
-      },
-      {
-        action: "alder_update_contact",
-        params: { email: "team@example.test" },
-        answer: "The requested contact email is saved to your draft.",
-      },
-      {
-        action: "alder_compare_funds",
-        params: {},
-        answer:
-          "The two approved synthetic guides are now compared. Open either source to inspect it.",
-      },
-    ];
-    const step = steps[calls++];
-    assert.ok(step, "Only three scripted transport responses are available.");
-    const receiver = await fetch(`${base}/api/internal/actions/execute`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-ALDER-INTERNAL-KEY": testEnv.ALDER_INTERNAL_KEY,
-      },
-      body: JSON.stringify({
-        actionId: step.action,
-        params: step.params,
-        idempotencyKey: options.headers["Idempotency-Key"],
-        trace: {
-          authContext: {
-            subjectId: claims.sub,
-            sessionId: claims.sessionId,
-            subjectType: claims.subjectType,
-            authMode: claims.authMode,
-            callerType: claims.callerType,
-            deploymentId: claims.deploymentId,
-            customerId: claims.customerId,
-            tenantId: claims.tenantId,
-            issuer: claims.iss,
-            expiresAt: claims.exp,
-            grantedScopes: claims.scopes,
-          },
-        },
-      }),
-    });
-    assert.equal(receiver.status, 200);
-    const result = await receiver.json();
+    const session = f.store.session(claims.sessionId);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    const result = await f.action(
+      session,
+      "alder_update_application",
+      completeValues,
+      { key: crypto.randomUUID() },
+    );
+    assert.equal(result.status, 200);
+    writes.push(result.data.data.receiptId);
     return Response.json({
       success: true,
       type: "ACTION_EXECUTED",
-      conversationId: request.conversationId,
-      answer: step.answer,
-      actions: [{ action: step.action, actionResult: result }],
+      conversationId: JSON.parse(options.body).conversationId,
+      answer:
+        "The draft fields are saved. Please review them in your forms and confirm your own declarations. <script>window.untrustedExecuted=true</script>",
     });
   },
 });
-base = f.base;
-const browser = await chromium.launch({ headless: true });
-const report = {
-  kind: "MOCK_RUNTIME_TRANSPORT_REAL_HTTP_RECEIVER_AND_UI",
-  realModelTest: false,
-  scenarios: [],
-};
-mkdirSync("verification", { recursive: true });
+const browser = await chromium.launch();
+const root = "verification/forms-controlled";
+mkdirSync(root, { recursive: true });
+const report = { realModelCalls: 0, controlledTransport: true, cases: [] };
 try {
-  const page = await browser.newPage({
-    viewport: { width: 1600, height: 1050 },
-  });
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(base);
-  await page
-    .getByRole("heading", { name: "Prepare our investor application" })
-    .waitFor();
-  await page
-    .getByRole("button", { name: "Prepare my application", exact: true })
-    .click();
-  await page
-    .getByText("Your application draft is prepared.", { exact: false })
-    .waitFor();
-  assert.equal(
-    await page.getByRole("dialog").count(),
-    0,
-    "AI completion must not obscure the newly composed workspace",
-  );
-  await page.getByRole("button", { name: "Review saved activity" }).click();
-  await page
-    .getByText("Application draft prepared by AI from existing records", {
-      exact: true,
-    })
-    .waitFor();
-  await page.getByRole("button", { name: "Close panel" }).click();
-  report.scenarios.push(
-    "Authorised tool execution -> real draft receipt -> main workspace stays visible",
-  );
-  await page
-    .getByRole("textbox", { name: "Ask your Smart Brain" })
-    .fill("Change the contact email to team@example.test");
-  await page
-    .getByRole("button", { name: "Send request to Smart Brain" })
-    .click();
-  await page.getByText("team@example.test", { exact: true }).waitFor();
-  report.scenarios.push(
-    "Requested draft change reflected from actual application backend",
-  );
-  await page
-    .getByRole("textbox", { name: "Ask your Smart Brain" })
-    .fill("Compare the two guides");
-  await page
-    .getByRole("button", { name: "Send request to Smart Brain" })
-    .click();
-  await page
-    .getByRole("heading", { name: "Compare the details that matter" })
-    .waitFor();
-  assert.equal(await page.getByRole("dialog").count(), 0);
-  report.scenarios.push(
-    "Successful typed workspace descriptor changes application into comparison",
-  );
-  await page.reload();
-  await page
-    .getByRole("heading", { name: "Compare the details that matter" })
-    .waitFor();
-  await page.getByRole("button", { name: "3 conversation turns" }).click();
-  await page
-    .getByText("The requested contact email is saved to your draft.", {
-      exact: true,
-    })
-    .waitFor();
-  report.scenarios.push(
-    "Conversation history retained on reload in the same owned session",
-  );
-  assert.deepEqual(errors, []);
-  assert.equal(calls, 3);
-  await page.getByRole("button", { name: "Close panel" }).click();
-  await page.screenshot({
-    path: "verification/adaptive-receiver-comparison.png",
-  });
-  report.passed = true;
-  console.log(JSON.stringify(report, null, 2));
-} catch (error) {
-  report.passed = false;
-  report.error = error.stack;
-  throw error;
+  for (const [width, height] of [
+    [1600, 1000],
+    [390, 844],
+  ]) {
+    const context = await browser.newContext({
+      viewport: { width, height },
+      reducedMotion: "reduce",
+    });
+    const page = await context.newPage();
+    await page.goto(f.base);
+    await page
+      .getByRole("heading", { name: "Corporate investor application" })
+      .waitFor();
+    await page
+      .getByRole("button", { name: "Activate AI experience", exact: true })
+      .click();
+    await page.getByRole("button", { name: "Add sample documents" }).click();
+    await page.locator(".document-row").nth(1).waitFor();
+    await page
+      .getByRole("button", {
+        name: "Complete my application from these documents",
+      })
+      .click();
+    await page.locator(".message.assistant").waitFor();
+    assert.equal(
+      await page.evaluate(() => window.untrustedExecuted),
+      undefined,
+    );
+    await page.evaluate(() => scrollTo(0, 0));
+    await page.screenshot({
+      path: `${root}/saved-ai-${width}.png`,
+      fullPage: true,
+    });
+    await page.getByRole("button", { name: /Return to forms/ }).click();
+    for (const section of [
+      "company",
+      "contact",
+      "tax",
+      "ownership",
+      "investment",
+    ]) {
+      await page
+        .locator(".form-tabs button")
+        .nth(
+          ["company", "contact", "tax", "ownership", "investment"].indexOf(
+            section,
+          ),
+        )
+        .click();
+      for (const field of fields.filter((f) => f.section === section))
+        assert.equal(
+          await page.locator(`[name="${field.name}"]`).inputValue(),
+          completeValues[field.name],
+          field.name,
+        );
+    }
+    await page.locator(".form-tabs button").last().click();
+    assert.equal(await page.getByRole("checkbox").isChecked(), false);
+    await page.getByRole("checkbox").check();
+    await page
+      .getByRole("button", { name: "Request demo review", exact: true })
+      .click();
+    await page
+      .getByRole("dialog")
+      .getByRole("button", { name: "Confirm request" })
+      .click();
+    await page
+      .getByRole("button", { name: "Review requested", exact: true })
+      .waitFor();
+    await page.reload();
+    await page.locator('[name="entity"]').waitFor();
+    assert.equal(
+      await page.locator('[name="entity"]').inputValue(),
+      completeValues.entity,
+    );
+    report.cases.push({
+      width,
+      allFieldsInForms: fields.length,
+      actualReceiverReceipt: true,
+      declarationStayedManual: true,
+      refreshPersistence: true,
+      escapedAnswer: true,
+    });
+    await context.close();
+  }
+  assert.equal(writes.length, 2);
+  writeFileSync(`${root}/report.json`, JSON.stringify(report, null, 2));
+  console.log(JSON.stringify(report));
 } finally {
-  writeFileSync(
-    "verification/adaptive-browser-report.json",
-    JSON.stringify(report, null, 2),
-  );
   await browser.close();
   await f.close();
 }

@@ -1,0 +1,213 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { fixture, completeValues } from "./helpers.mjs";
+import { fields, validatePatch } from "../shared/application.mjs";
+import { extractDocument } from "../server/extract-document.mjs";
+
+test("application starts genuinely empty; uploaded text is available only to its owner and does not prefill fields", async () => {
+  const f = await fixture();
+  try {
+    const a = await f.session(),
+      b = await f.session();
+    assert.equal(a.readiness.fields.completed, 0);
+    const body = readFileSync(
+      new URL(
+        "../public/examples/northfield-company-record.txt",
+        import.meta.url,
+      ),
+    );
+    const received = await f.request("/api/uploads/registry", {
+      method: "POST",
+      headers: {
+        ...a.headers,
+        "Content-Type": "text/plain",
+        "X-File-Name": "company.txt",
+      },
+      body,
+      raw: true,
+    });
+    assert.equal(received.status, 201);
+    assert.equal(received.data.readiness.fields.completed, 0);
+    const owned = await f.action(a, "alder_read_documents");
+    assert.equal(owned.data.data.documents.length, 1);
+    assert.ok(
+      owned.data.data.documents[0].text.includes(
+        "Northfield Family Office Ltd",
+      ),
+    );
+    assert.equal(owned.data.data.documentVerification, "UNVERIFIED");
+    assert.deepEqual(
+      (await f.action(b, "alder_read_documents")).data.data.documents,
+      [],
+    );
+    const injectedOwner = await f.action(b, "alder_read_documents", {
+      applicationId: a.application.id,
+    });
+    assert.equal(injectedOwner.status, 400);
+  } finally {
+    await f.close();
+  }
+});
+
+test("AI partial writes and manual section writes use the same persisted fields and real replay receipts", async () => {
+  const f = await fixture();
+  try {
+    const s = await f.session();
+    const first = await f.action(
+      s,
+      "alder_update_application",
+      { entity: "Northfield Family Office Ltd", registration: "DEMO-4821" },
+      { key: "ai-fields-1" },
+    );
+    const replay = await f.action(
+      s,
+      "alder_update_application",
+      { entity: "Northfield Family Office Ltd", registration: "DEMO-4821" },
+      { key: "ai-fields-1" },
+    );
+    assert.equal(first.status, 200);
+    assert.equal(first.data.data.receiptId, replay.data.data.receiptId);
+    assert.equal(replay.data.data.application.revision, 2);
+    assert.equal(first.data.data.application.fieldOrigins.entity.actor, "AI");
+    const manual = await f.request("/api/application/sections/company", {
+      method: "PATCH",
+      headers: s.headers,
+      body: { entity: "Name reviewed by user" },
+    });
+    assert.equal(manual.data.application.entity, "Name reviewed by user");
+    assert.equal(manual.data.application.registration, "DEMO-4821");
+    assert.equal(manual.data.application.fieldOrigins.entity.actor, "YOU");
+    const after = await f.action(s, "alder_read_application");
+    assert.equal(after.data.data.application.entity, "Name reviewed by user");
+    assert.equal(after.data.data.fieldSchema.length, fields.length);
+    assert.equal(
+      (await f.request("/api/workspace", { headers: s.headers })).data
+        .application.entity,
+      "Name reviewed by user",
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test("draft tool rejects privilege fields, foreign ownership, missing write scope and unexecutable values atomically", async () => {
+  const f = await fixture();
+  try {
+    const s = await f.session();
+    for (const params of [
+      { declarationsConfirmed: "true" },
+      { status: "APPROVED" },
+      { customerId: "foreign" },
+      { entity: "valid", signatoryEmail: "invalid" },
+      { ownershipPercent: "101" },
+      { incorporationDate: "2026-99-99" },
+      { currency: "invented" },
+      { commitmentAmount: "250,000 GBP" },
+      {},
+    ]) {
+      assert.equal(
+        (
+          await f.action(s, "alder_update_application", params, {
+            key: crypto.randomUUID(),
+          })
+        ).status,
+        400,
+      );
+      assert.equal(f.store.session(s.id).application.revision, 1);
+    }
+    for (const context of [
+      { customerId: "foreign" },
+      { tenantId: "foreign" },
+      { deploymentId: "foreign" },
+      { grantedScopes: ["alder:read"] },
+    ])
+      assert.equal(
+        (
+          await f.action(
+            s,
+            "alder_update_application",
+            { entity: "No" },
+            { context, key: crypto.randomUUID() },
+          )
+        ).status,
+        403,
+      );
+    assert.equal(
+      (
+        await f.request("/api/application/sections/company", {
+          method: "PATCH",
+          headers: s.headers,
+          body: { email: "x@example.test" },
+        })
+      ).status,
+      400,
+    );
+    assert.equal(
+      (
+        await f.request("/api/application/sections/company", {
+          method: "PATCH",
+          cookie: s.cookie,
+          body: { entity: "No" },
+        })
+      ).status,
+      403,
+    );
+    assert.equal(
+      (await f.action(s, "alder_update_application", completeValues)).status,
+      200,
+    );
+    assert.equal(
+      f.store.session(s.id).application.declarationsConfirmed,
+      false,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test("document preparation is bounded, rejects unreadable files and never silently truncates", async () => {
+  const pdf = await extractDocument(
+    readFileSync(
+      new URL(
+        "../public/examples/northfield-company-record.pdf",
+        import.meta.url,
+      ),
+    ),
+    "application/pdf",
+  );
+  assert.equal(pdf.pages, 1);
+  assert.ok(pdf.text.includes("Northfield Family Office Ltd"));
+  await assert.rejects(
+    extractDocument(Buffer.from([255, 254, 250]), "text/plain"),
+    /UTF-8/,
+  );
+  await assert.rejects(
+    extractDocument(Buffer.from(" "), "text/plain"),
+    /No readable text/,
+  );
+  await assert.rejects(
+    extractDocument(Buffer.from("A".repeat(30001)), "text/plain"),
+    /30,000/,
+  );
+  await assert.rejects(
+    extractDocument(Buffer.from("%PDF-invalid"), "application/pdf"),
+    /PDF/,
+  );
+  assert.equal(
+    (await extractDocument(Buffer.from("Fictional company text"), "text/plain"))
+      .text,
+    "Fictional company text",
+  );
+});
+
+test("field-level validation preserves optional unknown input by rejecting it rather than dropping it", () => {
+  assert.throws(
+    () => validatePatch({ entity: "Ok", unsupported: "hidden" }),
+    /cannot be changed/,
+  );
+  assert.deepEqual(validatePatch({ entity: " Company ", vatNumber: "" }), {
+    entity: "Company",
+    vatNumber: "",
+  });
+});

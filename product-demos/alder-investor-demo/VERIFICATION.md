@@ -1,5 +1,49 @@
 # ALDER Verification - 1 December 2026
 
+## Authorization Fix And Replacement Journey - Current Work
+
+This section supersedes the older recommendation-only authorization findings
+below. It does not reinterpret historical failed releases as passing.
+
+- Runtime/connector commit `6ef198c434d6ccbf38253c97b5153007d7ef35dd`, CI run
+  `46566724010`, immutable image digest
+  `sha256:1e1332ce6736122ed22d43e738122196bd87fba76c425af380c5181b6157d4d4`.
+  SDK remains 0.8.72. CI passed after retrying a Maven Central HTTP429 publish
+  failure; no test gate was skipped.
+- Defaults now allow 5000ms connection establishment, 10000ms connector authz
+  and 15000ms outer runtime authz. Both hops still deny on any failure.
+- 197 focused runtime/connector tests passed. Live fresh-JVM tests against the
+  new image passed 12/12 valid cold/warm checks. Cold inner calls took up to
+  4101ms. Eight changed-identity/scope/expiry cases explicitly denied.
+- A loopback-only temporary service that **always denies** forced a real
+  100ms authorization timeout on the canonical chat route. The result was
+  unsuccessful, `authorizationCheck.reason=TIMEOUT`, zero actions, and the
+  accurate “could not verify your access” answer. No model invocation occurred.
+- The real authorizer and normal limits were restored. A signed request for a
+  nonexistent end-user session still returned “Access denied by policy”, with
+  zero actions and no availability reclassification. Injection did not grant
+  access, alter any customer permissions or bypass certificate verification.
+- Staging Platform commit `4f4aa9b1fa7c9089d997bc82f39c07b2b0bb3eec` corrects
+  native Coolify start/stop/restart to POST. 57 focused tests and CI passed.
+  Normal release `rel-c166f12c` provisioned the new runtime and connector.
+  Its post-verification **failed** because the older manually wired private
+  demo has no frozen target-authority snapshot. That result is retained.
+  The replacement configuration uses the existing managed target authority /
+  operational-drain lifecycle; no verification bypass is introduced.
+
+Replacement UI: empty six-tab application, 32 editable fields (31 required),
+separate AI experience, bounded real PDF/TXT/Markdown extraction, shared saved
+fields and a scoped partial-draft WRITE tool. Local verification passed 26 API /
+contract tests and browser cases at 1600/1280/768/390px. Controlled provider
+transport cases at 1600/390px checked all 32 saved form values, manual-only
+declarations, refresh persistence and escaped answer text. These controlled cases
+are **not real-model qualification**. No inference occurred on navigation or
+upload. Current draft `drf-fda66446` is publish-ready (no errors; no-entity-types
+warning is expected because this demonstration uses READ tools, not indexed RAG).
+
+Hosted replacement rollout, model qualification and new recording are pending.
+The following sections describe the earlier adaptive-canvas demo only.
+
 ## Current Result
 
 The separate [staging demo](https://alder-investor-demo.46.224.145.148.sslip.io)
