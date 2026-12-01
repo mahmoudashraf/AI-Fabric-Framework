@@ -32,6 +32,14 @@ test("Brain package uses supported READs and one scoped partial-draft WRITE", ()
   );
   assert.deepEqual(draft.providerConfig.unrelatedSetting, { keep: true });
   assert.equal(draft.providerConfig.conversationalAutonomy.enabled, true);
+  assert.equal(
+    draft.providerConfig.conversationalAutonomy.maxCorrectionsPerSegment,
+    6,
+  );
+  assert.equal(
+    draft.providerConfig.conversationalAutonomy.maxConsecutiveNoProgress,
+    8,
+  );
   assert.equal(draft.securityConfig.publicRuntimeBootstrapEnabled, false);
   assert.equal(
     draft.securityConfig.privateRuntimeAcceptedAudiences,

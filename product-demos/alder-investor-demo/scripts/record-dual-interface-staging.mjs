@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
+import { assertDocumentedFields } from "../tests/sample-document-expectations.mjs";
 
 const base = "https://alder-investor-demo.46.224.145.148.sslip.io";
 if (process.env.ALDER_RECORD_LIVE !== "approved-staging-two-goals")
@@ -193,6 +194,7 @@ try {
   assert.equal(first.application.commitmentAmount, "");
   assert.equal(first.application.distributionPreference, "");
   assert.equal(first.application.declarationsConfirmed, false);
+  assertDocumentedFields(first.application);
   await page.screenshot({
     path: resolve(output, "03-real-missing-question.png"),
     fullPage: true,
@@ -214,6 +216,7 @@ try {
   assert.equal(completed.application.distributionPreference, "Reinvest income");
   assert.equal(completed.application.declarationsConfirmed, false);
   assert.equal(completed.readiness.investmentSubmitted, false);
+  assertDocumentedFields(completed.application);
   await page.screenshot({
     path: resolve(output, "04-real-completed-draft.png"),
     fullPage: true,
