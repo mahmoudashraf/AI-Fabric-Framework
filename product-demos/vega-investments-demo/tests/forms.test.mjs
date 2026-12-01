@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { fixture, completeValues } from "./helpers.mjs";
+import { fixture, completeValues, testEnv } from "./helpers.mjs";
 import { fields, validatePatch } from "../shared/application.mjs";
 import { extractDocument } from "../server/extract-document.mjs";
 
@@ -271,6 +271,28 @@ test("the new journey never resumes an older synthetic demo cookie", async () =>
   } finally {
     await f.close();
   }
+});
+
+test("a new Brain binding cannot resume the old runtime conversation cookie", async () => {
+  const f = await fixture({ env: { ...testEnv, VEGA_SESSION_COOKIE_NAME: "vega_session_production_v1" } });
+  try {
+    const old = f.store.createSession();
+    f.store.saveConversation(old.id, "old-runtime-conversation", [{ answer: "Historical conversation" }]);
+    const denied = await f.request("/api/workspace", { cookie: `vega_session_v2=${old.id}` });
+    assert.equal(denied.status, 401);
+    const admitted = await f.request("/api/session", { method: "POST", body: {}, cookie: `vega_session_v2=${old.id}` });
+    assert.equal(admitted.status, 200);
+    assert.ok(admitted.headers.get("set-cookie").startsWith("vega_session_production_v1="));
+    assert.equal(admitted.data.readiness.fields.completed, 0);
+    assert.deepEqual(admitted.data.messages, []);
+    assert.equal(f.store.session(old.id).conversation, "old-runtime-conversation");
+    const fresh = await f.session();
+    assert.equal((await f.request("/api/workspace", { cookie: fresh.cookie })).status, 200);
+  } finally { await f.close(); }
+});
+
+test("session cookie configuration cannot inject response headers", async () => {
+  await assert.rejects(() => fixture({ env: { ...testEnv, VEGA_SESSION_COOKIE_NAME: "bad; Path=/" } }), /valid server-owned/);
 });
 
 test("safe execution presentation comes from actual runtime metadata, not a configured-mode claim", async () => {

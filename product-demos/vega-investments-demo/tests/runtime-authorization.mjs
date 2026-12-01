@@ -7,11 +7,14 @@ import { runtimeConfiguration, runtimeHeaders } from "../server/runtime.mjs";
 const env = JSON.parse(readFileSync(0, "utf8")),
   config = runtimeConfiguration(env);
 const base = env.VEGA_PUBLIC_ORIGIN;
+const approved = process.env.VEGA_SECURITY_TARGET_FILE
+  ? JSON.parse(readFileSync(process.env.VEGA_SECURITY_TARGET_FILE, "utf8"))
+  : { deploymentId: "dep-9258e18b", customerId: "cus-15cb6129", tenantId: "ten-f41887a8" };
 if (
   base !== "https://vega-investments-demo.46.224.145.148.sslip.io" ||
-  config.deploymentId !== "dep-9258e18b" ||
-  config.customerId !== "cus-15cb6129" ||
-  config.tenantId !== "ten-f41887a8"
+  config.deploymentId !== approved.deploymentId ||
+  config.customerId !== approved.customerId ||
+  config.tenantId !== approved.tenantId
 )
   throw new Error("Exact isolated staging demo required");
 const victim = JSON.parse(
@@ -59,7 +62,7 @@ const admission = await fetch(base + "/api/session", {
 assert.equal(admission.status, 200);
 const cookie = admission.headers
   .getSetCookie()
-  .find((x) => x.startsWith("vega_session_v2="))
+  .find((x) => x.startsWith((env.VEGA_SESSION_COOKIE_NAME || "vega_session_v2") + "="))
   ?.split(";")[0];
 assert.ok(cookie);
 const attacker = { id: cookie.split("=")[1] },

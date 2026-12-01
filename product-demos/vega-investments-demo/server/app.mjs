@@ -24,8 +24,6 @@ const constantEquals = (a, b) =>
   timingSafeEqual(Buffer.from(a), Buffer.from(b));
 const fail = (status, message, code) =>
   Object.assign(new Error(message), { status, code });
-// The new journey starts a fresh session; old synthetic conversations remain untouched.
-const sessionCookie = "vega_session_v2";
 const exactKeys = (value, allowed) => {
   if (
     !value ||
@@ -42,6 +40,10 @@ export function createApp({
   transport = fetch,
   staticRoot = resolve("dist"),
 } = {}) {
+  // A new Brain binding can start fresh sessions without deleting old records.
+  const sessionCookie = env.VEGA_SESSION_COOKIE_NAME || "vega_session_v2";
+  if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(sessionCookie))
+    throw new Error("Use a valid server-owned session cookie name.");
   const app = express(),
     runtime = runtimeConfiguration(env),
     active = new Map(),

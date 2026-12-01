@@ -22,7 +22,7 @@ const admission = await context.request.post(base + "/api/session", {
 });
 assert.equal(admission.status(), 200);
 assert.equal((await admission.json()).readiness.fields.completed, 0);
-const ownCookie = (await context.cookies(base)).find(c => c.name === "vega_session_v2");
+const ownCookie = (await context.cookies(base)).find(c => c.name === (process.env.VEGA_SESSION_COOKIE_NAME || "vega_session_v2"));
 assert.ok(ownCookie);
 const started = Date.now();
 const report = { at: new Date().toISOString(), base, brand: demoName, realModel: true, viewport: { width: 430, height: 960 }, chapters: [], goals: [], formSections: [], errors: [] };
