@@ -49,6 +49,15 @@ try {
   }
   assert.deepEqual(errors, []);
   report.tests.push("All four working views render on hosted desktop/mobile without page errors, missing images or horizontal overflow");
+  const reset = await a.context.request.post(base + "/api/application/reset", {
+    headers: { Origin: base, "X-CSRF-Token": a.state.csrf }, data: { confirmed: true },
+  });
+  assert.equal(reset.status(), 200);
+  const clean = await reset.json();
+  assert.equal(clean.readiness.readyCount, 4);
+  assert.equal(clean.uploads.length, 0);
+  assert.equal(clean.messages.length, 0);
+  report.tests.push("Explicit owner reset restores the 4-of-6 starting point and removes only that session's uploads/history");
   report.passed = true;
 } catch (error) { report.passed = false; report.error = error.message; throw error; }
 finally {

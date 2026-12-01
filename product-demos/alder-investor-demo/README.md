@@ -6,12 +6,16 @@ data, suitability decisions, signatures, subscriptions or money movement.
 
 ## Current State
 
-The application is implemented and locally tested. After staging recovery on
-1 December 2026, the dedicated Brain `dep-9258e18b` was created under isolated
-customer `cus-15cb6129` / tenant `ten-f41887a8`. Draft `drf-71eafcc2` passes live
-Platform validation. Publication, hosted activation and real-model quality
-verification are still pending. Do not infer completion from fixture tests or
-visual mockups. Existing Brains and production are unchanged.
+The [separate staging demo](https://alder-investor-demo.46.224.145.148.sslip.io)
+is live behind a private access code. Dedicated Brain `dep-9258e18b`, customer
+`cus-15cb6129` / tenant `ten-f41887a8`, runs published version `ver-3e2d59d3`
+on Framework 0.8.72. Three real AI goals completed through Framework autonomy:
+draft preparation/validation, contact update, and sourced comparison with an
+actual UI switch. Explicit upload/declaration/review and hosted desktop/mobile
+and isolation checks passed. See [the presenter guide](DEMONSTRATION_GUIDE.md)
+and [verification notes](VERIFICATION.md), including the unclosed normal apply
+compatibility issue and the initial denied inference attempt. Existing Brains
+and production are unchanged; this is not a production rollout.
 
 ## Run
 
@@ -76,8 +80,8 @@ The backend uses short-lived signed private assertions (`END_USER`, verified
 deployment/customer/tenant/issuer/session and explicit scopes). It calls
 `POST /api/chat/me/conversations/{serverOwnedId}/messages` with an idempotency
 key. The staging Brain must have canonical conversation and autonomy support.
-The legacy `/query` endpoint is not a fallback. Local tests cover adapter
-requests; first live qualification still has to prove the exact hosted contract.
+The legacy `/query` endpoint is not a fallback. The real hosted run verified
+the signed-identity, canonical-history, Connector and receiver contract.
 
 AI presentation changes come **only** from successful action payloads with
 `schemaVersion=alder.workspace.v1` and one of five registered layouts. Prose,
@@ -118,19 +122,22 @@ require session, exact allowed origin and CSRF. Uploaded files are inert downloa
 not executable previews. Use only synthetic files; this is not a secure real-KYC
 document-processing product.
 
-## Staging Completion Checklist
+## Operator Setup And Resumption
 
-1. Wait for the existing staging host/API to recover. Do not resize, replace,
-   reboot or change paid infrastructure as part of this demo task.
+1. Check the existing staging host/API. Do not resize, replace, reboot or change
+   paid infrastructure as part of this demo task. Staging is recovered.
 2. Check capacity/quota and the actual existing customer owner, template,
    provider credentials and model allowance. Do not consume or change unrelated
-   Build with AI/dealership funding. No paid trial has run for ALDER.
+   Build with AI/dealership funding. The approved ALDER qualification allowance
+   is USD3; three successful model-backed goals have now run. Do not interpret
+   that approval as permission for an unlimited new qualification run.
 3. Host this separate app/backend on staging with a private access code and a
    writable SQLite volume. Build its image in CI/local trusted build, not on a
    customer-serving host. No new VM, paid database or bucket is required.
 4. Set the operator script environment using private material:
    `ALDER_STAGING_PLATFORM_URL`, `ALDER_CUSTOMER_ID`,
-   `ALDER_TEMPLATE_ID`, `ALDER_UPSTREAM_URL` (the new demo origin).
+   `ALDER_TEMPLATE_ID`, `ALDER_UPSTREAM_URL` (the new demo origin), and
+   `ALDER_SERVICE_SECRET_REF` (the generated owned deployment-secret reference).
    Authorize with `PLATFORM_API_KEY` only where that mode is enabled, or a private
    `ALDER_PLATFORM_SESSION_FILE` containing a normal staff-session cookie, its
    exact Platform `base` and authorized UI `origin`. Do not enable API-key auth
@@ -140,8 +147,10 @@ document-processing product.
    Local `data/staging/deployment.private.json` keeps the receipt for resumption.
    The script is prepared, not staging-qualified; reconcile unexpected schemas
    against the real API rather than weakening validation.
-6. Bind `ALDER_DEMO_INTERNAL_KEY` using normal deployment secret management and
-   the same value as the app's `ALDER_INTERNAL_KEY`. Bind the authorized provider
+6. Create `ALDER_INTERNAL_KEY` using the customer's normal Keys & secrets API,
+   then supply its generated customer-scoped reference as
+   `ALDER_SERVICE_SECRET_REF`. Use the same value as the app's `ALDER_INTERNAL_KEY`.
+   Do not use the restricted global managed-secret registry. Bind the authorized provider
    credentials. Preserve the template's actual qualified model/defaults unless a
    separately observed quality result justifies changes.
 7. Explicitly publish with `npm run brain:configure -- --publish`. Apply only
@@ -156,7 +165,16 @@ document-processing product.
 9. Run the live acceptance cases below, with real model/tool/receiver receipts,
    compare actual application state, and record spending/latency and failures.
 
-## Live Acceptance Cases Still Pending
+## Live Acceptance Coverage
+
+The recorded run passed cases 1-3, manual navigation/source inspection for 4,
+case 6 and hosted desktop/mobile/source inspection for 9. Cross-session upload
+access and browser trust-boundary checks passed on the hosted service. Known
+cross-conversation denial also passed against the real runtime. Actual saved
+execution receipts confirmed autonomy COMPLETE for all three goals and approved
+history on follow-ups. Other cases below remain a qualification checklist, not
+claims of additional paid model coverage; no live provider-failure injection,
+live interruption or exhaustive model security test was performed.
 
 1. Prepare from the signed-in profile, save one draft, show two real requirements.
 2. Update contact email, then ask a follow-up; retain new value and conversation.

@@ -1,68 +1,136 @@
 # ALDER Verification - 1 December 2026
 
-## Passed Locally
+## Current Result
 
-- `npm run build`: Vite production bundle built successfully.
-- `npm test`: 21 backend and contract tests passed, zero skipped.
-- `npm run test:browser`: 24 manual/offline/responsive scenarios and four
-  adaptive-receiver scenarios passed. Captured application, comparison,
-  documents and canvas at 1600x1050, 1280x900, 768x1024 and 390x844.
-- Browser checks observed no JavaScript page errors, missing image assets,
-  horizontal page overflow or overlap between the main scroll area and the
-  docked command component.
-- Session reload, draft contact saves, keyboard-contained document panels,
-  source inspection, actual upload/confirmation/review receipts and full-form
-  editing were exercised through the browser.
-- Backend tests include two known real demo sessions and an actual owned
-  uploaded document. Other-session reads and forged trusted-context combinations
-  fail; a successful owner read does not imply cross-owner access.
-- Connector calls require exact deployment/customer/tenant/issuer/subject/session,
-  expiry and action scope. Browser mutations separately require session, exact
-  origin and CSRF. Write replay returns the same receipt; changed payloads using
-  the same key fail. Failed atomic writes roll back state and receipt together.
-- API tests verify no available AI tool can confirm declarations or submit an
-  investment. Upload receipt is explicitly not compliance verification.
-- The typed-rendering test ignores narrative JSON, failed tool output, unknown
-  schemas, unregistered layouts and extra executable fields.
+The separate [staging demo](https://alder-investor-demo.46.224.145.148.sslip.io)
+is healthy behind its private access code. Three real-model goals completed,
+followed by the explicit upload/declaration/review journey. A real UI recording
+and screenshot-backed [presenter guide](DEMONSTRATION_GUIDE.md) are available.
 
-## Test Qualification Boundaries
+This is a staging demonstration, not a fully qualified investment product or a
+green normal Platform deployment. The native-start compatibility gap below
+remains open and its failed release records were not rewritten.
 
-The adaptive browser test uses a scripted runtime transport and invokes the real
-application receiver with the same verified-context shape as the Connector.
-It proves request shaping, real application writes, receipts, the descriptor
-handoff, view switching and history persistence. It does **not** run the LLM,
-Framework planner, real signed-assertion validator or deployed Connector.
+## Identified Deployment
 
-After staging recovery, normal staff-session authentication created dedicated
-customer `cus-15cb6129`, tenant `ten-f41887a8`, Brain `dep-9258e18b` and draft
-`drf-71eafcc2` through the ordinary APIs. First validation correctly rejected two
-`WRITE` access modes. They were corrected to the actual `WRITE_ONLY` contract;
-the next live validation was publish-ready, with only the expected warning for
-no indexed entity types. Failed and successful receipts are preserved privately.
-No Framework/Platform validator was changed. No publication, apply, new running
-container or real inference has yet occurred at this checkpoint.
+- Customer `cus-15cb6129`, tenant `ten-f41887a8`, Brain `dep-9258e18b`.
+- Draft `drf-71eafcc2`, published version `ver-3e2d59d3`.
+- Staging target `dtp-coolify-staging-behavior`, artifact `dsa-2b7be33f`.
+- Actual packaged SDK: `ai-fabric-core-0.8.72.jar`; autonomy classes confirmed.
+- Model: `gpt-5.4-mini-2026-03-17`, maximum output 2048 tokens. No Astra use.
+- App image: `ghcr.io/mahmoudashraf/alder-investor-demo:c3272348163689d5aad9ff6476cc3638c05888c9`.
+- [Image CI run 46560179444](https://github.com/mahmoudashraf/AI-Fabric-Framework/actions/runs/46560179444)
+  passed backend, build and browser gates before image publication.
+- Dedicated app `cyf9w4cl8mzwzhnl7vdasrko`, runtime
+  `boyrmsvjmc6k4izcskpymtty`, connector `pjaxyauzgh5a9cslnsrknmgv`,
+  PostgreSQL `mohqix4vazheufbrwqnxclra`. All native health checks passed.
+- The slim Node app uses the real Node HTTP health probe
+  `node /app/server/healthcheck.mjs`, not a disabled health check.
 
-The first browser attempt exposed the local Vite/API origin mismatch, which was
-fixed using an explicit allowed local origin, not disabled CSRF. It also exposed
-command-dock overlap; the main pane now has its own reserved scroll area. Harness
-fixes waited for the persisted checkbox update and actual image loading rather
-than treating asynchronous UI state as immediate. Subsequent full checks passed.
+## Real AI Acceptance
 
-## Pending On Staging Availability
+The successful recording contains three normal-speed requests, no scripted
+model replies and no direct provider calls from the demo application.
 
-- Host the isolated demo app with a private access code on the existing staging
-  infrastructure; no VM/capacity/billing change is approved or performed here.
-- Create the dedicated ALDER Brain, bind owned credentials, validate, publish,
-  apply the exact compatible runtime and observe hosted verification.
-- Read effective canonical conversations, autonomous policy, auth, model and
-  finite spending allowance. No paid ALDER inference has been submitted.
-- Run the real-model acceptance journeys listed in README, including actual
-  Connector calls, receiver receipts, cross-session conversation denial,
-  uncertain-write recovery and desktop/phone behavior.
-- Record model quality, completion/recovery reliability, token usage and costs.
+1. **Prepare from existing records**: 13.022 seconds end to end. Actual workflow
+   state COMPLETE; `alder_prepare_application` WRITE executed, then
+   `alder_validate_application` READ executed. Draft preparation receipt exists;
+   exactly the extract and declaration remained. No invented compliance approval.
+2. **Change contact and check remaining work**: 3.728 seconds. COMPLETE;
+   `alder_update_contact` WRITE executed. `team@example.test` was saved while the
+   remaining application fields were preserved. Approved prior history supplied
+   the still-missing requirements; no unnecessary clarification occurred.
+3. **Compare approved guides**: 6.716 seconds. COMPLETE;
+   `alder_compare_funds` READ executed. Successful typed result selected the
+   comparison workspace. Answer cited guide sections 4.2 and 5.1, did not invent
+   redemption dates/returns or recommend a fund. Original sources opened in UI.
 
-The owner has now confirmed staging is running. Its ordinary API is healthy;
-legacy operator API-key mode returned 401, while normal authorized staff login
-succeeded. Authentication was not relaxed. No existing Brain, production app,
-Platform/Framework code, shared secret or budget was modified.
-SQLite upload data, screenshots, browser reports and credentials remain ignored.
+Actual stored execution diagnostics confirmed `conversationalAutonomy.enabled`
+and ACTIVE_REQUEST on all three turns, plus COMPLETE workflow receipts. The
+public history endpoint intentionally excludes those diagnostics; its empty
+metadata is not proof that autonomy was skipped. No specialist team or
+multiagent qualification is claimed for this configuration.
+
+The same owned canonical conversation retained three completed presentations;
+the later turns used two and four approved history messages respectively.
+Backend activity separately proves the two AI writes and the subsequent user
+upload, declaration and review request. The review request is a demo record,
+not a Desk assignment, compliance decision, email or investment submission.
+
+## Hosted Security And UI Checks
+
+- An owner could download their actual uploaded canary. A different active
+  browser session received 404 for that known file and had an empty upload list.
+- Real runtime: owner read of the known canonical conversation returned 200;
+  another legitimately signed active session received 404 for that exact ID.
+- Missing CSRF, foreign Origin and an unauthenticated internal action call
+  returned 403. No authentication or ownership check was disabled to pass tests.
+- All four working views passed hosted 1600x1000 and 390x844 checks without
+  JavaScript page errors, missing image assets or horizontal page overflow.
+- The recorded explicit document upload and declaration enabled review; the
+  separate confirmation produced a real REVIEW_REQUESTED state and activity.
+
+## Local And CI Coverage
+
+- 21 backend/contract tests passed, zero skipped; production bundle built.
+- 24 local manual/offline/responsive browser scenarios and four adaptive-receiver
+  scenarios passed, including 1600, 1280, 768 and 390 pixel widths.
+- Scripted adaptive tests use a controlled runtime transport and a real HTTP
+  receiver. They are not counted as real-model acceptance.
+- Local tests cover exact trusted identity/scope binding, known cross-session
+  objects, idempotent write replay, changed-payload rejection, atomic rollback,
+  post-review invalidation, uploaded-file limits, inert downloads, rejected
+  executable UI payloads, and a simulated provider failure after a saved write.
+- The initial CI runner install failure was fixed by pinning supported Ubuntu
+  24.04; the browser gate was not skipped.
+
+## Failures Retained And Remaining Limits
+
+1. **Normal Platform apply compatibility is not closed.** On recovered Coolify
+   4.7.9, Platform sends GET for database/application start while the installed
+   API requires POST. Releases `rel-98f09dbf` and `rel-9e3690f3` failed with 405
+   and remain FAILED/SKIPPED. Only ALDER's new services were started using the
+   supported native POST API. Their actual rendered version, packaged SDK,
+   health and working API contract were verified independently. No fake apply
+   receipt, direct database status edit or broad Platform rollout was made.
+2. **Initial real request was denied before planning** at `rag:intent`. No
+   action executed. Subsequent direct and Connector authorization probes granted
+   the same valid session contract, and all three subsequent goals passed. A
+   cold-path connectivity/timeout explanation is plausible but not proven from
+   the retained logs. Do not claim this transient has a confirmed root-cause fix.
+3. The first Node app hosting attempt failed because Coolify's HTTP probe needed
+   missing curl/wget. A portable Node probe was added to the image and selected
+   through Coolify's supported command-health option. The next deployment passed.
+4. Only the approved three successful model goals were run, plus the denied
+   pre-planner attempt. This is not an exhaustive live model/consent/adversarial
+   evaluation. No live provider-failure or runtime interruption injection ran.
+5. USD3 was approved for this qualification. Other test caps were unchanged.
+   The normal team-authorized runtime has its provider-budget ledger disabled;
+   no exact token/invoice cost receipt is available for these calls. Do not
+   describe a guessed token estimate as a measured financial settlement. No
+   further paid qualification calls were made after the three successful goals.
+6. Guides are approved synthetic READ-tool sources, not indexed RAG. Uploaded
+   extracts are received and unverified, without OCR, malware scanning, S3 or
+   automatic indexing. No real identity/financial document should be uploaded.
+7. Stop waiting cancels the backend wait, not necessarily already admitted runtime
+   work. Active-request autonomy is not a durable background-job guarantee.
+
+## Recording
+
+- `verification/video-attempt-2/ALDER-live-walkthrough.mp4`: H.264/yuv420p,
+  1600x1000, 141.4 seconds, approximately 5.3 MB, fast-start metadata.
+- Three real AI goals, source inspection, mouse highlight, chapter captions,
+  manual upload/declaration/review, full form, documents and goal canvas.
+- No voiceover. The access-code entry was excluded from the export.
+- Full-file decode and local byte-range playback checks passed. Selected frames
+  were inspected; the final guide embeds three actual staging screenshots.
+- The failed earlier attempt is retained under ignored `verification/video/`;
+  it is not represented as the successful walkthrough.
+
+## Boundaries Preserved
+
+No production app, existing Brain, Framework source, shared provider credential,
+Build with AI budget, VM size, paid cloud capacity or recovered paused fleet was
+changed. The new demo uses only its own staging project, app, runtime, connector,
+database and volume. Private credentials and raw operator receipts remain outside
+Git. Video/test outputs stay ignored; only selected guide screenshots are tracked.

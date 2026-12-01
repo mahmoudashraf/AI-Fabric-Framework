@@ -12,6 +12,19 @@ conversation workflow. It can read approved sources, prepare a draft, update
 requested contact details and choose a registered workspace. It does not invent
 screens, execute browser code, approve compliance or submit investments.
 
+## Watch The Recorded Run
+
+[Play the real staging walkthrough](http://127.0.0.1:8767/player.html).
+The local player needs this Mac to remain awake. It is not a public phone link.
+The MP4 is `verification/video-attempt-2/ALDER-live-walkthrough.mp4`, 2 minutes
+21 seconds, H.264, 1600x1000. It has mouse highlights and chapter captions, not a
+voiceover. Login credentials were excluded from the exported recording.
+
+Chapter cues: 00:00 introduction; 00:06 preparation; 00:39 contact update;
+00:53 comparison; 01:22 upload and investor confirmation; 01:52 original views.
+The three AI requests ran at normal speed, approximately 13.0, 3.7 and 6.7 seconds.
+This is one successful observed run, not a guarantee of identical model output.
+
 ## Before The Meeting
 
 1. Open the [staging demo](https://alder-investor-demo.46.224.145.148.sslip.io).
@@ -28,6 +41,12 @@ screens, execute browser code, approve compliance or submit investments.
    fictional document, not a real company extract.
 7. Have the recording available as a fallback. Do not repeatedly resend a prompt
    while the Brain is working: one goal can involve several reads and writes.
+
+Operator note: the app and Brain runtime are live, but the normal Platform apply
+has an open Coolify GET-versus-POST start compatibility issue. Its two failed
+release records remain visible. ALDER's own services were started through the
+supported native API and independently verified. Do not present the Console's
+release status as green. See [verification notes](VERIFICATION.md).
 
 ## Opening: 30 Seconds
 
@@ -54,6 +73,8 @@ available through its profile READ action.
 Click **Review saved activity** to show the actual draft-save event, then close
 the panel. Say: "This is a real application write through an authorized tool,
 not just generated advice or a pretend checklist."
+
+![Real staging application after AI preparation](guide-assets/application.png)
 
 ## Act 2: Make A Requested Change And Check It
 
@@ -87,6 +108,8 @@ Say: "The question changed the working surface. The Brain selected a supported
 comparison component through a successful tool result. It did not generate
 arbitrary HTML or replace the application's security rules."
 
+![Real AI-selected sourced comparison](guide-assets/comparison.png)
+
 Optional extra AI prompt, only if time and the test allowance permit:
 
 > Show the application as a goal canvas, focused on what I need to do next.
@@ -108,6 +131,8 @@ call. Do not describe a manually selected view as an AI-selected result.
 Say: "The AI helps prepare the work. The investor still supplies the document
 and confirms declarations. This receipt is a review request in the demo, not
 compliance approval, an adviser assignment, an email or an investment order."
+
+![Actual review-request receipt state after explicit user confirmation](guide-assets/review.png)
 
 ## Act 5: Show That Forms And Sources Remain Available
 
