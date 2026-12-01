@@ -23,6 +23,36 @@ class CoolifyApiClientTest {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
+    @ParameterizedTest
+    @ValueSource(strings = {"start", "stop", "restart", "start-database", "stop-database", "restart-database"})
+    void lifecycleMutationsUseTheNativePostContractWithoutRetry(String operation) throws Exception {
+        var requests = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/", exchange -> {
+            requests.incrementAndGet();
+            assertThat(exchange.getRequestMethod()).isEqualTo("POST");
+            assertThat(exchange.getRequestURI().getPath()).isEqualTo("/api/v1/"
+                + (operation.endsWith("-database") ? "databases" : "applications") + "/owned/"
+                + operation.replace("-database", ""));
+            sendJson(exchange, 200, "{\"message\":\"Accepted\",\"deployment_uuid\":\"native-job\"}");
+        });
+        server.start();
+        try {
+            var client = new CoolifyApiClient(objectMapper);
+            var result = switch (operation) {
+                case "start" -> client.start(connection(server), "owned", false, false);
+                case "stop" -> client.stop(connection(server), "owned", false);
+                case "restart" -> client.restart(connection(server), "owned");
+                case "start-database" -> client.startDatabase(connection(server), "owned");
+                case "stop-database" -> client.stopDatabase(connection(server), "owned");
+                case "restart-database" -> client.restartDatabase(connection(server), "owned");
+                default -> throw new AssertionError("Unknown lifecycle operation");
+            };
+            assertThat(result.deploymentUuid()).isEqualTo("native-job");
+            assertThat(requests.get()).isEqualTo(1);
+        } finally { server.stop(0); }
+    }
+
     @Test
     void emptyCpuAffinityIsSentWhileAbsentAffinityIsNotManaged() {
         var client = new CoolifyApiClient(objectMapper);

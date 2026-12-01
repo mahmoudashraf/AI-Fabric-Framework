@@ -935,7 +935,7 @@ public class CoolifyApiClient {
     }
 
     private CoolifyActionResponse action(CoolifyConnection connection, String path) {
-        return action(connection, "GET", path);
+        return action(connection, "POST", path);
     }
 
     private CoolifyActionResponse action(CoolifyConnection connection, String method, String path) {
