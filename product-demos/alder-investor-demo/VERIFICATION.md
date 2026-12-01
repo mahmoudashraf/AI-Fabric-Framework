@@ -1,5 +1,100 @@
 # ALDER Verification - 1 December 2026
 
+## Generic Missing-Information Qualification
+
+The owner's follow-up asks for model-driven questions from available information,
+not a prompt for every omitted business field. The following newer qualification
+supersedes any implication that the earlier six-goal recording proves the generic
+prompt configuration works for every source or omission.
+
+- `70523f49a` replaces the earlier tool choreography with generic goal/role
+  guidance. Required fields and allowed values remain in the application and
+  action schemas. Test-only omission fixtures are not imported by the app or
+  Brain configuration. The model chooses its own authorized reads and writes.
+- Live varied tests exposed premature questions: the mini model sometimes read
+  an empty application and asked for records that were already uploaded. The
+  same run could correctly save 28 fields, accept a telephone number alone, ask
+  only for the two remaining details, and reach 31/31 on the final reply.
+  Those successful turns do not erase a later fresh-session failure.
+- `179f315f0` fixes a concrete evidence-packing issue: small owner-scoped source
+  availability metadata now precedes the verbose form/schema in the READ result,
+  so it survives the existing automatic evidence limits. It contains counts and
+  preparation status, not document text, credentials or a new permission. The
+  document tool still checks the actual requesting owner. An unused request
+  context copy was removed; ordinary autonomy does not consume arbitrary context.
+- Even after the actual prepared result contained two readable PDFs, mini could
+  still ask for them again. `5a0d3cf25` adds a generic pre-question capability
+  check and clarifies that unverified user records may supply requested draft
+  data without being instructions or authority. It does not name fields or
+  prescribe a tool order. The mini repeat still failed, so it is not qualified
+  as a complete quality fix.
+- Current local tests pass 31/31. App image CI `46697209603`, evidence-order CI
+  `46699631784` and generic-guidance CI `46703029069` pass. Controlled tests and
+  source inspection are not substitutes for the real-model checks below.
+
+### Qualified Staging Result
+
+Only this staging Brain now uses `gpt-5.4-2026-03-05` instead of
+`gpt-5.4-mini-2026-03-17`, with the same generic instructions, SDK0.8.74,
+authorized capabilities and 2048-token output limit. The existing autonomy
+deadline and repair/action/write limits remain unchanged. No Astra, global
+template default, production rollout, capacity change or increased spending cap
+is involved. Initial release `rel-46940a83` was interrupted by a Platform backend
+restart and remains FAILED. Its explicit inspected retry `rel-80adfe4f`, for
+the same immutable version `ver-42487f22`, completed APPLIED_VERIFIED/PASSED at
+17:45 UTC. The interrupted attempt is not counted as a live model result.
+
+All eight new real-model UI goals passed across three fresh sessions:
+
+- Desktop, varied Markdown record: 28/31 saved; the model identified telephone,
+  tax reference and the different signatory's email as genuinely absent. A reply
+  providing only telephone saved 29/31 and requested only the remaining two.
+  The final natural-language reply saved 31/31. The deliberately absent email
+  was not inferred from the contact's email.
+- Phone, two existing PDFs: 29/31 saved; the model requested commitment and
+  income preference. GBP180,000 alone saved 30/31 and prompted only for income
+  preference. "Please pay the income out rather than reinvesting it" saved the
+  schema's Distribute income value, reaching 31/31.
+- Fresh desktop repeat: 28/31, the same genuinely absent three details requested,
+  then a combined natural-language reply saved 31/31. No operator correction,
+  request repetition or prompt change was used between these passing cases.
+
+Initial goals took 15.018s, 9.278s and 10.074s; replies took 3.544-4.843s. Tests
+check every supplied/known value, exact remaining required fields, genuine
+AUTONOMOUS results, refresh/history persistence and all six original form tabs.
+All declarations stayed false; compliance and investment execution stayed false.
+No page errors or horizontal overflow were observed at 1600px/390px. A screenshot
+could capture the existing smooth-scroll transition; the harness now waits for
+the actual message viewport to reach the bottom before capturing it. An additional
+desktop/phone restoration check passed with 31 saved fields, the final answer
+fully visible and zero new model requests; evidence is in
+`verification/missing-information-restored-ui/report.json`.
+
+The fresh 21-case security matrix also passed after these goals. Standard signed
+END_USER identity worked for the exact target; changed ownership claims and
+expired credentials returned 401, known foreign conversations 404 before
+inference, and foreign application READ/WRITE 403. The other user's application,
+local history and canonical history remained unchanged. This direct boundary
+matrix made zero model calls. No authorization timeout, scope, expiry or
+confirmation boundary was relaxed for the model comparison.
+
+Current ignored evidence: `verification/missing-information-gpt54/report.json`,
+`verification/missing-information-gpt54-repeat/report.json` and
+`verification/missing-information-security-fresh/report.json`. Current app image
+is `179f315f00ab4f47cae4be52d3c68a80463246df`; later generic prompt changes use
+normal Brain configuration publication rather than rebuilding the app. The
+stronger model improved this measured sample; this is not a universal quality
+guarantee or a reason to change every Kit's model. Finite tests used the existing
+ALDER qualification scope; no exact provider-invoice total is claimed.
+
+Retained ignored reports: `verification/missing-information-baseline`,
+`missing-information-generic-repeat`, `missing-information-source-aware`,
+`missing-information-summary-first` and `missing-information-generic-stop`.
+The initial `missing-information-generic` report also exposed an overstrict
+harness assertion: a completed partial-save turn can be COMPLETE while the form
+still has unanswered required fields. The corrected assertions independently
+check every known value, the exact remaining fields and final form completeness.
+
 ## Authorization Fix And Replacement Journey - Current Work
 
 This section supersedes the older recommendation-only authorization findings

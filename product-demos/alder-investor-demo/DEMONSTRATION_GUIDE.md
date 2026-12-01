@@ -51,6 +51,32 @@ but omits contact, tax or signatory details. Check the actual saved values after
 each reply; a statement that information was saved is not sufficient proof.
 Declarations, compliance and financial actions retain their separate boundaries.
 
+### Observed Generic Questions And Partial Answers
+
+The current staging configuration passed eight real UI goals across three fresh
+sessions using GPT-5.4 and Framework0.8.74. Only this demo Brain's model changed;
+the comparison kept the same generic prompts, actions, token limit and security.
+The mini model sometimes prematurely requested existing records, so the earlier
+recording alone is not proof of this broader generic-question qualification.
+
+In one varied fictional record, investment choices were present but telephone,
+tax reference and a different signatory's email were absent. The AI saved 28/31
+fields and identified those actual gaps without a field-specific prompt:
+
+![Actual generic missing-information result](guide-assets/generic-missing-details.png)
+
+The applicant replied only `My contact telephone is +44 20 0000 9632.` The AI
+saved it, preserved the other values and requested only the two remaining items:
+
+![Actual partial answer saved, with only the remaining details requested](guide-assets/generic-partial-answer.png)
+
+Replying with the tax reference and signatory email completed 31/31 fields.
+The two original PDFs also passed with split answers: `The proposed commitment
+is GBP 180,000.` saved 30/31; `Please pay the income out rather than reinvesting
+it.` then completed the draft. Neither journey authorised declarations,
+compliance approval or financial execution. See `VERIFICATION.md` for the
+retained failures, fresh repeat and 21-case security result.
+
 ![Real autonomous preparation and the applicant's missing decisions](guide-assets/ai-preparation.png)
 
 ![The same original forms, now populated with saved application data](guide-assets/saved-forms.png)
@@ -70,10 +96,12 @@ It includes the actual model calls, all form sections, a persisted manual edit
 and the separate manual final check. It has no narration; the shared phone URL
 is temporary, not permanent hosting. See `VERIFICATION.md` for exact receipts.
 
-[Watch the replacement walkthrough](https://tools-williams-highest-manual.trycloudflare.com/player.html).
+[Watch the replacement walkthrough](https://drop-buffalo-club-indexes.trycloudflare.com/player.html).
 This temporary link is unlisted, not authenticated. It works while the host Mac
 remains awake/online and the gallery/tunnel run; restarting the tunnel changes it.
 Only fictional demo data is included. Phone and desktop playback/seek were tested.
+The recording precedes the generic-prompt/model comparison above; it has not
+been relabelled as a recording of those newer tests.
 
 ## What Actually Runs
 

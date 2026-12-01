@@ -160,6 +160,13 @@ try {
       assert.equal(actual.readiness.complianceApproved, false);
       assert.equal(actual.readiness.investmentSubmitted, false);
       await page.locator(".message.assistant").nth(index).waitFor();
+      await page.waitForFunction(() => {
+        const messages = document.querySelector(".messages");
+        return (
+          messages &&
+          messages.scrollHeight - messages.clientHeight - messages.scrollTop < 2
+        );
+      });
       assert.equal(
         await page.evaluate(
           () => document.documentElement.scrollWidth > innerWidth + 1,
