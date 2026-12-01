@@ -26,7 +26,9 @@ const report = {
     "Target-scoped private RPA1 END_USER -> canonical conversation -> scoped receiver",
   tests: [],
 };
-mkdirSync("verification/forms-runtime-auth", { recursive: true });
+const output =
+  process.env.ALDER_SECURITY_OUTPUT || "verification/forms-runtime-auth";
+mkdirSync(output, { recursive: true });
 async function request(url, method = "GET", body, headers = {}) {
   const response = await fetch(url, {
     method,
@@ -248,14 +250,18 @@ const victimControlAfter = await request(
   runtimeHeaders(config, { id: victim.sessionId }),
 );
 assert.equal(victimControlAfter.status, 200);
-assert.deepEqual(victimControlAfter.data, victimControlBefore.data);
+const { authContext: beforeAuth, ...beforeHistory } = victimControlBefore.data;
+const { authContext: afterAuth, ...afterHistory } = victimControlAfter.data;
+assert.deepEqual(afterHistory, beforeHistory);
+// Each read has a freshly signed token; its expiry is not stored conversation state.
+const { expiresAt: beforeExpiry, ...beforeClaims } = beforeAuth;
+const { expiresAt: afterExpiry, ...afterClaims } = afterAuth;
+assert.ok(Date.parse(beforeExpiry) && Date.parse(afterExpiry));
+assert.deepEqual(afterClaims, beforeClaims);
 report.tests.push({
   name: "Victim application, local history and canonical conversation remain unchanged",
   passed: true,
 });
 report.passed = true;
-writeFileSync(
-  "verification/forms-runtime-auth/report.json",
-  JSON.stringify(report, null, 2),
-);
+writeFileSync(`${output}/report.json`, JSON.stringify(report, null, 2));
 console.log(JSON.stringify(report, null, 2));

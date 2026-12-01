@@ -35,15 +35,45 @@ below. It does not reinterpret historical failed releases as passing.
 
 Replacement UI: empty six-tab application, 32 editable fields (31 required),
 separate AI experience, bounded real PDF/TXT/Markdown extraction, shared saved
-fields and a scoped partial-draft WRITE tool. Local verification passed 26 API /
-contract tests and browser cases at 1600/1280/768/390px. Controlled provider
-transport cases at 1600/390px checked all 32 saved form values, manual-only
-declarations, refresh persistence and escaped answer text. These controlled cases
-are **not real-model qualification**. No inference occurred on navigation or
-upload. Current draft `drf-fda66446` is publish-ready (no errors; no-entity-types
-warning is expected because this demonstration uses READ tools, not indexed RAG).
+fields and a scoped partial-draft WRITE tool. Serving app source `51861ac99`,
+version `ver-0abaf4ad`, normal Platform release `rel-3dbb91ad` passed apply and
+verification. The app uses the frozen target's private authority, not manually
+invented administrator chat credentials. It starts new sessions with distinct
+application UUIDs; old demonstration cookies are not resumed.
 
-Hosted replacement rollout, model qualification and new recording are pending.
+Current repeated checks passed 29 API/contract tests, local browser cases at
+1600/1280/768/390px, controlled provider transport at 1600/390px and hosted
+desktop/phone checks. They cover all 32 saved inputs, manual declarations,
+refresh persistence, actual PDF preparation, CSRF/Origin enforcement, no automatic
+inference and cross-session isolation. Controlled replies are **not model quality**.
+
+Two real-model attempts on SDK 0.8.72 failed qualification. The first stopped
+after a READ with zero saved fields. The next read both documents and genuinely
+saved 29/31 required fields, then failed structured completion with `NO_JSON_FOUND`.
+The successful write and its receipt remained intact. Neither recording is
+presented as a successful replacement walkthrough.
+
+The generic runtime ingress fix `d0a47199f` binds verified customer, tenant and
+Brain claims to configured target ownership, including correctly signed foreign
+claims. Runtime CI `46576496649` passed. Both live 21-check security matrices
+passed: foreign ingress claims 401, known other-user conversations 404 before
+inference, known other-user application reads/writes 403, protected fields 400,
+and owned writes 200. Victim application and conversation content stayed unchanged.
+The expiry of the fresh caller token is excluded from stored-history comparison;
+all other claims and history remain checked. Release `rel-53153001` is still
+awaiting native health completion at this checkpoint, not marked verified early.
+
+Framework candidate 0.8.74 (`4f07e88b`) connects existing provider-native JSON
+output to the shared workflow planner and keeps repair instructions out of its
+customer message. Failure injection passed several malformed decisions, one
+governed write and a malformed completion, followed by model repair with one
+write total. Broader local core/chat/provider suites passed; full public CI is
+pending. Three paid-provider tests are intentionally disabled without credentials.
+Prepared ALDER version `ver-6f8caf2a` allows six corrections per segment and eight
+consecutive no-progress decisions. Publication is not application: it has not yet
+been deployed. Live multi-user quality qualification and the new recording remain
+open until that immutable framework/runtime release is available.
+
 The following sections describe the earlier adaptive-canvas demo only.
 
 ## Current Result

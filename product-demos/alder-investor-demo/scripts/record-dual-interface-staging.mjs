@@ -121,7 +121,13 @@ try {
     .waitFor();
   await page.evaluate(() => document.fonts.ready);
   report.trimStartSeconds = (Date.now() - started) / 1000;
-  await page.evaluate(() => {
+  const installRecordingOverlay = function installRecordingOverlay() {
+    if (!document.body) {
+      document.addEventListener("DOMContentLoaded", installRecordingOverlay, {
+        once: true,
+      });
+      return;
+    }
     const style = document.createElement("style");
     style.textContent =
       "#record-cursor{position:fixed;width:30px;height:30px;border:2px solid #119d85;background:#119d8522;border-radius:50%;pointer-events:none;z-index:10000;transform:translate(-50%,-50%);transition:width .12s,height .12s}#record-chapter{position:fixed;top:15px;left:50%;transform:translateX(-50%);max-width:690px;padding:10px 18px;background:#173e32;color:#fff;border-radius:5px;font:550 14px Inter,sans-serif;z-index:9999;pointer-events:none;box-shadow:0 3px 12px #0002}";
@@ -144,7 +150,9 @@ try {
       cursor.style.width = "30px";
       cursor.style.height = "30px";
     });
-  });
+  };
+  await context.addInitScript(installRecordingOverlay);
+  await page.evaluate(installRecordingOverlay);
   assert.equal((await snapshot()).readiness.fields.completed, 0);
   await caption(
     "1. A familiar portal: six tabs and an empty corporate application",
@@ -243,13 +251,13 @@ try {
   await pause(3000);
   await page.reload();
   await page.locator('[name="entity"]').waitFor();
-  // Recording overlays are page-local; reinstalling them after refresh would add no evidence.
   await click(page.locator(".form-tabs button").nth(1));
   assert.equal(
     await page.locator('[name="email"]').inputValue(),
     "operations@example.test",
   );
   await pause(3500);
+  await caption("8. Final declarations stay with the user, not the AI");
   await click(page.locator(".form-tabs button").last());
   assert.equal(await page.getByRole("checkbox").isChecked(), false);
   await click(page.getByRole("checkbox"));

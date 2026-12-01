@@ -45,5 +45,44 @@ An investor has an existing corporate application with many inputs. They switch 
 - Text PDFs, UTF-8 TXT and Markdown are supported: 5 MB per file, 20 PDF pages, 30,000 extracted characters per file, 60,000 combined characters and ten files per session. Scanned/encrypted/unreadable PDFs show a preparation error instead of invented extraction. No OCR is claimed.
 - One PDF preparation runs at a time. Live AI requests are bounded; opening, restoring, uploading and polling never invoke inference.
 - **Stop waiting** stops the HTTP wait, not a promise to roll back a completed save. Refresh the saved draft before retrying.
-- Company, tenant, deployment, issuer, end-user session, expiry and scopes are checked by the receiver. Another session cannot fetch these documents or select this application through model parameters.
+- Customer, tenant, deployment, issuer, end-user session, expiry and scopes are checked by the receiver. Another session cannot fetch these documents or select this application through model parameters.
 - See `VERIFICATION.md` for actual test and release evidence. Source code, controlled transport tests and this script are not proof of live model quality.
+
+## Autonomy And Recovery
+
+The LLM chooses the next authorised READ or draft WRITE, sees its real result,
+then decides again. The application does not impose an onboarding tool sequence
+or interpret the customer's words with keyword matching. The framework supplies
+the current goal, approved history, tool contracts, actual observations and
+structured validation feedback.
+
+Malformed decisions are returned to the model for correction within the published
+limits. The prepared configuration allows six corrections per segment, eight
+consecutive no-progress decisions and a 120-second active-turn deadline. Native
+JSON output assists providers that support it; it does not decide business facts
+or grant permissions. These are finite recovery ceilings, not guaranteed success.
+
+A failed explanation after a save does not undo the saved data or authorise
+replaying the write. Inspect the actual saved-field counter and activity before
+retrying. Genuine missing business decisions remain questions for the applicant.
+Ownership, required executable inputs, consent, expiry and budget checks remain
+hard boundaries regardless of how many repair attempts are available.
+
+## Standard Brain Authentication
+
+The browser holds only an opaque HttpOnly demo session. The application backend
+creates a short-lived signed `RPA1` END_USER assertion using the Brain target's
+frozen private authority. It calls the normal canonical conversation endpoint,
+not an administrator or provider API. Runtime ingress checks signature, expiry,
+issuer, audience and configured customer/tenant/Brain ownership. Conversation
+ownership is checked before a foreign message could reach the model.
+
+The connector preserves the verified context. The business API independently
+checks the actual session, application ownership and READ/draft-WRITE scope,
+then commits an allowed update and its receipt atomically. Knowing another
+application or conversation ID grants no access.
+
+The access-code admission is intentionally synthetic, not production SSO. A real
+integration replaces admission with the application's authenticated user and
+issues the same standard scoped Brain context. Backend signing material and
+provider credentials never belong in the browser.
