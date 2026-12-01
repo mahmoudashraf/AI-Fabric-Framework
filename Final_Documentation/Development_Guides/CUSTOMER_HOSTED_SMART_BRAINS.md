@@ -168,6 +168,17 @@ Base: `/api/deployments/{brainId}/customer-hosted`.
 - `POST /targets/{targetId}/verify`: bounded read-only connection checks;
   records genuine verification, never inference or a business write.
 
+Console document operations reuse
+`/api/deployments/{brainId}/targets/{targetId}/releases/{releaseId}/document-knowledge`:
+`GET/POST /uploads`, `POST /discover`, `GET/POST /sources`,
+`GET /sources/{sourceId}/preview`, `POST /sources/{sourceId}/index` and
+`POST /retrieval-proof`, plus the existing preparation/evaluation/reconciliation
+commands. Mutations retain their documented idempotency requirements. Console
+authenticates the operator and issues only the operation's scoped target
+assertion server-side; the browser never receives the runtime's private keys.
+The runtime independently checks caller identity, dataset/source audience and
+operation scopes. These are not public upload endpoints or a general URL proxy.
+
 ## Implementation Owners
 
 - Backend: `deployment/customerhosted`, existing authority snapshots, target

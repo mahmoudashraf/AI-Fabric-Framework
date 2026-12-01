@@ -22851,3 +22851,34 @@ backend, keep both failed stage folders and normal oldaa676567 healthy service.
   Missingfilters/errorcodesremainrealtestfailures. No acceptancegate/prodmodel
   change/newAstraproductioncalls. Preserveunrelateddirtyfiles and failedproofs.
 
+
+### Customer-Hosted Console Documents - 2026-12-01 Complete
+
+- Console document operations now support exact verified customer-hosted
+  target/releases through the public-DNS-pinned, path-bounded transport. Normal
+  customer/delegation/role, frozen ownership/authority and document audience
+  checks remain. General remote chat/connector/admin proxies are NOT enabled.
+- Backend `7f57eda2ce0b56df29122c149f66e6fb1e686bdd` and UI
+  `ef9ae8906370a17a48213f3a92466fa42705f868` are live/healthy on staging and
+  production. Native jobs, digests, unchanged environment values/limits and
+  normal sign-in/target link/mobile checks passed. Expanded export CI46704731163
+  passed, including exact document-handle validation before publication.
+- Fresh local Docker download -> Console upload -> explicit approval -> preview
+  -> ACTIVE v1 -> actual sourced model answer PASS: GBP173, 43h, Saturday
+  10:20-14:40. Runtime restart preserved file/index/history and another sourced
+  answer. Foreign owner/tenant/Brain, missing scopes/dataset and cross-customer
+  Console source/upload/index denials passed without changing the active source.
+- Qualified runtime source `ef9ae8906`, SDK74, digest `sha256:5e26674e8ca06aa34cfcc0fe53ff4aef824d881658093bc42b724df0e71ed1d8`;
+  catalogue staging `dsa-d0b16ddb`, production `dsa-a46e3a0e`. No existing Brain
+  rollout or publisher-default change: staging74/production72 preserved. New
+  uploads require a compatible bundle AND matching published SDK74 version.
+- Actual indexing/vector workers run inside the runtime; PostgreSQL work queue
+  and local Lucene volumes persist. No extra source-sync runner is needed for
+  documents. S3 sources remain read-only and use direct storage upload followed
+  by Console discovery/indexing; this acceptance used a mounted TXT document.
+- All task-owned local services/tunnel stopped, volumes/private receipts kept
+  under `~/.codex/private/loomai-customer-indexing-20261201/`. Existing dealership
+  local service and concurrent ALDER work untouched. Production old rows/apps
+  unchanged; staging only separate ALDER Brain metadata changed. Full proof and
+  limitations: `verification-support/customer-hosted-export/README.md` and
+  `Final_Documentation/Development_Guides/CUSTOMER_HOSTED_SMART_BRAINS.md`.

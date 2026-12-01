@@ -93,6 +93,40 @@ administration. S3 sources retain read-only runtime credentials and their existi
 direct-upload -> Console discovery/indexing workflow. No framework library
 source, general chat proxy, server size or existing Brain container was changed.
 
+### Hosted Extension Release
+
+The backend `7f57eda2ce0b56df29122c149f66e6fb1e686bdd` and UI
+`ef9ae8906370a17a48213f3a92466fa42705f868` are now deployed on staging and
+production. Native deployment jobs finished; actual OCI revisions, registry
+digests, container health and HTTPS responses matched. Normal staff sign-in and
+the exact target/release-preserving Manage documents link passed desktop and
+390px checks in both environments, without triggering an external operation.
+This hosted entry-point check is separate from the full local customer-session
+upload/index/chat proof above; it is not a second hosted customer-data ingestion.
+
+The qualified SDK74 runtime image is available as `dsa-d0b16ddb` on staging and
+`dsa-a46e3a0e` in production. Image/version compatibility remains enforced.
+Existing exported installations are not automatically upgraded. Publication
+defaults were preserved (staging SDK74, production SDK72); using the new upload
+image requires a matching published SDK74 version. This release did not silently
+raise the production publication default or replace a customer's SDK72 runtime.
+
+All environment values and Console/backend resource limits/placement were
+preserved. Production comparisons found no changes in the 62 pre-existing Brain
+rows, 291 drafts, 227 immutable versions or 26 non-Console applications. Staging
+found only the separate concurrent ALDER Brain `dep-9258e18b` changing; its
+original drafts/immutable versions and all non-Console app placements matched.
+That deployment was not mutated by this feature's scripts.
+
+The final [expanded export regression](https://github.com/mahmoudashraf/AI-Fabric-Framework/actions/runs/46704731163),
+[backend publication](https://github.com/mahmoudashraf/AI-Fabric-Framework/actions/runs/46703503136)
+and [document-storage regression](https://github.com/mahmoudashraf/AI-Fabric-Framework/actions/runs/46701776649)
+passed. Only this task's local runtime, connector, test database, control
+backend/UI and temporary HTTPS tunnel were stopped afterward. Named volumes and
+private receipts were retained; the unrelated local dealership service remains
+running. Temporary test origins are now offline; recorded verification is
+point-in-time evidence, not a claim of continued availability.
+
 ## Local Docker Proof
 
 Real authenticated customer accounts and a PostgreSQL control-plane database
