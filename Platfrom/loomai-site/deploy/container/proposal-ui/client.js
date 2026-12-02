@@ -1,5 +1,6 @@
 import { renderPresentation } from './presentation.js';
 import { renderPartnership } from './partnership.js';
+import { renderPortalExperience } from './portal-experience.js';
 
 (() => {
   'use strict';
@@ -112,6 +113,9 @@ import { renderPartnership } from './partnership.js';
   }
 
   function clearProtectedContent() {
+    for (const video of presentation.querySelectorAll('video')) {
+      video.pause(); video.removeAttribute('src'); video.load();
+    }
     closeContact(false);
     downloadController?.abort();
     downloadController = null;
@@ -264,7 +268,7 @@ import { renderPartnership } from './partnership.js';
     addNavigation('proposal-public-demo', 'LoomAI in action', index++);
     addNavigation('proposal-next-conversation', 'Talk with Mo', index);
     downloadButton.hidden = content.downloadAvailable !== true;
-    const presentationRenderer = new Map([['buying-workspace-v1', renderPresentation], ['partnership-v1', renderPartnership]]).get(content.presentation?.layout);
+    const presentationRenderer = new Map([['buying-workspace-v1', renderPresentation], ['partnership-v1', renderPartnership], ['portal-experience-v1', renderPortalExperience]]).get(content.presentation?.layout);
     if (presentationRenderer) {
       presentationRenderer(presentation, content.presentation, {
         openContact,

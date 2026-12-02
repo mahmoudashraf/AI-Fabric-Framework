@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import { mediaNamePattern, serveProposalMedia } from './proposal-media.mjs'
 
 const cookieToken = /^[A-Za-z0-9_-]{32,128}$/
 const assets = new Map([['client.js','text/javascript; charset=utf-8'],['presentation.js','text/javascript; charset=utf-8'],['partnership.js','text/javascript; charset=utf-8'],['profile-access.js','text/javascript; charset=utf-8'],['profile-access.css','text/css; charset=utf-8'],['styles.css','text/css; charset=utf-8'],['presentation.css','text/css; charset=utf-8'],['integration.css','text/css; charset=utf-8'],['partnership.css','text/css; charset=utf-8']])
@@ -10,10 +11,12 @@ const protectedHeaders = {
   'X-Robots-Tag': 'noindex, nofollow, noarchive',
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
-  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src https://calendly.com https://www.youtube-nocookie.com; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'",
+  'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; media-src 'self'; frame-src https://calendly.com https://www.youtube-nocookie.com; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'",
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
   'Cross-Origin-Opener-Policy': 'same-origin',
 }
+assets.set('portal-experience.js', 'text/javascript; charset=utf-8')
+assets.set('portal-experience.css', 'text/css; charset=utf-8')
 
 function json(response, status, value, extra = {}) {
   response.writeHead(status, { ...protectedHeaders, 'Content-Type': 'application/json; charset=utf-8', ...extra })
@@ -44,6 +47,7 @@ export function createProposalGateway({
   origin = process.env.CUSTOMER_PROPOSALS_ORIGIN || 'https://loomai.pro',
   fetchImpl = fetch,
   protectedPages = [],
+  mediaDirectory = process.env.CUSTOMER_PROPOSALS_MEDIA_DIR || new URL('./protected-dist/proposal-media', import.meta.url).pathname,
 } = {}) {
   const pages = protectedPages.map(page => {
     if (!/^\/[a-z0-9]+(?:-[a-z0-9]+)*$/.test(page.route)
@@ -109,12 +113,14 @@ export function createProposalGateway({
       }
       const suffix = page ? url.pathname.slice(page.route.length).replace(/\/$/, '') : null
       const assetName = suffix?.startsWith('/assets/') ? suffix.slice('/assets/'.length) : null
+      const mediaMatch = /^\/proposals\/([a-z0-9]+(?:-[a-z0-9]+)*)\/media\/([^/]+)$/.exec(url.pathname)
       const match = page
         ? (['', '/access', '/logout'].includes(suffix) || Object.hasOwn(page.assets, assetName || '')
           ? [url.pathname, page.slug, assetName ? 'asset' : suffix.slice(1) || undefined] : null)
+        : mediaMatch ? [url.pathname, mediaMatch[1], 'media', mediaMatch[2]]
         : /^\/proposals\/([a-z0-9]+(?:-[a-z0-9]+)*)(?:\/(access|content|download|logout))?\/?$/.exec(url.pathname)
       if (!match || match[1].length > 64) { json(response,404,{error:'NOT_FOUND'}); return true }
-      const [, slug, action] = match
+      const [, slug, action, mediaName] = match
       if (!page && pages.some(page => page.slug === slug)) {
         if (!action && ['GET','HEAD'].includes(request.method)) {
           response.writeHead(303,{...protectedHeaders,Location:routeFor(slug) + url.search}); response.end()
@@ -167,11 +173,16 @@ export function createProposalGateway({
       }
       const token = tokenFor(request,slug)
       if (!token) { json(response,401,{error:'ACCESS_DENIED'}); return true }
-      const result = await call(action === 'asset' ? 'content' : action,slug,{token})
+      const result = await call(action === 'asset' || action === 'media' ? 'content' : action,slug,{token})
       if (action === 'logout') {
         json(response,result.status === 200 ? 204 : result.status,result.status === 200 ? null : result.data,
           result.status === 200 ? { 'Set-Cookie': cookieValue(slug,'',0) } : {})
       } else if (result.status !== 200) json(response,result.status,result.data)
+      else if (action === 'media') {
+        if (!mediaNamePattern.test(mediaName) || !Array.isArray(result.data.presentation?.media)
+          || !result.data.presentation.media.includes(mediaName)) json(response,404,{error:'NOT_FOUND'})
+        else serveProposalMedia(request,response,{directory:mediaDirectory,slug,name:mediaName,headers:protectedHeaders})
+      }
       else if (action === 'asset') {
         const bytes = readFileSync(path.join(page.directory,'assets',assetName))
         response.writeHead(200,{...protectedHeaders,'Content-Type':page.assets[assetName]})

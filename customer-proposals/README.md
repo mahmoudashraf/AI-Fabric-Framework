@@ -103,6 +103,31 @@ invitation never replaces another recipient's code.
 
 ### Visual Presentation
 
+The `portal-experience-v1` presentation adds an independently configured portal
+proposal: an honest introduction-video placeholder, actual screenshot views,
+outcomes, a chaptered recording library, alternative implementation architecture,
+security boundaries and an integration journey. Recipient copy, film metadata and
+the media allowlist remain in private Supabase content. No recipient is hardcoded
+in the public renderer, and existing proposals retain their own layouts.
+
+Set `CUSTOMER_PROPOSALS_MEDIA_DIR` to an operator-owned private directory outside
+the static root. Files live under `<directory>/<proposal-slug>/<media-name>`.
+Only MP4/PNG/JPG/WebP names listed in that proposal's `presentation.media` can be
+served through `/proposals/<slug>/media/<name>`. Every GET, HEAD and byte-range
+request rechecks the current Supabase session, code, version and publication state.
+No direct public URLs or signed bearer URLs are issued. Paths, types and symlink
+escapes are restricted. Phone seeking uses single HTTP byte ranges; multi-ranges
+are rejected. Responses remain private/no-store/no-referrer. Already received
+bytes cannot be recalled by revocation. Keep this directory in private operational
+backups and make it read-only to the site's serving user; never add the media or invitation
+to Git, the public asset root or the CI build context. New media is supplied
+separately through the existing trusted host, not through a browser upload API.
+
+An introduction can later use its real `youtubeId` or an allowlisted private
+`file`. Neither starts playback automatically. Without a recording, display the
+placeholder without a fake play control. Chapter selection and playback require
+an explicit visitor action. Locking the proposal stops and removes active videos.
+
 An authorized document may additionally contain a `presentation` object using
 the `buying-workspace-v1` layout. It adds the founder-video area, website and
 expanded-workspace scenes, distinct standalone-app address/preview, integration

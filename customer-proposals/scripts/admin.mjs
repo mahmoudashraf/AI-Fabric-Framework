@@ -59,7 +59,7 @@ if(mode === 'migrate') {
   const content=proposalToContent(readFileSync(source,'utf8'),{recipient:process.env.PROPOSAL_RECIPIENT,date:process.env.PROPOSAL_DATE,version:1})
   if(process.env.PROPOSAL_PRESENTATION) {
     const visual=JSON.parse(readFileSync(process.env.PROPOSAL_PRESENTATION,'utf8'))
-    assert.ok(['buying-workspace-v1','partnership-v1'].includes(visual.layout),'SUPPORTED_LAYOUT_REQUIRED')
+    assert.ok(['buying-workspace-v1','partnership-v1','portal-experience-v1'].includes(visual.layout),'SUPPORTED_LAYOUT_REQUIRED')
     assert.equal(typeof visual.title,'string')
     content.presentation=visual
   }
@@ -88,7 +88,7 @@ if(mode === 'migrate') {
   const slug=process.env.PROPOSAL_SLUG
   assert.ok(accessFor(slug),'OWNED_PROPOSAL_REQUIRED')
   const visual=JSON.parse(readFileSync(process.env.PROPOSAL_PRESENTATION,'utf8'))
-  assert.ok(['buying-workspace-v1','partnership-v1'].includes(visual.layout),'SUPPORTED_LAYOUT_REQUIRED')
+  assert.ok(['buying-workspace-v1','partnership-v1','portal-experience-v1'].includes(visual.layout),'SUPPORTED_LAYOUT_REQUIRED')
   assert.equal(typeof visual.title,'string')
   const records=await sql(`select id,version,status,content from loomai_customer_proposals.customer_proposals where slug=${literal(slug)}`,true)
   assert.equal(records.length,1)
