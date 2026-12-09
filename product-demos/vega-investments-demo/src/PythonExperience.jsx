@@ -1,15 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Braces, CheckCircle2, FileText, LoaderCircle, Paperclip, Send, ShieldCheck, Square, X } from "lucide-react";
 import { formProgress } from "../shared/application.mjs";
-import { prepareSampleDocuments, startRequest } from "./demoStarter.mjs";
+import { documentStart, prepareSampleDocuments, startRequest } from "./demoStarter.mjs";
 
 export function PythonExperience({ open, onClose, onReturnToForms, state, onSnapshot, request, upload, onActivity }) {
   const [query, setQuery] = useState(""), [pending, setPending] = useState("");
   const [busy, setBusy] = useState(false), [uploading, setUploading] = useState(false);
   const [preparingRecords, setPreparingRecords] = useState(false);
   const [error, setError] = useState("");
-  const dialog = useRef(), file = useRef(), end = useRef(), restore = useRef();
+  const dialog = useRef(), file = useRef(), end = useRef(), restore = useRef(), retryExamples = useRef(false);
   const messages = state.python?.messages || [], progress = formProgress(state.application);
+  const starter = documentStart(state.uploads, retryExamples.current);
   useEffect(() => { onActivity(busy); }, [busy]);
   useEffect(() => {
     if (!open) return;
@@ -43,8 +44,10 @@ export function PythonExperience({ open, onClose, onReturnToForms, state, onSnap
     setBusy(true); setPending(text); setQuery(""); setError("");
     try {
       if (useSampleRecords) {
+        retryExamples.current = true;
         setPreparingRecords(true);
         await prepareSampleDocuments(state.uploads, upload, onSnapshot);
+        retryExamples.current = false;
         setPreparingRecords(false);
       }
       onSnapshot(await request("/api/assistant/python/messages", {
@@ -54,6 +57,7 @@ export function PythonExperience({ open, onClose, onReturnToForms, state, onSnap
     } finally { setPreparingRecords(false); setBusy(false); setPending(""); }
   }
   async function uploadFiles(files) {
+    retryExamples.current = false;
     setUploading(true); setError("");
     try { for (const f of files) onSnapshot(await upload(f)); }
     catch (e) { setError(e.message); }
@@ -79,7 +83,7 @@ export function PythonExperience({ open, onClose, onReturnToForms, state, onSnap
           {error && <div className="banner error" role="alert">{error}<button className="icon-button" aria-label="Dismiss Python error" onClick={() => setError("")}><X size={16}/></button></div>}
           {!state.python?.configured && <div className="banner notice">Python AI is not connected yet. Your existing Brain and forms remain available.</div>}
           <div className="messages" aria-live="polite">
-            {!messages.length && !pending && <div className="assistant-welcome"><Braces size={32}/><h3>Less paperwork. More progress.</h3><p>No upload needed. Use the fictional records to prepare your draft and see what the AI still needs from you.</p>{state.python?.configured && <button type="button" className="primary start-experience" disabled={uploading} onClick={() => send(startRequest, true)}><Braces size={17}/> Start AI experience <Send size={16}/></button>}</div>}
+            {!messages.length && !pending && <div className="assistant-welcome"><Braces size={32}/><h3>Less paperwork. More progress.</h3><p>{starter.useExamples ? "No upload needed. Start with fictional records." : "Start with the records already attached to this application."}</p>{state.python?.configured && <button type="button" className="primary document-start start-experience" disabled={uploading} onClick={() => send(startRequest, starter.useExamples)}><Braces size={17}/> {starter.label} <Send size={16}/></button>}</div>}
             {messages.map(m => <React.Fragment key={m.id}><div className="message user"><span>You</span><p>{m.query}</p></div><div className="message assistant"><span><Braces size={13}/> Python assistant · Autonomous</span><p>{m.answer}</p><small>{m.execution?.steps || 0} tool steps · {m.execution?.modelCalls || 0} model calls</small></div></React.Fragment>)}
             {pending && <><div className="message user"><span>You</span><p>{pending}</p></div><div className="thinking"><LoaderCircle className="spin" size={16}/> {preparingRecords ? "Preparing fictional records…" : "Working with your documents and saved application…"}</div></>}
             <div ref={end}/>

@@ -186,7 +186,7 @@ try {
   const first = await observeGoal(() =>
     click(
       page.getByRole("button", {
-        name: "Start AI experience", exact: true,
+        name: "Use example documents", exact: true,
       }),
     ),
   );

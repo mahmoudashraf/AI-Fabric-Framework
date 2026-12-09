@@ -597,18 +597,7 @@ textarea::placeholder {
   color: white;
   border-color: #2f8a65;
 }
-.ai-invite {
-  padding: 24px 0;
-  margin: 12px 0 15px;
-  color: #197052;
-  border-bottom: 1px solid var(--line);
-}
-.ai-invite h3 {
-  font-size: 19px;
-  color: #2d4b39;
-  line-height: 1.5;
-  margin: 10px 0;
-}
+.application-checklist > .quiet { margin-top: 20px; }
 .declarations {
   border-top: 1px solid var(--line);
   margin-top: 20px;
@@ -723,18 +712,9 @@ textarea::placeholder {
   color: #9b814a;
   margin-top: 3px;
 }
-.sample-docs {
-  padding: 20px 0;
-  border-bottom: 1px solid var(--line);
-}
-.sample-docs p {
-  font-size: 11px;
-  margin: 8px 0;
-  color: #698373;
-}
-.sample-docs .text-button {
-  font-size: 10px;
-}
+.document-start { min-height: 44px; max-width: 100%; white-space: normal; }
+.document-start svg { flex-shrink: 0; }
+.document-start--review { margin-bottom: 14px; }
 .document-vault > .quiet {
   font-size: 10px;
   line-height: 1.7;
@@ -830,7 +810,6 @@ textarea::placeholder {
   font-size: 14px;
   white-space: normal;
 }
-.start-experience svg { flex-shrink: 0; }
 .message {
   padding: 5px 0 24px;
   max-width: 100%;
@@ -1235,6 +1214,10 @@ textarea::placeholder {
     padding: 7px 8px;
     min-height: 36px;
     gap: 6px;
+  }
+  .document-start--toolbar {
+    display: flex;
+    margin: 8px 0;
   }
   .field-progress {
     margin-top: 13px;

@@ -29,7 +29,7 @@ import { fields, sections, fieldComplete } from "../shared/application.mjs";
 import { demoName, demoDisclaimer } from "../shared/branding.mjs";
 import "./styles.css";
 import { PythonExperience } from "./PythonExperience.jsx";
-import { prepareSampleDocuments, startRequest } from "./demoStarter.mjs";
+import { documentStart, prepareSampleDocuments, startRequest } from "./demoStarter.mjs";
 
 function App() {
   const [pythonOpen, setPythonOpen] = useState(false);
@@ -54,7 +54,8 @@ function App() {
   const fileRef = useRef(),
     endRef = useRef(),
     sendRef = useRef(),
-    restoreRef = useRef();
+    restoreRef = useRef(),
+    retryExamples = useRef(false);
   async function call(path, options = {}) {
     const response = await fetch(path, {
       ...options,
@@ -176,14 +177,14 @@ function App() {
     setDeclaration(Boolean(app?.declarationsConfirmed));
   }, [app?.declarationsConfirmed]);
   const dirty = app && fields.some((f) => form[f.name] !== (app[f.name] || ""));
-  async function navigate(nextSection, nextMode = mode) {
+  function navigate(nextSection, nextMode = mode) {
     if (
       dirty &&
       !window.confirm(
         "Discard unsaved form changes? Saved application data will be kept.",
       )
     )
-      return;
+      return false;
     if (app)
       setForm(
         Object.fromEntries(fields.map((f) => [f.name, app[f.name] || ""])),
@@ -192,6 +193,7 @@ function App() {
     setMode(nextMode);
     setError("");
     setNotice("");
+    return true;
   }
   async function saveSection(next = false) {
     setSaving(true);
@@ -239,6 +241,7 @@ function App() {
     });
   }
   async function uploadFiles(files) {
+    retryExamples.current = false;
     setSaving(true);
     setError("");
     try {
@@ -253,19 +256,11 @@ function App() {
       if (fileRef.current) fileRef.current.value = "";
     }
   }
-  async function sampleDocuments() {
-    setSaving(true);
-    setError("");
-    try {
-      await prepareSampleDocuments(state.uploads, upload, setState);
-      setNotice(
-        "Two fictional documents received. No form fields have been changed yet.",
-      );
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setSaving(false);
-    }
+  const starter = documentStart(state?.uploads, retryExamples.current);
+  function startFromDocuments() {
+    if (busy || saving || pythonBusy || !state.brain.configured) return;
+    if (mode !== "ai" && !navigate(section, "ai")) return;
+    return send(startRequest, starter.useExamples);
   }
   async function send(text = query, useSampleRecords = false) {
     if (!text.trim() || busy || saving || (useSampleRecords && !state.brain.configured)) return;
@@ -276,8 +271,10 @@ function App() {
     setNotice("");
     try {
       if (useSampleRecords) {
+        retryExamples.current = true;
         setPreparingRecords(true);
         await prepareSampleDocuments(state.uploads, upload, setState);
+        retryExamples.current = false;
         setPreparingRecords(false);
       }
       setState(
@@ -308,6 +305,7 @@ function App() {
         headers: { "Idempotency-Key": crypto.randomUUID() },
       });
       setState(data);
+      if (path === "/api/application/reset") retryExamples.current = false;
       setNotice(data.receipt?.message || "Saved.");
       setConfirm(null);
       return true;
@@ -318,6 +316,11 @@ function App() {
       setSaving(false);
     }
   }
+  function documentStartButton(className = "") {
+    return <button type="button" className={`primary document-start ${className}`}
+      title="Prepare your draft with AI" disabled={busy || saving || pythonBusy}
+      onClick={startFromDocuments}><Sparkles size={16} /> {starter.label} <ArrowRight size={16} /></button>;
+  }
   function DocumentList({ compact = false }) {
     return (
       <section className="document-vault" aria-label="Application documents">
@@ -326,6 +329,8 @@ function App() {
           <h2>{compact ? "Application records" : "Your documents"}</h2>
           <span>{state.uploads.length}</span>
         </div>
+        {state.brain.configured && (!compact || (state.messages.length > 0 && !busy)) &&
+          documentStartButton("document-start--review")}
         {!compact && <button
           className="upload-zone"
           disabled={saving}
@@ -370,20 +375,6 @@ function App() {
             <ArrowRight size={15} />
           </a>
         ))}
-        {!compact && !state.uploads.length && (
-          <div className="sample-docs">
-            <span className="eyebrow">FICTIONAL DEMO RECORDS</span>
-            <p>Northfield company, tax and ownership records</p>
-            <button
-              className="text-button"
-              disabled={saving}
-              onClick={sampleDocuments}
-            >
-              <FileText size={15} /> Add sample documents{" "}
-              <ArrowRight size={15} />
-            </button>
-          </div>
-        )}
         {!compact && <p className="quiet small">
           Only documents in this browser session are available to your
           assistant. Never upload real personal or financial data.
@@ -528,6 +519,7 @@ function App() {
               {mode === "ai" ? "AI experience" : "Activate AI experience"}
             </button>
           </div>
+          {mode === "forms" && section !== "review" && state.brain.configured && documentStartButton("document-start--toolbar")}
           <button className="python-entry secondary" aria-label="Try Python AI" onClick={() => setPythonOpen(true)}>
             {pythonBusy ? <LoaderCircle className="spin" size={17} /> : <Braces size={17} />}
             {pythonBusy ? "Python AI working" : "Try Python AI"}
@@ -761,20 +753,6 @@ function App() {
                     <ArrowRight size={15} />
                   </button>
                 ))}
-                <div className="ai-invite">
-                  <Sparkles size={22} />
-                  <h3>
-                    Less form filling.
-                    <br />
-                    More progress.
-                  </h3>
-                  <button
-                    className="text-button"
-                    onClick={() => navigate(section, "ai")}
-                  >
-                    Complete with AI <ArrowRight size={16} />
-                  </button>
-                </div>
                 <p className="small quiet">
                   A saved draft is not compliance approval or an investment
                   instruction.
@@ -818,17 +796,9 @@ function App() {
                   <div className="assistant-welcome">
                     <Sparkles size={30} />
                     <h3>Let’s get your application ready.</h3>
-                    <p>No upload needed. Use the fictional records to prepare your draft and see what the AI still needs from you.</p>
+                    <p>{starter.useExamples ? "No upload needed. Start with fictional records." : "Start with the records already attached to this application."}</p>
                     {state.brain.configured ? (
-                      <button
-                        type="button"
-                        className="primary start-experience"
-                        disabled={busy || saving}
-                        onClick={() => send(startRequest, true)}
-                      >
-                        <Sparkles size={17} /> Start AI experience{" "}
-                        <ArrowRight size={17} />
-                      </button>
+                      documentStartButton("start-experience")
                     ) : <p className="quiet small">AI is not connected. You can still explore the application forms.</p>}
                   </div>
                 )}

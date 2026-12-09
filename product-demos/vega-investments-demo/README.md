@@ -33,10 +33,12 @@ The first interface is a conventional portal: Company, Contacts, Tax &
 classification, Ownership, Investment and Review. There are 32 editable inputs,
 31 required. New sessions start empty, not prefilled from demonstration records.
 
-**Activate AI experience** opens a separate conversation workspace. Choose
-**Start AI experience** to prepare the two fictional example records and send the
-first draft request in one click. An optional attachment control remains in the
-composer. Opening the view alone still does not prepare records or run AI.
+**Use existing documents** opens the AI workspace and starts draft preparation
+with the application's attached records in one click. When there are no ready
+records, **Use example documents** prepares the fictional records and starts
+the same request. The action is available from the forms and document review.
+**Activate AI experience** opens chat without running AI. Optional attachments
+remain in the composer.
 Actual PDF/TXT/Markdown text is made available through the applicant's authorised
 READ tool. Once requested, the configured Smart Brain saves supported draft
 facts through the real application API, asks for missing decisions, observes
