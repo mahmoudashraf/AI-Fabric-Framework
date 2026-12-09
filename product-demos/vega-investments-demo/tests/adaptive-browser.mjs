@@ -1,13 +1,34 @@
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { decodeJwt } from "jose";
 import { mkdirSync, writeFileSync } from "node:fs";
-import { fixture, completeValues } from "./helpers.mjs";
+import { fixture, completeValues, testEnv } from "./helpers.mjs";
+import { startRequest } from "../src/demoStarter.mjs";
 import { fields } from "../shared/application.mjs";
 // Controlled provider transport tests UI/state integration, not model reasoning or live autonomy quality.
 let f;
 const writes = [];
+const pythonWrites = [];
+const { privateKey } = generateKeyPairSync("ed25519");
+const env = { ...testEnv, VEGA_PYTHON_URL: "https://python.example.test", VEGA_PYTHON_SERVICE_KEY: "python-service-" + "x".repeat(32),
+  VEGA_PYTHON_SIGNING_KEY_BASE64: Buffer.from(privateKey.export({ type: "pkcs8", format: "pem" })).toString("base64") };
+const samples = ["northfield-company-record.pdf", "northfield-tax-ownership.pdf"];
 f = await fixture({
-  transport: async (_url, options) => {
+  env,
+  transport: async (url, options) => {
+    assert.equal(JSON.parse(options.body).query, startRequest);
+    if (url === "https://python.example.test/v1/runs") {
+      const { sid } = decodeJwt(options.headers.Authorization.slice(7));
+      assert.deepEqual(f.store.uploads(sid).map(file => file.name).sort(), samples);
+      const saved = await f.request("/api/internal/python/actions/execute", {
+        method: "POST", headers: options.headers,
+        body: { actionId: "vega_update_application", params: { currency: "GBP" }, idempotencyKey: "test-python-starter" },
+      });
+      assert.equal(saved.status, 200);
+      pythonWrites.push(saved.data.data.receiptId);
+      return Response.json({ success: true, answer: "Draft saved.", execution: { steps: 1, modelCalls: 1 }, effects: [] });
+    }
     const claims = JSON.parse(
       Buffer.from(
         options.headers["X-AIFABRIC-RUNTIME-AUTHORIZATION"].split(".")[1],
@@ -15,6 +36,7 @@ f = await fixture({
       ),
     );
     const session = f.store.session(claims.sessionId);
+    assert.deepEqual(f.store.uploads(session.id).map((file) => file.name).sort(), samples);
     await new Promise((resolve) => setTimeout(resolve, 350));
     const result = await f.action(
       session,
@@ -54,14 +76,23 @@ try {
     await page
       .getByRole("button", { name: "Activate AI experience", exact: true })
       .click();
-    await page.getByRole("button", { name: "Add sample documents" }).click();
-    await page.locator(".document-row").nth(1).waitFor();
-    await page
-      .getByRole("button", {
-        name: "Complete my application from these documents",
-      })
-      .click();
+    const starter = page.getByRole("button", { name: "Start AI experience", exact: true });
+    await starter.waitFor();
+    assert.equal(await page.getByRole("button", { name: "Upload documents", exact: true }).count(), 0);
+    const snapshot = async () => (await context.request.get(f.base + "/api/workspace")).json();
+    assert.equal((await snapshot()).uploads.length, 0);
+    assert.equal(writes.length, report.cases.length);
+    await page.screenshot({ path: `${root}/starter-${width}.png` });
+    if (width === 1600) {
+      await page.route("**/examples/northfield-tax-ownership.pdf", route => route.fulfill({ status: 503 }), { times: 1 });
+      await starter.click();
+      await page.getByRole("alert").getByText("A sample record is unavailable. Try again.").waitFor();
+      assert.equal((await snapshot()).uploads.length, 1);
+      assert.equal(writes.length, 0);
+    }
+    await starter.click();
     await page.locator(".message.assistant").waitFor();
+    assert.equal((await snapshot()).uploads.length, 2);
     assert.equal(
       await page.evaluate(() => window.untrustedExecuted),
       undefined,
@@ -117,6 +148,7 @@ try {
       width,
       allFieldsInForms: fields.length,
       actualReceiverReceipt: true,
+      oneClickWithNoManualUpload: true,
       declarationStayedManual: true,
       refreshPersistence: true,
       escapedAnswer: true,
@@ -124,6 +156,25 @@ try {
     await context.close();
   }
   assert.equal(writes.length, 2);
+  const pythonContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const pythonPage = await pythonContext.newPage();
+  await pythonPage.goto(f.base);
+  await pythonPage.getByRole("button", { name: "Try Python AI", exact: true }).click();
+  const pythonDialog = pythonPage.getByRole("dialog", { name: "Your Python AI experience" });
+  const pythonState = async () => (await pythonContext.request.get(f.base + "/api/workspace")).json();
+  assert.equal((await pythonState()).uploads.length, 0);
+  assert.equal(pythonWrites.length, 0);
+  await pythonPage.screenshot({ path: `${root}/starter-python-390.png` });
+  await pythonDialog.getByRole("button", { name: "Start AI experience", exact: true }).click();
+  await pythonDialog.getByText("Draft saved.", { exact: true }).waitFor();
+  const python = await pythonState();
+  assert.equal(pythonWrites.length, 1);
+  assert.equal(python.application.currency, "GBP");
+  assert.equal(python.application.declarationsConfirmed, false);
+  assert.equal(python.messages.length, 0);
+  assert.equal(python.python.messages.length, 1);
+  report.pythonOneClick = true;
+  await pythonContext.close();
   writeFileSync(`${root}/report.json`, JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));
 } finally {

@@ -1,10 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Braces, CheckCircle2, FileText, LoaderCircle, Send, ShieldCheck, Square, Upload, X } from "lucide-react";
+import { ArrowLeft, Braces, CheckCircle2, FileText, LoaderCircle, Paperclip, Send, ShieldCheck, Square, X } from "lucide-react";
 import { formProgress } from "../shared/application.mjs";
+import { prepareSampleDocuments, startRequest } from "./demoStarter.mjs";
 
 export function PythonExperience({ open, onClose, onReturnToForms, state, onSnapshot, request, upload, onActivity }) {
   const [query, setQuery] = useState(""), [pending, setPending] = useState("");
   const [busy, setBusy] = useState(false), [uploading, setUploading] = useState(false);
+  const [preparingRecords, setPreparingRecords] = useState(false);
   const [error, setError] = useState("");
   const dialog = useRef(), file = useRef(), end = useRef(), restore = useRef();
   const messages = state.python?.messages || [], progress = formProgress(state.application);
@@ -36,27 +38,26 @@ export function PythonExperience({ open, onClose, onReturnToForms, state, onSnap
       .catch(e => setError(e.message)), 1800);
     return () => clearInterval(timer);
   }, [busy]);
-  async function send(text = query) {
-    if (busy || !text.trim()) return;
+  async function send(text = query, useSampleRecords = false) {
+    if (busy || uploading || !text.trim() || !state.python?.configured) return;
     setBusy(true); setPending(text); setQuery(""); setError("");
-    try { onSnapshot(await request("/api/assistant/python/messages", {
-      method: "POST", body: { query: text.trim() } }));
+    try {
+      if (useSampleRecords) {
+        setPreparingRecords(true);
+        await prepareSampleDocuments(state.uploads, upload, onSnapshot);
+        setPreparingRecords(false);
+      }
+      onSnapshot(await request("/api/assistant/python/messages", {
+        method: "POST", body: { query: text.trim() } }));
     } catch (e) { setError(e.message);
-      request("/api/workspace").then(onSnapshot).catch(() => {});
-    } finally { setBusy(false); setPending(""); }
+      await request("/api/workspace").then(onSnapshot).catch(() => {});
+    } finally { setPreparingRecords(false); setBusy(false); setPending(""); }
   }
   async function uploadFiles(files) {
     setUploading(true); setError("");
     try { for (const f of files) onSnapshot(await upload(f)); }
     catch (e) { setError(e.message); }
     finally { setUploading(false); if (file.current) file.current.value = ""; }
-  }
-  async function samples() {
-    setUploading(true); setError("");
-    try { for (const name of ["northfield-company-record.pdf", "northfield-tax-ownership.pdf"]) {
-      const r = await fetch(`/examples/${name}`); if (!r.ok) throw new Error("Sample document unavailable.");
-      onSnapshot(await upload(new File([await r.blob()], name, { type: "application/pdf" })));
-    } } catch (e) { setError(e.message); } finally { setUploading(false); }
   }
   return <div className="python-overlay" hidden={!open} onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
     <section ref={dialog} className="python-panel" role="dialog" aria-modal="true" aria-labelledby="python-title">
@@ -67,13 +68,9 @@ export function PythonExperience({ open, onClose, onReturnToForms, state, onSnap
       </header>
       <div className="python-body">
         <aside className="python-documents">
-          <h3>Your documents <span>{state.uploads.length}</span></h3>
-          <button className="secondary full" disabled={uploading} onClick={() => file.current.click()}>
-            {uploading ? <LoaderCircle size={17} className="spin" /> : <Upload size={17} />} Upload documents
-          </button>
+          {state.uploads.length > 0 && <h3>Application records <span>{state.uploads.length}</span></h3>}
           <input ref={file} hidden type="file" accept=".pdf,.txt,.md" multiple onChange={e => uploadFiles([...e.target.files])} />
           {state.uploads.map(u => <a key={u.id} className="python-document" href={`/api/uploads/${u.id}`} target="_blank" rel="noreferrer"><FileText size={18}/><span>{u.name}<small>Text ready · Unverified</small></span></a>)}
-          {!state.uploads.length && <button className="text-button" disabled={uploading} onClick={samples}>Use fictional example documents</button>}
           <div className="python-saved"><CheckCircle2 size={19}/><strong>{progress.completed} / {progress.total}</strong><span>Required fields saved</span></div>
           <button className="secondary full python-back" onClick={onReturnToForms}><ArrowLeft size={16}/> Back to saved forms</button>
           <p className="python-boundary"><ShieldCheck size={17}/> Declarations and final review stay yours.</p>
@@ -82,14 +79,14 @@ export function PythonExperience({ open, onClose, onReturnToForms, state, onSnap
           {error && <div className="banner error" role="alert">{error}<button className="icon-button" aria-label="Dismiss Python error" onClick={() => setError("")}><X size={16}/></button></div>}
           {!state.python?.configured && <div className="banner notice">Python AI is not connected yet. Your existing Brain and forms remain available.</div>}
           <div className="messages" aria-live="polite">
-            {!messages.length && !pending && <div className="assistant-welcome"><Braces size={32}/><h3>Less paperwork. More progress.</h3><p>Share your documents. I’ll prepare the draft and ask for what’s missing.</p><button className="suggested-request" disabled={!state.python?.configured} onClick={() => send("Help me complete and save my application using my uploaded documents. Ask for anything genuinely missing. Do not confirm declarations or request review.")}>Help complete my application <Send size={16}/></button></div>}
+            {!messages.length && !pending && <div className="assistant-welcome"><Braces size={32}/><h3>Less paperwork. More progress.</h3><p>No upload needed. Use the fictional records to prepare your draft and see what the AI still needs from you.</p>{state.python?.configured && <button type="button" className="primary start-experience" disabled={uploading} onClick={() => send(startRequest, true)}><Braces size={17}/> Start AI experience <Send size={16}/></button>}</div>}
             {messages.map(m => <React.Fragment key={m.id}><div className="message user"><span>You</span><p>{m.query}</p></div><div className="message assistant"><span><Braces size={13}/> Python assistant · Autonomous</span><p>{m.answer}</p><small>{m.execution?.steps || 0} tool steps · {m.execution?.modelCalls || 0} model calls</small></div></React.Fragment>)}
-            {pending && <><div className="message user"><span>You</span><p>{pending}</p></div><div className="thinking"><LoaderCircle className="spin" size={16}/> Working with your documents and saved application…</div></>}
+            {pending && <><div className="message user"><span>You</span><p>{pending}</p></div><div className="thinking"><LoaderCircle className="spin" size={16}/> {preparingRecords ? "Preparing fictional records…" : "Working with your documents and saved application…"}</div></>}
             <div ref={end}/>
           </div>
           <form className="composer" onSubmit={e => { e.preventDefault(); send(); }}>
             <textarea aria-label="Message Python assistant" placeholder="Ask a question or share the missing details…" rows={2} maxLength={8000} value={query} disabled={busy || !state.python?.configured} onChange={e => setQuery(e.target.value)} onKeyDown={e => {if(e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }}}/>
-            <div><small>Real draft saves. No investment submission.</small>{busy ? <button type="button" className="secondary" onClick={async () => {try { await request("/api/assistant/python/cancel", {method:"POST",body:{}}); } catch(e) {setError(e.message);} }}><Square size={15}/> Stop</button> : <button className="primary" title="Send message" aria-label="Send to Python assistant" disabled={!query.trim() || !state.python?.configured}><Send size={17}/></button>}</div>
+            <div><button type="button" className="icon-button" title="Attach a document" aria-label="Attach document" disabled={uploading || busy} onClick={() => file.current.click()}>{uploading ? <LoaderCircle size={17} className="spin"/> : <Paperclip size={17}/>}</button><small>Real draft saves. No investment submission.</small>{busy ? <button type="button" className="secondary" disabled={preparingRecords} onClick={async () => {try { await request("/api/assistant/python/cancel", {method:"POST",body:{}}); } catch(e) {setError(e.message);} }}><Square size={15}/> Stop</button> : <button className="primary" title="Send message" aria-label="Send to Python assistant" disabled={!query.trim() || uploading || !state.python?.configured}><Send size={17}/></button>}</div>
           </form>
         </section>
       </div>

@@ -33,14 +33,18 @@ The first interface is a conventional portal: Company, Contacts, Tax &
 classification, Ownership, Investment and Review. There are 32 editable inputs,
 31 required. New sessions start empty, not prefilled from demonstration records.
 
-**Activate AI experience** opens a separate document/conversation workspace.
+**Activate AI experience** opens a separate conversation workspace. Choose
+**Start AI experience** to prepare the two fictional example records and send the
+first draft request in one click. An optional attachment control remains in the
+composer. Opening the view alone still does not prepare records or run AI.
 Actual PDF/TXT/Markdown text is made available through the applicant's authorised
 READ tool. Once requested, the configured Smart Brain saves supported draft
 facts through the real application API, asks for missing decisions, observes
 receipts and validates completion. **Return to forms** exposes those same saved
 values. Manual edits and browser refreshes use the same persisted application.
 
-**Try Python AI** opens a separate dismissible window. Its native LangGraph agent
+**Try Python AI** opens a separate dismissible window with the same one-click
+starter. Its native LangGraph agent
 chooses the same five tools, prepares actual drafts, asks for missing information
 and accepts partial follow-ups. Its history is separate; the saved application,
 uploaded records, validation and receipts are shared. Opening/switching does not

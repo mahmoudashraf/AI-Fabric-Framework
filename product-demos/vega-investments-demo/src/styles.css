@@ -640,6 +640,13 @@ textarea::placeholder {
   border-bottom: 1px solid var(--line);
   background: #fff;
 }
+.ai-layout > .conversation { grid-area: 1 / 2; }
+.ai-layout > .document-vault { grid-area: 1 / 1; }
+.ai-layout > .saved-summary { grid-area: 1 / 3; }
+.ai-layout.ai-layout--no-records { grid-template-columns: minmax(0, 1fr) 220px; }
+.ai-layout--no-records > .conversation { grid-column: 1; }
+.ai-layout--no-records > .document-vault { display: none; }
+.ai-layout--no-records > .saved-summary { grid-column: 2; }
 .document-vault {
   padding: 23px 20px;
   min-width: 0;
@@ -816,23 +823,14 @@ textarea::placeholder {
   color: #85998b;
   font-size: 12px;
 }
-.suggested-request {
-  padding: 12px 13px;
-  text-align: left;
-  border: 1px solid #cee3d5;
-  border-radius: 5px;
-  margin-top: 25px;
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  font-size: 11px;
-  color: #236b45;
-  max-width: 350px;
-  background: #f2f8f4;
+.assistant-welcome .start-experience {
+  margin-top: 20px;
+  min-height: 48px;
+  max-width: 100%;
+  font-size: 14px;
+  white-space: normal;
 }
-.suggested-request:hover {
-  background: #e9f4ed;
-}
+.start-experience svg { flex-shrink: 0; }
 .message {
   padding: 5px 0 24px;
   max-width: 100%;
@@ -1118,6 +1116,7 @@ textarea::placeholder {
   .ai-layout {
     grid-template-columns: 210px minmax(280px, 1fr);
   }
+  .ai-layout.ai-layout--no-records { grid-template-columns: minmax(0, 1fr); }
   .saved-summary {
     display: none;
   }
@@ -1319,30 +1318,8 @@ textarea::placeholder {
   .ai-layout > .document-vault > .section-label {
     margin-bottom: 10px;
   }
-  .ai-layout > .document-vault .upload-zone {
-    padding: 13px 10px;
-    display: grid;
-    grid-template-columns: 24px 1fr;
-    text-align: left;
-    gap: 3px 8px;
-  }
-  .ai-layout .upload-zone > svg {
-    grid-row: 1/3;
-  }
-  .ai-layout .upload-zone > span {
-    grid-column: 2;
-  }
   .ai-layout .document-row {
     padding: 10px 0;
-  }
-  .ai-layout .sample-docs {
-    padding: 13px 0;
-  }
-  .ai-layout .sample-docs p {
-    display: none;
-  }
-  .ai-layout .document-vault > .quiet {
-    display: none;
   }
   .conversation {
     height: 600px;

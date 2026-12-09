@@ -174,12 +174,7 @@ try {
     page.getByRole("button", { name: "Activate AI experience", exact: true }),
   );
   await pause(3000);
-  await caption(
-    "3. Upload real sample PDFs; preparation alone does not fill fields",
-  );
-  await click(page.getByRole("button", { name: "Add sample documents" }));
-  await page.locator(".document-row").nth(1).waitFor();
-  await pause(4000);
+  await caption("3. Start the AI experience with the fictional company records");
   assert.equal((await snapshot()).readiness.fields.completed, 0);
   await page.screenshot({
     path: resolve(output, "02-documents.png"),
@@ -191,7 +186,7 @@ try {
   const first = await observeGoal(() =>
     click(
       page.getByRole("button", {
-        name: "Complete my application from these documents",
+        name: "Start AI experience", exact: true,
       }),
     ),
   );

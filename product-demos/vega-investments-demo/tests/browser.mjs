@@ -1,6 +1,7 @@
 import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 const root = "verification/forms-local";
 mkdirSync(root, { recursive: true });
 const browser = await chromium.launch();
@@ -63,7 +64,9 @@ try {
     await page
       .getByRole("heading", { name: "Your application assistant" })
       .waitFor();
-    await page.getByRole("button", { name: "Add sample documents" }).click();
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "Attach document", exact: true }).click();
+    await (await chooser).setFiles([resolve("public/examples/northfield-company-record.pdf"), resolve("public/examples/northfield-tax-ownership.pdf")]);
     await page.locator(".document-row").nth(1).waitFor();
     assert.equal(queries, 0, "Navigation and upload must not start inference");
     await page.screenshot({

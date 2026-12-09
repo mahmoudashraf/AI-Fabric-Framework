@@ -29,6 +29,7 @@ import { fields, sections, fieldComplete } from "../shared/application.mjs";
 import { demoName, demoDisclaimer } from "../shared/branding.mjs";
 import "./styles.css";
 import { PythonExperience } from "./PythonExperience.jsx";
+import { prepareSampleDocuments, startRequest } from "./demoStarter.mjs";
 
 function App() {
   const [pythonOpen, setPythonOpen] = useState(false);
@@ -49,6 +50,7 @@ function App() {
   const [query, setQuery] = useState(""),
     [pendingQuery, setPendingQuery] = useState(""),
     [confirm, setConfirm] = useState(null);
+  const [preparingRecords, setPreparingRecords] = useState(false);
   const fileRef = useRef(),
     endRef = useRef(),
     sendRef = useRef(),
@@ -255,20 +257,7 @@ function App() {
     setSaving(true);
     setError("");
     try {
-      for (const name of [
-        "northfield-company-record.pdf",
-        "northfield-tax-ownership.pdf",
-      ]) {
-        const response = await fetch(`/examples/${name}`);
-        if (!response.ok) throw new Error("Sample document unavailable.");
-        setState(
-          await upload(
-            new File([await response.blob()], name, {
-              type: "application/pdf",
-            }),
-          ),
-        );
-      }
+      await prepareSampleDocuments(state.uploads, upload, setState);
       setNotice(
         "Two fictional documents received. No form fields have been changed yet.",
       );
@@ -278,14 +267,19 @@ function App() {
       setSaving(false);
     }
   }
-  async function send(text = query) {
-    if (!text.trim() || busy) return;
+  async function send(text = query, useSampleRecords = false) {
+    if (!text.trim() || busy || saving || (useSampleRecords && !state.brain.configured)) return;
     setPendingQuery(text);
     setQuery("");
     setBusy(true);
     setError("");
     setNotice("");
     try {
+      if (useSampleRecords) {
+        setPreparingRecords(true);
+        await prepareSampleDocuments(state.uploads, upload, setState);
+        setPreparingRecords(false);
+      }
       setState(
         await call("/api/assistant/messages", {
           method: "POST",
@@ -298,6 +292,7 @@ function App() {
         setState(await call("/api/workspace"));
       } catch {}
     } finally {
+      setPreparingRecords(false);
       setBusy(false);
       setPendingQuery("");
       sendRef.current?.focus({ preventScroll: true });
@@ -323,15 +318,15 @@ function App() {
       setSaving(false);
     }
   }
-  function DocumentList() {
+  function DocumentList({ compact = false }) {
     return (
       <section className="document-vault" aria-label="Application documents">
         <div className="section-label">
           <FolderOpen size={17} />
-          <h2>Your documents</h2>
+          <h2>{compact ? "Application records" : "Your documents"}</h2>
           <span>{state.uploads.length}</span>
         </div>
-        <button
+        {!compact && <button
           className="upload-zone"
           disabled={saving}
           onClick={() => fileRef.current.click()}
@@ -344,7 +339,7 @@ function App() {
           {saving ? <LoaderCircle className="spin" /> : <Upload />}
           <strong>Upload documents</strong>
           <span>Text PDF, TXT or Markdown · up to 5 MB</span>
-        </button>
+        </button>}
         <input
           hidden
           ref={fileRef}
@@ -375,7 +370,7 @@ function App() {
             <ArrowRight size={15} />
           </a>
         ))}
-        {!state.uploads.length && (
+        {!compact && !state.uploads.length && (
           <div className="sample-docs">
             <span className="eyebrow">FICTIONAL DEMO RECORDS</span>
             <p>Northfield company, tax and ownership records</p>
@@ -389,10 +384,10 @@ function App() {
             </button>
           </div>
         )}
-        <p className="quiet small">
+        {!compact && <p className="quiet small">
           Only documents in this browser session are available to your
           assistant. Never upload real personal or financial data.
-        </p>
+        </p>}
       </section>
     );
   }
@@ -788,8 +783,7 @@ function App() {
             </div>
           </>
         ) : (
-          <div className="ai-layout">
-            <DocumentList />
+          <div className={`ai-layout${state.uploads.length ? "" : " ai-layout--no-records"}`}>
             <section
               className="conversation"
               aria-label="AI application assistant"
@@ -802,7 +796,9 @@ function App() {
                   <h2>Your application assistant</h2>
                   <span>
                     <i className={busy ? "live-dot working" : "live-dot"} />
-                    {busy
+                    {preparingRecords
+                      ? "Preparing sample records"
+                      : busy
                       ? "Working on your draft"
                       : state.brain.configured
                         ? "Configured Smart Brain"
@@ -822,21 +818,18 @@ function App() {
                   <div className="assistant-welcome">
                     <Sparkles size={30} />
                     <h3>Let’s get your application ready.</h3>
-                    <p>Start with your company documents.</p>
-                    {state.uploads.length > 0 && (
+                    <p>No upload needed. Use the fictional records to prepare your draft and see what the AI still needs from you.</p>
+                    {state.brain.configured ? (
                       <button
-                        className="suggested-request"
-                        disabled={busy}
-                        onClick={() =>
-                          send(
-                            "Use my uploaded documents to complete and save our application draft. Ask me only for what is still missing. Do not confirm declarations or request review.",
-                          )
-                        }
+                        type="button"
+                        className="primary start-experience"
+                        disabled={busy || saving}
+                        onClick={() => send(startRequest, true)}
                       >
-                        Complete my application from these documents{" "}
+                        <Sparkles size={17} /> Start AI experience{" "}
                         <ArrowRight size={17} />
                       </button>
-                    )}
+                    ) : <p className="quiet small">AI is not connected. You can still explore the application forms.</p>}
                   </div>
                 )}
                 {state.messages.map((m) => (
@@ -873,7 +866,7 @@ function App() {
                     <div className="thinking">
                       <LoaderCircle className="spin" size={16} />
                       <span>
-                        Working with your documents and saved application…
+                        {preparingRecords ? "Preparing fictional records…" : "Working with your documents and saved application…"}
                       </span>
                     </div>
                   </>
@@ -909,7 +902,7 @@ function App() {
                     className="icon-button"
                     title="Attach a document"
                     aria-label="Attach document"
-                    disabled={saving}
+                    disabled={saving || busy}
                     onClick={() => fileRef.current.click()}
                   >
                     <Paperclip size={18} />
@@ -921,6 +914,7 @@ function App() {
                     <button
                       type="button"
                       className="secondary"
+                      disabled={preparingRecords}
                       onClick={async () => {
                         try {
                           const data = await call("/api/assistant/cancel", {
@@ -940,7 +934,7 @@ function App() {
                     <button
                       className="send"
                       type="submit"
-                      disabled={!query.trim()}
+                      disabled={!query.trim() || saving}
                       title="Send message"
                       aria-label="Send message"
                     >
@@ -950,6 +944,7 @@ function App() {
                 </div>
               </form>
             </section>
+            <DocumentList compact />
             <aside className="saved-summary">
               <span className="eyebrow">SAVED APPLICATION</span>
               <h2>

@@ -104,9 +104,9 @@ try {
   }
   await caption("2. Switch to AI and upload company records");
   await click(page.getByRole("button", { name: "Activate AI experience", exact: true }));
-  await reveal(page.getByRole("button", { name: "Upload documents", exact: false }));
+  await reveal(page.getByRole("button", { name: "Attach document", exact: true }));
   const chooser = page.waitForEvent("filechooser");
-  await click(page.getByRole("button", { name: "Upload documents", exact: false }));
+  await click(page.getByRole("button", { name: "Attach document", exact: true }));
   await (await chooser).setFiles([resolve("public/examples/northfield-company-record.pdf"), resolve("public/examples/northfield-tax-ownership.pdf")]);
   await page.locator(".document-row").nth(1).waitFor();
   assert.equal((await snapshot()).readiness.fields.completed, 0);
