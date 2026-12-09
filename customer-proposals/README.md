@@ -104,7 +104,7 @@ invitation never replaces another recipient's code.
 ### Visual Presentation
 
 The `portal-experience-v1` presentation adds an independently configured portal
-proposal: an honest introduction-video placeholder, actual screenshot views,
+proposal: an optional introduction video, actual screenshot views,
 outcomes, a chaptered recording library, alternative implementation architecture,
 security boundaries and an integration journey. Recipient copy, film metadata and
 the media allowlist remain in private Supabase content. No recipient is hardcoded
@@ -123,9 +123,9 @@ backups and make it read-only to the site's serving user; never add the media or
 to Git, the public asset root or the CI build context. New media is supplied
 separately through the existing trusted host, not through a browser upload API.
 
-An introduction can later use its real `youtubeId` or an allowlisted private
-`file`. Neither starts playback automatically. Without a recording, display the
-placeholder without a fake play control. Chapter selection and playback require
+An introduction can use its real `youtubeId` or an allowlisted private
+`file`. Neither starts playback automatically. Without an introduction recording,
+the existing gallery takes the first section, with no placeholder. Chapter selection and playback require
 an explicit visitor action. Locking the proposal stops and removes active videos.
 
 An authorized document may additionally contain a `presentation` object using

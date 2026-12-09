@@ -39,17 +39,23 @@ export function renderPortalExperience(root, data, { openContact, appendDocument
     node('div', 'pe-hero-actions', button(data.watchLabel, 'play', () => jump('recordings'), 'pv-button--blue'), button(data.discussLabel, 'calendar-days', openContact)),
     node('p', 'pe-disclaimer', data.disclaimer));
 
+  const embed = videoEmbedUrl(data.introduction?.youtubeId);
+  const recording = media(data.introduction?.file);
+  const hasIntroduction = Boolean(embed || recording);
+  const navigationItems = hasIntroduction ? data.navigation : [
+    ...data.navigation.filter(item => item.id === 'recordings'),
+    ...data.navigation.filter(item => item.id !== 'recordings'),
+  ];
   const navigation = node('nav', 'pe-navigation'); navigation.setAttribute('aria-label', 'Proposal sections');
-  for (const item of data.navigation) {
+  for (const item of navigationItems) {
     const link = node('a', '', item.label); link.href = `#${item.id}`; navigation.append(link);
   }
 
-  const intro = section('introduction', data.introduction.eyebrow, data.introduction.title, data.introduction.description);
-  const introduction = node('div', 'pe-introduction');
-  const embed = videoEmbedUrl(data.introduction.youtubeId);
-  const recording = media(data.introduction.file);
-  const presenter = node('div', 'pe-presenter', photo(data.presenterImage, data.presenter), node('div', '', node('strong', '', data.presenter), node('span', '', data.presenterRole)));
-  if (embed || recording) {
+  let intro;
+  if (hasIntroduction) {
+    intro = section('introduction', data.introduction.eyebrow, data.introduction.title, data.introduction.description);
+    const introduction = node('div', 'pe-introduction');
+    const presenter = node('div', 'pe-presenter', photo(data.presenterImage, data.presenter), node('div', '', node('strong', '', data.presenter), node('span', '', data.presenterRole)));
     introduction.append(button(data.introduction.playLabel, 'play', () => {
       if (embed) {
         const frame = node('iframe', 'pe-intro-frame'); frame.src = embed; frame.title = data.introduction.title;
@@ -61,8 +67,8 @@ export function renderPortalExperience(root, data, { openContact, appendDocument
         introduction.replaceChildren(video); video.play().catch(() => {});
       }
     }, 'pv-button--blue'));
-  } else introduction.append(icon('volume-2'), node('h3', '', data.introduction.pendingTitle), node('p', '', data.introduction.pendingText), node('span', 'pe-status', data.introduction.status));
-  intro.append(introduction, presenter);
+    intro.append(introduction, presenter);
+  }
 
   const experience = section('experience', data.experience.eyebrow, data.experience.title, data.experience.subtitle);
   const screens = node('div', 'pe-screens'); screens.setAttribute('role', 'group'); screens.setAttribute('aria-label', data.experience.title);
@@ -140,5 +146,6 @@ export function renderPortalExperience(root, data, { openContact, appendDocument
   next.append(actions, node('p', 'pe-caption', data.next.demoNote));
   const details = node('details', 'pv-full-details'); const body = node('div', 'pv-full-details-body');
   appendDocument(body); details.append(node('summary', '', data.detailsLabel), body);
-  root.replaceChildren(hero, navigation, intro, experience, outcomes, gallery, architecture, trust, delivery, next, details);
+  const overview = intro ? [intro, experience, outcomes, gallery] : [gallery, experience, outcomes];
+  root.replaceChildren(hero, navigation, ...overview, architecture, trust, delivery, next, details);
 }
