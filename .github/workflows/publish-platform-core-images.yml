@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - Platform-V11
+      - codex/coolify-check-st-20261217
     paths:
       - ".github/workflows/publish-platform-core-images.yml"
       - "Platfrom/backend/**"
@@ -134,7 +135,7 @@ jobs:
   publish-ui:
     name: Publish Platform UI image
     needs: changes
-    if: needs.changes.outputs.ui == 'true'
+    if: needs.changes.outputs.ui == 'true' && github.ref_name != 'codex/coolify-check-st-20261217'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

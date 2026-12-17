@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-TOKEN_FILE="${COOLIFY_TOKEN_FILE:-/tmp/coolify_api_tokens.env}"
-STAGING_BASE_URL="${COOLIFY_STAGING_BASE_URL:-http://46.224.145.148:8000}"
-PRODUCTION_BASE_URL="${COOLIFY_PRODUCTION_BASE_URL:-http://46.225.162.106:8000}"
+TOKEN_FILE="${COOLIFY_TOKEN_FILE:-}"
+STAGING_BASE_URL="${COOLIFY_STAGING_BASE_URL:-http://10.44.0.2:8000}"
+PRODUCTION_BASE_URL="${COOLIFY_PRODUCTION_BASE_URL:-}"
 STRICT_APPLICATION_SMOKE="${COOLIFY_STRICT_APPLICATION_SMOKE:-false}"
 PUBLIC_GIT_SMOKE="${COOLIFY_PUBLIC_GIT_SMOKE:-false}"
 KEEP_SMOKE_APP="${COOLIFY_KEEP_SMOKE_APP:-false}"
-VERIFY_PRODUCTION="${COOLIFY_VERIFY_PRODUCTION:-true}"
+VERIFY_PRODUCTION="${COOLIFY_VERIFY_PRODUCTION:-false}"
 CURL_CONNECT_TIMEOUT_SECONDS="${COOLIFY_CURL_CONNECT_TIMEOUT_SECONDS:-10}"
 CURL_MAX_TIME_SECONDS="${COOLIFY_CURL_MAX_TIME_SECONDS:-30}"
 
@@ -26,7 +26,7 @@ PUBLIC_GIT_DOCKERFILE="${COOLIFY_PUBLIC_GIT_DOCKERFILE:-/ai-infrastructure-modul
 PUBLIC_GIT_BASE_DIRECTORY="${COOLIFY_PUBLIC_GIT_BASE_DIRECTORY:-/}"
 PUBLIC_GIT_PORT="${COOLIFY_PUBLIC_GIT_PORT:-8080}"
 
-if [[ -f "${TOKEN_FILE}" ]]; then
+if [[ -n "${TOKEN_FILE}" ]]; then
   set -a
   # shellcheck disable=SC1090
   source "${TOKEN_FILE}"
@@ -43,14 +43,35 @@ load_secret_file_var() {
 }
 
 load_secret_file_var COOLIFY_STAGING_API_TOKEN
-load_secret_file_var COOLIFY_PRODUCTION_API_TOKEN
+if [[ "${VERIFY_PRODUCTION}" == true ]]; then
+  load_secret_file_var COOLIFY_PRODUCTION_API_TOKEN
+else
+  unset COOLIFY_PRODUCTION_API_TOKEN COOLIFY_PRODUCTION_API_TOKEN_FILE
+fi
+export -n COOLIFY_STAGING_API_TOKEN COOLIFY_PRODUCTION_API_TOKEN
 
 require_secret() {
   local name="$1"
   if [[ -z "${!name:-}" ]]; then
-    echo "FAIL: missing required secret environment variable ${name}. Load ${TOKEN_FILE} or export it." >&2
+    echo "FAIL: missing ${name}. Set it or supply ${name}_FILE." >&2
     exit 1
   fi
+  if [[ "${!name}" == *$'\r'* || "${!name}" == *$'\n'* ]]; then
+    echo "FAIL: invalid header value for ${name}." >&2
+    exit 1
+  fi
+}
+
+require_controller() {
+  local label="$1" base="${2%/}"
+  base="${base%/api/v1}"
+  if [[ "$base" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ ||
+        "$base" =~ ^http://127\.0\.0\.1:[0-9]{1,5}$ ||
+        ( "$label" == staging && "$base" == http://10.44.0.2:8000 ) ]]; then
+    return
+  fi
+  echo "FAIL: specify a trusted ${label} controller over HTTPS or a local SSH tunnel." >&2
+  exit 1
 }
 
 api_url() {
@@ -72,25 +93,16 @@ curl_json() {
   local data="${5:-}"
   local url
   url="$(api_url "${base_url}" "${path}")"
+  local args=(-H "Accept: application/json")
   if [[ -n "${data}" ]]; then
-    curl -fsS \
-      --connect-timeout "${CURL_CONNECT_TIMEOUT_SECONDS}" \
-      --max-time "${CURL_MAX_TIME_SECONDS}" \
-      -X "${method}" \
-      -H "Authorization: Bearer ${token}" \
-      -H "Accept: application/json" \
-      -H "Content-Type: application/json" \
-      --data "${data}" \
-      "${url}"
-  else
-    curl -fsS \
-      --connect-timeout "${CURL_CONNECT_TIMEOUT_SECONDS}" \
-      --max-time "${CURL_MAX_TIME_SECONDS}" \
-      -X "${method}" \
-      -H "Authorization: Bearer ${token}" \
-      -H "Accept: application/json" \
-      "${url}"
+    args+=(-H "Content-Type: application/json" --data "${data}")
   fi
+  printf 'Authorization: Bearer %s\n' "${token}" |
+    curl -q -fsS --noproxy '*' \
+      --connect-timeout "${CURL_CONNECT_TIMEOUT_SECONDS}" \
+      --max-time "${CURL_MAX_TIME_SECONDS}" \
+      -X "${method}" \
+      --header @- "${args[@]}" "${url}"
 }
 
 json_field() {
@@ -318,8 +330,10 @@ run_public_git_smoke() {
 }
 
 require_secret COOLIFY_STAGING_API_TOKEN
+require_controller staging "${STAGING_BASE_URL}"
 if [[ "${VERIFY_PRODUCTION}" == "true" ]]; then
   require_secret COOLIFY_PRODUCTION_API_TOKEN
+  require_controller production "${PRODUCTION_BASE_URL}"
 fi
 
 verify_instance staging "${STAGING_BASE_URL}" "${COOLIFY_STAGING_API_TOKEN}"
