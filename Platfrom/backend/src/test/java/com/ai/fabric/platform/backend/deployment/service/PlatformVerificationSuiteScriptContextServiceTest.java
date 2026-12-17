@@ -17,9 +17,28 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class PlatformVerificationSuiteScriptContextServiceTest {
+
+    @Test
+    void coolifyCheckUsesOnlyStagingCredentialsEvenWithProductionOverrides() {
+        PlatformSecretService secrets = mock(PlatformSecretService.class);
+        when(secrets.resolveSecret("COOLIFY_STAGING_API_TOKEN")).thenReturn("stage-only");
+        var service = new PlatformVerificationSuiteScriptContextService(
+            mock(PlatformVerificationSuiteProperties.class), mock(PlatformDeliveryProperties.class),
+            mock(PlatformAuthProperties.class), secrets, mock(DeploymentVerificationRolloutService.class));
+
+        var context = service.build(PlatformVerificationSuiteScriptContextService.SCRIPT_COOLIFY_PROVIDER_VERIFICATION,
+            Map.of("COOLIFY_VERIFY_PRODUCTION", "true", "COOLIFY_STAGING_BASE_URL", "https://other.invalid"));
+
+        assertThat(context.environment()).containsEntry("COOLIFY_VERIFY_PRODUCTION", "false")
+            .doesNotContainKey("COOLIFY_STAGING_BASE_URL");
+        assertThat(context.secretEnvironment()).isEqualTo(Map.of("COOLIFY_STAGING_API_TOKEN", "stage-only"));
+        verify(secrets, never()).resolveSecret("COOLIFY_PRODUCTION_API_TOKEN");
+    }
 
     @Test
     void buildsPlatformAdminRegressionContextFromCanonicalRollouts() {
