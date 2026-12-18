@@ -202,6 +202,29 @@ public class ExternalIntegrationPolicy {
         }
     }
 
+    /** Only the HTTPS host and manifest-bound hostname mirror may change, never the resource or account. */
+    Map<String, String> movedConfig(Profile profile, Approval approval, ReviewedEndpointMigration.Move move) {
+        if (!profile.allowedHosts().equals(Set.of(move.fromHost())) || profile.endpointFields().size() != 1)
+            throw conflict("ENDPOINT_REVIEW_STALE");
+        String field = profile.endpointFields().iterator().next();
+        var original = endpoints.requireUrl(approval.config().get(field), profile.allowedHosts());
+        var changed = new LinkedHashMap<>(approval.config());
+        changed.put(field, "https://" + move.toHost() + (original.getPort() == 443 ? ":443" : "") + original.getRawPath());
+        for (JsonNode dataset : manifest(profile).manifest().path("contributions").path("datasets")) {
+            var connection = dataset.at("/syncConnector/connectionProfile");
+            String mirror = connection.path("managedAllowedHostField").asText();
+            if (field.equals(connection.path("managedBaseUrlField").asText()) && !mirror.isBlank()) {
+                if (!move.fromHost().equals(approval.config().get(mirror))) throw conflict("ENDPOINT_REVIEW_STALE");
+                changed.put(mirror, move.toHost());
+            }
+        }
+        Profile effective = new Profile(profile.schemaVersion(), profile.id(), profile.bindingSlotId(), profile.pluginId(),
+            profile.pluginVersionId(), profile.manifestSha256(), profile.targetProfileIds(), profile.configFields(),
+            profile.secretFields(), profile.endpointFields(), profile.accountScopeFields(), Set.of(move.toHost()));
+        validateConfig(effective, changed, approval.accountScope());
+        return changed;
+    }
+
     public Map<String, String> textualObject(JsonNode input, int maxValueLength) {
         if (input == null || !input.isObject() || input.size() > 32) throw conflict("TEXT_OBJECT_REQUIRED");
         Map<String, String> result = new LinkedHashMap<>();
