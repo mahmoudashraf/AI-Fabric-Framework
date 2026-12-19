@@ -258,7 +258,17 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
             if (result.status() == AIExecutionStatus.SUCCEEDED && !complete(s)) throw new SecurityException("WORKER_INCOMPLETE");
             s.put("consumed", s.path("segmentWake").asInt());
             schedule(s);
-            return result.status() == AIExecutionStatus.WAITING_EXTERNAL && s.path("wake").asInt() > s.path("consumed").asInt();
+            if (result.status() != AIExecutionStatus.WAITING_EXTERNAL) return false;
+            if (s.path("wake").asInt() > s.path("consumed").asInt()) return true;
+            if (!needsManagerDecision(s,binding)) return false;
+            // Requeue the same goal. Duplicate observations cannot renew the per-command allowance.
+            int corrections = s.path("waitCorrections").asInt();
+            if (corrections >= Math.min(2, bundle.content().at("/policy/maxCorrections").asInt())) {
+                s.put("stop","WORKER_DECISION_UNRESOLVED");
+                return false;
+            }
+            s.put("waitCorrections",corrections + 1);
+            return true;
         });
     }
 

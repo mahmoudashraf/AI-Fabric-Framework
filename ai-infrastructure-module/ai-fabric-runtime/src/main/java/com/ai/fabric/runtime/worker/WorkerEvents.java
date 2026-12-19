@@ -142,6 +142,23 @@ final class WorkerEvents {
         } else s.remove(List.of("gapUntil", "gapRequested"));
     }
 
+    // This is a scheduling hint, not evidence or permission to execute a command.
+    static boolean needsManagerDecision(JsonNode s, JsonNode binding) {
+        if (!"running".equals(s.path("remoteState").asText()) || s.has("pending") || s.has("gapUntil")
+            || s.has("terminalSequence") || s.has("terminalReceipt") || s.has("stop") || s.has("outcome")
+            || s.path("steers").asInt() >= binding.path("maxSteers").asInt()) return false;
+        var event = s.path("events").path(s.path("wake").asText()).path("event");
+        var data = event.path("data");
+        String command = data.path("respondingToCommandId").textValue();
+        if (!"observation".equals(event.path("type").asText()) || !data.path("decisionRequired").isBoolean()
+            || !data.path("decisionRequired").booleanValue() || command == null
+            || !command.equals(s.path("lastAppliedCommand").textValue())) return false;
+        var receipt = s.path("receipts").path(command);
+        return s.has("jobId") && s.get("jobId").equals(event.path("jobId"))
+            && s.get("jobId").equals(receipt.path("jobId")) && s.has("jobRevision")
+            && s.get("jobRevision").equals(receipt.path("jobRevision"));
+    }
+
     static final class ProposalRevisionConflict extends ResponseStatusException {
         final int currentRevision;
         ProposalRevisionConflict(int currentRevision) {

@@ -150,6 +150,7 @@ class WorkerJourneyTest {
         when(bundle.contentHash()).thenReturn("artifact");
         var configuration = mapper.createObjectNode();
         configuration.putObject("goal").put("maxElapsedSeconds",300);
+        configuration.putObject("policy").put("maxCorrections",2);
         when(bundle.content()).thenReturn(configuration);
         when(bundle.workerProfile()).thenReturn(new WorkflowAssistanceBundle.Profile("review","review",specialist,
             Set.of("action:status","action:cancel"),Set.of("start","steer","status","cancel","worker_record_proposal"),List.of()));
@@ -602,6 +603,81 @@ class WorkerJourneyTest {
             assertThat(findings.at("/F1/status").asText()).isEqualTo("provisional");
             assertThat(findings.at("/F2/status").asText()).isEqualTo("revised");
         }));
+    }
+
+    private ObjectNode decision(int sequence, String op) {
+        var e = event(sequence,"observation");
+        e.withObject("/data").put("decisionRequired",true).put("respondingToCommandId",op);
+        return e;
+    }
+
+    @Test void workerDecisionResumesSameGoalUntilSteeredAndIgnoresOldResponses() {
+        withStartedWorker(() -> {
+            segment(1,true,AIExecutionStatus.WAITING_EXTERNAL,session ->
+                session.execute("start",ActionAccessMode.WRITE_ONLY,Map.of("instruction","Inspect snapshot"),action(1),(id,args) -> {
+                    runtime.event(decision(1,id));
+                    assertThat(session.directiveContext()).doesNotContainKey("managerDecisionRequired");
+                    return reply(args,"accepted",1);
+                }));
+            segment(2,true,AIExecutionStatus.WAITING_EXTERNAL,session -> {
+                var context = session.directiveContext();
+                assertThat(context).containsEntry("managerDecisionRequired",true).containsEntry("waitCorrections",0);
+                assertThat(context.toString()).contains("steer","evidence-1").doesNotContain("run:step:1");
+            });
+            runtime.stop();
+            runtime = open();
+            segment(3,false,AIExecutionStatus.WAITING_EXTERNAL,session -> {
+                assertThat(session.directiveContext()).containsEntry("waitCorrections",1);
+                session.execute("steer",ActionAccessMode.WRITE_ONLY,Map.of("instruction","Check details","evidenceRefs",List.of("e1")),
+                    action(2),(id,args) -> reply(args,"applied",2));
+                assertThat(session.directiveContext()).doesNotContainKey("managerDecisionRequired");
+            });
+            runtime.event(decision(2,"run:step:1"));
+            segment(4,false,AIExecutionStatus.WAITING_EXTERNAL,session ->
+                assertThat(session.directiveContext()).doesNotContainKey("managerDecisionRequired"));
+            runtime.event(decision(3,"run:step:2"));
+            segment(5,true,AIExecutionStatus.WAITING_EXTERNAL,session ->
+                assertThat(session.directiveContext()).containsEntry("managerDecisionRequired",true).containsEntry("waitCorrections",0));
+        });
+    }
+
+    @Test void repeatedWaitStopsVisiblyRatherThanLoopingOrSpendingAnotherStart() {
+        withStartedWorker(() -> {
+            remoteStart(true);
+            var request = decision(1,"run:step:1");
+            var receipt = runtime.event(request);
+            segment(2,true,AIExecutionStatus.WAITING_EXTERNAL,s -> {});
+            assertThat(runtime.event(request)).isEqualTo(receipt);
+            runtime.event(decision(2,"run:step:1"));
+            segment(3,true,AIExecutionStatus.WAITING_EXTERNAL,s -> {});
+            segment(4,false,AIExecutionStatus.WAITING_EXTERNAL,s -> {});
+            var row = runtime.journal.read(goal.get().authorityReference());
+            assertThat(row.path("stop").asText()).isEqualTo("WORKER_DECISION_UNRESOLVED");
+            assertThat(row.path("receipts").size()).isEqualTo(1);
+            verify(budget,times(1)).recordVerifiedWorkerIngress(owner);
+        });
+    }
+
+    @Test void decisionCannotOverrideGapsTerminalStateOrUnrelatedCommands() {
+        withStartedWorker(() -> {
+            remoteStart(true);
+            var malformed = decision(1,"run:step:1");
+            malformed.withObject("/data").put("decisionRequired","true");
+            runtime.event(malformed);
+            segment(2,false,AIExecutionStatus.WAITING_EXTERNAL,s ->
+                assertThat(s.directiveContext()).doesNotContainKey("managerDecisionRequired"));
+            runtime.event(decision(2,"unrelated"));
+            segment(3,false,AIExecutionStatus.WAITING_EXTERNAL,s ->
+                assertThat(s.directiveContext()).doesNotContainKey("managerDecisionRequired"));
+            runtime.event(decision(3,"run:step:1"));
+            runtime.event(event(5,"progress"));
+            segment(4,false,AIExecutionStatus.WAITING_EXTERNAL,s ->
+                assertThat(s.directiveContext()).doesNotContainKey("managerDecisionRequired"));
+            runtime.event(event(4,"progress"));
+            runtime.event(event(6,"failed"));
+            segment(5,false,AIExecutionStatus.FAILED,s ->
+                assertThat(s.directiveContext()).doesNotContainKey("managerDecisionRequired"));
+        });
     }
 
     @Test void oneGrantOneAdmissionAndSameJobAcrossRestartSteeringAndRevision() {
