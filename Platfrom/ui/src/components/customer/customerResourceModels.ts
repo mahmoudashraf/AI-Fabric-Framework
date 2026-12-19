@@ -31,7 +31,7 @@ export function deploymentResource(deployment: CustomerDeploymentSummary, offer?
     configurationFacts: [['Template', offer?.name ?? 'Not available'], ['Reviewed targets', offer ? String(offer.targets.length) : 'Not available'],
       ['Connection slots', offer ? String(offer.bindingSlots.length) : 'Not available']],
     advancedFacts: [[`${deploymentTerm.singular} ID`, deployment.deploymentId], ['Published version', deployment.activeVersionId ?? 'Not published'],
-      ['Offer ID', deployment.offerId], ['Bootstrap target', deployment.bootstrapTargetProfileId]],
+      ['Offer ID', deployment.offerId ?? 'Not used'], ['Bootstrap target', deployment.bootstrapTargetProfileId]],
   }
 }
 

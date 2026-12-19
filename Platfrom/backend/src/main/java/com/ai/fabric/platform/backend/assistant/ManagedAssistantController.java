@@ -9,7 +9,14 @@ import org.springframework.web.bind.annotation.*;
 @PreAuthorize("hasRole('PLATFORM_ADMIN')")
 public class ManagedAssistantController {
     private final ManagedAssistantRuntime runtime;
-    public ManagedAssistantController(ManagedAssistantRuntime runtime) { this.runtime = runtime; }
+    private final SelfHostedManagedAssistantBootstrap localBootstrap;
+    public ManagedAssistantController(ManagedAssistantRuntime runtime, SelfHostedManagedAssistantBootstrap localBootstrap) {
+        this.runtime = runtime; this.localBootstrap = localBootstrap;
+    }
     @PostMapping("/install")
     public Map<String, Object> install(@RequestBody ManagedAssistantRuntime.Install request) { return runtime.install(request); }
+    @PostMapping("/install-local")
+    public SelfHostedManagedAssistantBootstrap.Installation installLocal(@RequestBody SelfHostedManagedAssistantBootstrap.Install request) {
+        return localBootstrap.install(request);
+    }
 }

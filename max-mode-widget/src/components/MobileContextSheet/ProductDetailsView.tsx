@@ -6,6 +6,7 @@ import { Button } from "@/ui/button";
 import type { Document } from "@/types";
 import { formatFieldName, formatFieldValue } from "@/utils";
 import { SourceEvidenceContent } from "../SourceEvidenceContent";
+import { sourceMetadataEntries } from "@/sourcePresentation";
 
 function documentImageUrl(doc: Document) {
   return doc.imageUrl || doc.metadata?.imageUrl || doc.metadata?.image_url || doc.metadata?.featuredImage || doc.metadata?.featured_image;
@@ -48,7 +49,7 @@ export function ProductDetailsView({
         <div className="space-y-3">
           <h4 className="font-semibold text-gray-900 text-sm">Product Details</h4>
           <div className="space-y-2">
-            {Object.entries(selectedProduct.metadata).map(([key, value]) => {
+            {sourceMetadataEntries(selectedProduct.metadata).map(([key, value]) => {
               if (key === "imageUrl" || key === "imageAltText" || key === "image_url") return null;
               return (
                 <div key={key} className="p-3 bg-white/80 rounded-lg border border-blue-200">

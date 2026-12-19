@@ -10,11 +10,13 @@ import LinkRounded from '@mui/icons-material/LinkRounded'
 import PlayArrowRounded from '@mui/icons-material/PlayArrowRounded'
 import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import StorageOutlined from '@mui/icons-material/StorageOutlined'
+import CloudOutlined from '@mui/icons-material/CloudOutlined'
+import { CustomerAwsStorageSetup } from './CustomerAwsStorageSetup'
 import { usePlatformAuth } from '../../auth/PlatformAuthProvider'
 import type { DocumentStorageBindingSummary } from '../../api/platformApi'
 import { bindHostedDocumentStorage, createHostedDocumentStorage, documentStorageKeys, fetchHostedDocumentStorage,
   fetchHostedDocumentUploads, fetchHostedDocumentSelections, prepareHostedDocumentSelection, prepareHostedDocumentStorage, uploadHostedDocument,
-  type DocumentStorageSelectionItem, type PreparedDocumentSelection } from '../../api/documentStorageApi'
+  type DocumentStorageSelectionItem, type PreparedDocumentSelection, type HostedDocumentStorageCatalogue } from '../../api/documentStorageApi'
 
 type TargetChoice = { id: string; name: string }
 type RuntimeTarget = { targetProfileId: string; releaseId: string; datasetId: string }
@@ -27,7 +29,7 @@ export type HostedDocumentStorageSetupProps = {
   bindings?: DocumentStorageBindingSummary[]
   runtime?: RuntimeTarget
   canManage?: boolean
-  defaultMode?: 'hosted' | 'byo'
+  defaultMode?: 'hosted' | 'byo' | 'aws'
   byoStorage: ReactNode
   indexingHref?: string
   onEditorStateChange?: (state: { dirty: boolean; busy: boolean }) => void
@@ -76,6 +78,7 @@ function StorageSetupScope({ deploymentId, targetProfiles, initialTargetProfileI
   const client = useQueryClient()
   const fieldId = useId()
   const [mode, setMode] = useState(defaultMode)
+  const [awsState, setAwsState] = useState({ dirty: false, busy: false })
   const [connectionId, setConnectionId] = useState('')
   const [name, setName] = useState('Knowledge files')
   const [prefix, setPrefix] = useState('public/')
@@ -100,11 +103,15 @@ function StorageSetupScope({ deploymentId, targetProfiles, initialTargetProfileI
 
   const connectionsKey = documentStorageKeys.connections(scope, deploymentId)
   const catalogue = useQuery({ queryKey: connectionsKey,
-    queryFn: ({ signal }) => fetchHostedDocumentStorage(deploymentId, signal), retry: false, enabled: mode === 'hosted' })
-  const connection = catalogue.data?.connections.find(item => item.id === connectionId)
+    queryFn: ({ signal }) => fetchHostedDocumentStorage(deploymentId, signal), retry: false, enabled: mode !== 'byo',
+    refetchInterval: query => query.state.data?.connections.some(item => item.status === 'PREPARING') ? 2000 : false })
+  const modeConnections = catalogue.data?.connections.filter(item => mode === 'aws' ? item.mode === 'CUSTOMER_AWS_S3' : item.mode === 'LOOMAI_HOSTED_S3') ?? []
+  const connection = modeConnections.find(item => item.id === connectionId)
+  const providerAvailable = Boolean(mode === 'aws' ? catalogue.data?.awsAvailable : catalogue.data?.hostedAvailable)
+  const uploadsAvailable = providerAvailable && (mode !== 'aws' || connection?.aws?.uploadsEnabled === true)
   const uploadsKey = documentStorageKeys.uploads(scope, deploymentId, connectionId)
   const uploads = useQuery({ queryKey: uploadsKey, queryFn: ({ signal }) => fetchHostedDocumentUploads(deploymentId, connectionId, signal),
-    enabled: mode === 'hosted' && Boolean(connection), retry: false })
+    enabled: mode !== 'byo' && Boolean(connection), retry: false })
   const target = targetProfiles.find(item => item.id === targetId)
   const purposePrefix = prefix.trim().endsWith('/') ? prefix.trim() : `${prefix.trim()}/`
   const currentPrefixError = hostedPrefixError(prefix.trim())
@@ -116,7 +123,7 @@ function StorageSetupScope({ deploymentId, targetProfiles, initialTargetProfileI
   const selectionsKey = documentStorageKeys.selections(scope, deploymentId, connectionId, runtime?.targetProfileId ?? '', runtime?.releaseId ?? '')
   const selections = useQuery({ queryKey: selectionsKey,
     queryFn: ({ signal }) => fetchHostedDocumentSelections(deploymentId, connectionId, runtime!.targetProfileId, runtime!.releaseId, signal),
-    enabled: mode === 'hosted' && Boolean(connection) && liveSelection, retry: false })
+    enabled: mode !== 'byo' && Boolean(connection) && liveSelection, retry: false })
   const invalidateBindings = () => {
     for (const key of ['document-storage-bindings', 'deployment-marketplace-installs', 'deployment-draft', 'deployment-workspace']) {
       void client.invalidateQueries({ queryKey: [key, deploymentId] })
@@ -170,8 +177,8 @@ function StorageSetupScope({ deploymentId, targetProfiles, initialTargetProfileI
       if (onEditorStateChange && command.kind === 'selection') { setSelectedIds([]); setPublicApproved(false) }
     },
   })
-  const busy = mutation.isPending
-  const dirty = Boolean(file || selectedIds.length || name !== committed.name || prefix !== committed.prefix)
+  const busy = mutation.isPending || awsState.busy
+  const dirty = Boolean(file || selectedIds.length || (mode === 'hosted' && name !== committed.name) || prefix !== committed.prefix || awsState.dirty)
   useEffect(() => {
     onEditorStateChange?.({ dirty, busy })
     return () => onEditorStateChange?.({ dirty: false, busy: false })
@@ -199,39 +206,45 @@ function StorageSetupScope({ deploymentId, targetProfiles, initialTargetProfileI
     <Stack spacing={2}>
       <Typography variant="h6" component="h2">Document storage</Typography>
       <ToggleButtonGroup exclusive size="small" value={mode} aria-label="Document storage provider"
-        onChange={(_, value) => { if (value) setMode(value) }} disabled={busy}
-        sx={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', alignSelf: { xs: 'stretch', sm: 'flex-start' }, '& .MuiToggleButton-root': { minHeight: 44, px: 1 } }}>
+        onChange={(_, value) => { if (value) { setMode(value); setConnectionId(''); setFile(null); setSelectedIds([]); setPublicApproved(false) } }} disabled={busy}
+        sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(3, minmax(0, 1fr))' }, alignSelf: { xs: 'stretch', sm: 'flex-start' }, '& .MuiToggleButton-root': { minHeight: 44, px: 1 } }}>
         <ToggleButton value="hosted"><CloudDoneOutlined fontSize="small" sx={{ mr: 1 }} />Use LoomAI storage</ToggleButton>
+        <ToggleButton value="aws"><CloudOutlined fontSize="small" sx={{ mr: 1 }} />My AWS account</ToggleButton>
         <ToggleButton value="byo"><StorageOutlined fontSize="small" sx={{ mr: 1 }} />Connect my storage</ToggleButton>
       </ToggleButtonGroup>
       {mode === 'byo' ? byoStorage : <>
         {catalogue.isPending && <Stack direction="row" gap={1} role="status"><CircularProgress size={18} />Loading storage connections...</Stack>}
         {catalogue.isError && <Alert severity="error" action={<Button onClick={() => void catalogue.refetch()}>Retry</Button>}>{message(catalogue.error)}</Alert>}
         {catalogue.data && <>
-          {!catalogue.data.hostedAvailable && <Alert severity="info">Hosted storage changes are unavailable. Existing connections remain listed; bring-your-own storage is still supported.</Alert>}
-          <TextField select fullWidth size="small" id={`${fieldId}-connection`} label="Hosted storage connection"
+          {mode === 'hosted' && !catalogue.data.hostedAvailable && <Alert severity="info">Hosted storage changes are unavailable. Existing connections remain listed; bring-your-own storage is still supported.</Alert>}
+          <TextField select fullWidth size="small" id={`${fieldId}-connection`} label={mode === 'aws' ? 'AWS storage connection' : 'Hosted storage connection'}
             SelectProps={{ SelectDisplayProps: { 'aria-labelledby': `${fieldId}-connection-label` } }} value={connection ? connectionId : ''} disabled={busy}
             onChange={event => { setConnectionId(event.target.value); setSelectedIds([]); setPublicApproved(false); setFile(null); if (input.current) input.current.value = '' }}>
             <MenuItem value="">Select a connection</MenuItem>
-            {catalogue.data.connections.map(item => <MenuItem key={item.id} value={item.id} sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{item.name} ({item.status})</MenuItem>)}
+            {modeConnections.map(item => <MenuItem key={item.id} value={item.id} sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{item.name} ({item.status})</MenuItem>)}
           </TextField>
-          <Stack component="form" direction={{ xs: 'column', sm: 'row' }} gap={1} onSubmit={event => {
+          {mode === 'aws' && <CustomerAwsStorageSetup key={connection?.id ?? 'new'} deploymentId={deploymentId} scope={scope} connection={connection} canManage={canManage} available={providerAvailable}
+            onStateChange={setAwsState} onConnected={result => {
+              client.setQueryData<HostedDocumentStorageCatalogue>(connectionsKey, previous => previous ? { ...previous, connections: [...previous.connections.filter(item => item.id !== result.id), result] } : previous)
+              setConnectionId(result.id)
+            }} />}
+          {mode === 'hosted' && <Stack component="form" direction={{ xs: 'column', sm: 'row' }} gap={1} onSubmit={event => {
             event.preventDefault(); if (name.trim() && catalogue.data.hostedAvailable) submit({ kind: 'create', name: name.trim() }, ['create', name.trim()])
           }}>
             <TextField size="small" label="New connection name" value={name} inputProps={{ maxLength: 160 }} onChange={event => setName(event.target.value)} disabled={!canManage || busy || !catalogue.data.hostedAvailable} sx={{ flex: 1 }} />
             <Button type="submit" variant="outlined" startIcon={<AddRounded />} disabled={!canManage || busy || !name.trim() || !catalogue.data.hostedAvailable}>Create connection</Button>
-          </Stack>
+          </Stack>}
           {connection && <>
             <Stack direction="row" gap={1} alignItems="center" flexWrap="wrap">
               <Chip size="small" label={ready ? 'Storage ready' : connection.status} color={ready ? 'success' : 'default'} />
               <Tooltip title="Refresh storage, uploads and indexing status"><IconButton size="small" aria-label="Refresh hosted storage" disabled={busy} onClick={() => { void catalogue.refetch(); void uploads.refetch(); if (liveSelection) void selections.refetch() }}><RefreshRounded /></IconButton></Tooltip>
-              <Button size="small" variant="outlined" startIcon={<CloudDoneOutlined />} disabled={!canManage || busy || ready || !catalogue.data.hostedAvailable}
-                onClick={() => submit({ kind: 'prepare', connectionId }, ['prepare', connectionId])}>Prepare storage</Button>
+              {mode === 'hosted' && <Button size="small" variant="outlined" startIcon={<CloudDoneOutlined />} disabled={!canManage || busy || ready || !catalogue.data.hostedAvailable}
+                onClick={() => submit({ kind: 'prepare', connectionId }, ['prepare', connectionId])}>Prepare storage</Button>}
             </Stack>
             <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere' }}>
-              {connection.bucket ? `${ready ? 'Bucket' : 'Planned bucket'}: ${connection.bucket} | Region: ${connection.region} | Root: ${connection.rootPrefix}` : 'Configuration saved. Storage has not been prepared.'}
+              {connection.bucket ? `${connection.mode === 'CUSTOMER_AWS_S3' ? 'Existing bucket' : ready ? 'Bucket' : 'Planned bucket'}: ${connection.bucket} | Region: ${connection.region} | Root: ${connection.rootPrefix}` : 'Configuration saved. Storage has not been prepared.'}
             </Typography>
-            {connection.lastError && <Alert severity="error">{connection.lastError}</Alert>}
+            {mode === 'hosted' && connection.lastError && <Alert severity="error">{connection.lastError}</Alert>}
             <TextField fullWidth size="small" label="Purpose prefix" value={prefix} inputProps={{ maxLength: 480 }} disabled={!canManage || busy}
               onChange={event => { setPrefix(event.target.value); setSelectedIds([]); setPublicApproved(false) }} error={Boolean(currentPrefixError)}
               helperText={currentPrefixError ?? `Relative to ${connection.rootPrefix || 'knowledge/'}; public approval is separate.`} />
@@ -242,7 +255,7 @@ function StorageSetupScope({ deploymentId, targetProfiles, initialTargetProfileI
                 <MenuItem value="">Select an allowed target</MenuItem>
                 {targetProfiles.map(profile => <MenuItem key={profile.id} value={profile.id}>{profile.name}</MenuItem>)}
               </TextField>}
-              <Button variant="outlined" startIcon={<LinkRounded />} sx={{ flexShrink: 0 }} disabled={!canManage || busy || !ready || !target || !catalogue.data.hostedAvailable || Boolean(currentPrefixError)}
+              <Button variant="outlined" startIcon={<LinkRounded />} sx={{ flexShrink: 0 }} disabled={!canManage || busy || !ready || !target || !providerAvailable || Boolean(currentPrefixError)}
                 onClick={() => submit({ kind: 'bind', connectionId, targetProfileId: targetId, prefix: purposePrefix }, ['bind', connectionId, targetId, purposePrefix])}>Bind storage</Button>
             </Stack>
             {!targetProfiles.length && <Alert severity="info">No allowed storage targets are available.</Alert>}
@@ -250,6 +263,7 @@ function StorageSetupScope({ deploymentId, targetProfiles, initialTargetProfileI
               {targetProfiles.find(profile => profile.id === binding.targetProfileId)?.name ?? binding.targetProfileId}: {binding.status}{binding.credentialsPresent ? ' | Read-only binding configured' : ' | Reader credentials missing'}
               {typeof binding.safeMetadata.prefix === 'string' ? ` | ${binding.safeMetadata.prefix}` : ''}
             </Typography>)}
+            {mode === 'aws' && connection.aws?.uploadsEnabled === false && <Alert severity="info">This connection is read-only. Upload files using your AWS tools, then discover and index them here.</Alert>}
             <Stack component="form" spacing={1} onSubmit={event => {
               event.preventDefault()
               if (file && ready && !currentPrefixError && !uploadError) submit({ kind: 'upload', connectionId, file, prefix: purposePrefix }, ['upload', connectionId, purposePrefix, fileIdentity])
@@ -257,14 +271,14 @@ function StorageSetupScope({ deploymentId, targetProfiles, initialTargetProfileI
               <Box component="label" sx={{ display: 'grid', gap: 0.75, fontSize: 14 }}>
                 Document file
                 <Box component="input" ref={input} type="file" aria-label="Document file" accept={catalogue.data.supportedExtensions.map(extension => `.${extension}`).join(',')}
-                  disabled={!canManage || busy || !ready || !catalogue.data.hostedAvailable} sx={{ width: '100%', minWidth: 0 }} onChange={event => {
+                  disabled={!canManage || busy || !ready || !uploadsAvailable} sx={{ width: '100%', minWidth: 0 }} onChange={event => {
                     setFile(event.target.files?.[0] ?? null); setFileIdentity(crypto.randomUUID())
                   }} />
               </Box>
               <Typography variant="caption" color="text.secondary">{catalogue.data.supportedExtensions.map(extension => `.${extension}`).join(', ')} | Up to {bytes(catalogue.data.maxUploadBytes)}</Typography>
               {file && <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{file.name} ({bytes(file.size)})</Typography>}
               {uploadError && <Alert severity="warning">{uploadError}</Alert>}
-              <Button type="submit" variant="outlined" startIcon={<CloudUploadOutlined />} sx={{ alignSelf: 'flex-start' }} disabled={!canManage || busy || !ready || !file || !catalogue.data.hostedAvailable || Boolean(uploadError) || Boolean(currentPrefixError)}>Upload file</Button>
+              <Button type="submit" variant="outlined" startIcon={<CloudUploadOutlined />} sx={{ alignSelf: 'flex-start' }} disabled={!canManage || busy || !ready || !file || !uploadsAvailable || Boolean(uploadError) || Boolean(currentPrefixError)}>Upload file</Button>
             </Stack>
             <Typography variant="subtitle2" component="h3">Uploaded files</Typography>
             {uploads.isPending && <Typography role="status" variant="body2">Loading uploads...</Typography>}

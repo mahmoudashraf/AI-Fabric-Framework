@@ -20,6 +20,7 @@ import com.ai.fabric.platform.backend.deployment.model.DeploymentBundleModels.Se
 import com.ai.fabric.platform.backend.deployment.model.DeploymentBundleModels.DeploymentImportRequest;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentSummary;
+import com.ai.fabric.platform.backend.deployment.model.DeploymentTemplateSummary;
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentDraftRepository;
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentManagedVectorResourceRepository;
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentProviderResourceHandleRepository;
@@ -612,10 +613,29 @@ class DeploymentBundleExportImportServiceTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
     void cloneImportCreatesFreshTenantWhenTargetTenantIsNotExplicit(boolean developer) {
+        cloneIntoFreshTenant(developer, false);
+    }
+
+    @Test
+    void cloneFromLuceneStarterPreservesWeaviateProviderAfterCustomerSwitch() {
+        cloneIntoFreshTenant(false, true);
+    }
+
+    private void cloneIntoFreshTenant(boolean developer, boolean switchedProvider) {
         DeploymentBundleExportImportService service = service();
         DeploymentEntity sourceDeployment = deployment();
         if (developer) sourceDeployment.restrictToStaging();
         DeploymentDraftEntity sourceDraft = draft(sourceDeployment.getId());
+        if (switchedProvider) {
+            sourceDeployment.setTemplateId("custom-start-from-scratch");
+            sourceDraft.setProviderConfigJson("""
+                {"vectorStrategy":"weaviate","vectorProvisioningMode":"EXTERNAL_EXISTING","curatedModuleId":"default"}
+                """);
+            var template = mock(DeploymentTemplateSummary.class);
+            when(template.id()).thenReturn(sourceDeployment.getTemplateId());
+            when(template.vectorStrategy()).thenReturn("lucene");
+            when(deploymentService.listTemplates()).thenReturn(List.of(template));
+        }
         PlatformSecretEntity secret = deploymentSecret("MANAGED_DEPLOYMENT_SECRET", "super-secret-value", sourceDeployment.getId());
         stubExportState(sourceDeployment, sourceDraft, secret);
         var export = service.exportDeployment(
@@ -674,10 +694,41 @@ class DeploymentBundleExportImportServiceTest {
         verify(deploymentService).createDeployment(requestCaptor.capture());
         assertThat(requestCaptor.getValue().customerId()).isEqualTo(sourceDeployment.getCustomerId());
         assertThat(requestCaptor.getValue().tenantId()).isNull();
+        if (switchedProvider) {
+            assertThat(requestCaptor.getValue().vectorProvisioningMode()).isEqualTo("LOCAL_MANAGED");
+            assertThat(importedDraft.getProviderConfigJson()).isEqualTo(sourceDraft.getProviderConfigJson().trim());
+        }
         ArgumentCaptor<DeploymentDraftEntity> draftCaptor = ArgumentCaptor.forClass(DeploymentDraftEntity.class);
         verify(draftRepository).save(draftCaptor.capture());
         assertThat(draftCaptor.getValue().getEntityConfigContractVersion())
             .isEqualTo(EntityConfigContractService.CONTRACT_VERSION_V04);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+        "managed-configuration-assistant, LOCAL_MANAGED, Build with AI cannot be cloned",
+        "custom-start-from-scratch, EXTERNAL_EXISTING, The exported search provider"
+    })
+    void previewAndExecutionRejectIneligibleClonesBeforeCreatingADraft(String template, String mode, String reason) {
+        var service = service();
+        var source = deployment();
+        source.setTemplateId(template);
+        var draft = draft(source.getId());
+        draft.setProviderConfigJson("""
+            {"vectorStrategy":"lucene","vectorProvisioningMode":"%s"}
+            """.formatted(mode));
+        stubExportState(source, draft, deploymentSecret("MANAGED_DEPLOYMENT_SECRET", "test-only", source.getId()));
+        var bundle = service.exportDeployment(source.getId(),
+            new DeploymentExportRequest(ExportMode.CONFIG_ONLY, "test", null, false, false)).bundle();
+        var preview = service.previewImport(new DeploymentImportPreviewRequest(bundle, ImportMode.CONFIG_ONLY_CLONE,
+            null, "copy", "staging", null, null, null, null, null));
+        assertThat(preview.blockingIssues()).anyMatch(issue -> issue.startsWith(reason));
+        assertThatThrownBy(() -> service.importDeployment(new DeploymentImportRequest(bundle, ImportMode.CONFIG_ONLY_CLONE,
+            null, "copy", "staging", null, null, null, null, null))).hasMessageContaining(reason);
+        verify(deploymentService, never()).createDeployment(any());
+        var restore = service.previewImport(new DeploymentImportPreviewRequest(bundle, ImportMode.RESTORE_IN_PLACE,
+            source.getId(), null, "staging", null, null, null, null, null));
+        assertThat(restore.blockingIssues()).isEmpty();
     }
 
     @Test void editedBundleCannotRelaxKnownSourceOrExistingTargetPolicy() {

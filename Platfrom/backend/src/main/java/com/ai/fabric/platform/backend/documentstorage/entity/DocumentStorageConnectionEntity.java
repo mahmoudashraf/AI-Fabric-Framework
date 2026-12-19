@@ -20,6 +20,7 @@ public class DocumentStorageConnectionEntity {
     @Column(nullable = false) private String status;
     @Column(nullable = false) private String operationKey;
     private String lastError;
+    @Column(columnDefinition = "TEXT") private String awsConfigJson;
     @Column(nullable = false) private Instant createdAt;
     @Column(nullable = false) private Instant updatedAt;
     @Version private long revision;

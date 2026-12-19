@@ -1,5 +1,6 @@
 package com.ai.fabric.platform.backend.customerselfservice;
 
+import com.ai.fabric.platform.backend.config.InstallationProperties;
 import com.ai.fabric.platform.backend.audit.repository.PlatformAuditEventRepository;
 import com.ai.fabric.platform.backend.audit.service.PlatformAuditService;
 import com.ai.fabric.platform.backend.customerselfservice.config.CustomerSelfServiceProperties;
@@ -35,6 +36,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -60,6 +62,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 /** The factory is mocked; grants, locks, authorization, installs, commands and audit writes are real H2 JPA. */
+@EnableConfigurationProperties(InstallationProperties.class)
 @DataJpaTest(properties = {"spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=create-drop"}, showSql = false)
 @Import({CustomerDeploymentBootstrapService.class, CustomerOfferEntitlementService.class,
     CustomerDeploymentStorageSelectionService.class,
@@ -530,7 +533,8 @@ class CustomerDeploymentBootstrapPersistenceIntegrationTest {
         @Bean CustomerTargetPlacementService placement(CustomerSelfServiceProperties properties,
             CustomerReviewedCompositionService composition, CustomerOfferCodec codec, CustomerPlacementEvidenceRepository evidence) {
             // Remote dependencies are deliberately unwired; only the real cached-evidence path is available.
-            return new CustomerTargetPlacementService(properties, null, null, composition, codec, evidence);
+            return new CustomerTargetPlacementService(properties, null, null, composition, codec, evidence,
+                mock(com.ai.fabric.platform.backend.config.InstallationProperties.class));
         }
     }
 }

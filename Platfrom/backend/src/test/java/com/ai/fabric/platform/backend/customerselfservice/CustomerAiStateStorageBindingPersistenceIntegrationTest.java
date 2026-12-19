@@ -2,6 +2,7 @@ package com.ai.fabric.platform.backend.customerselfservice;
 
 import com.ai.fabric.platform.backend.aiworkspace.service.*;
 import com.ai.fabric.platform.backend.audit.service.PlatformAuditService;
+import com.ai.fabric.platform.backend.config.InstallationProperties;
 import com.ai.fabric.platform.backend.config.PlatformAIWorkspaceProperties;
 import com.ai.fabric.platform.backend.customerselfservice.config.CustomerSelfServiceProperties;
 import com.ai.fabric.platform.backend.customerselfservice.entity.*;
@@ -101,7 +102,7 @@ import static org.mockito.Mockito.*;
     "spring.jpa.hibernate.ddl-auto=none", "spring.datasource.hikari.maximum-pool-size=6"
 }, showSql = false)
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@EnableConfigurationProperties(DeploymentOperationsProperties.class)
+@EnableConfigurationProperties({DeploymentOperationsProperties.class, InstallationProperties.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Testcontainers
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -795,7 +796,8 @@ class CustomerAiStateStorageBindingPersistenceIntegrationTest {
         @Bean CustomerTargetPlacementService placement(CustomerSelfServiceProperties properties,
             CustomerReviewedCompositionService composition, CustomerOfferCodec codec, CustomerPlacementEvidenceRepository evidence) {
             // Real configured-target validation; provider HTTP dependencies are deliberately absent.
-            return new CustomerTargetPlacementService(properties, null, null, composition, codec, evidence);
+            return new CustomerTargetPlacementService(properties, null, null, composition, codec, evidence,
+                mock(com.ai.fabric.platform.backend.config.InstallationProperties.class));
         }
     }
 }

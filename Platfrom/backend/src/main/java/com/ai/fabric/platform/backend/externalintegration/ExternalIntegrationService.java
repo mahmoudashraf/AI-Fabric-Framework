@@ -52,6 +52,8 @@ public class ExternalIntegrationService {
     private final PlatformAuditService audit;
     private final Validator validator;
     private final ExternalIntegrationOwnerEligibility owners;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ReviewedStagingTransfer stagingTransfer;
 
     public ExternalIntegrationService(CustomerOfferEntitlementService entitlements, CustomerSelfServiceAuthorizationService authorization,
         CustomerReviewedCompositionService composition, CustomerEntitlementCommandRepository commands, DeploymentRepository deployments,
@@ -74,6 +76,7 @@ public class ExternalIntegrationService {
         var config = policy.textualObject(request.config(), 2048);
         var account = policy.textualObject(request.accountScope(), 2048);
         policy.validateConfig(context.profile(), config, account);
+        if (stagingTransfer != null) stagingTransfer.requireSettings(context.scope(), config, account);
         String fingerprint = integrity.seal(Map.of("scope", context.scope(), "request", request,
             "actor", actorId(), "offerFingerprint", context.offerFingerprint(), "versionHash", context.version().getConfigHash(),
             "targetFingerprint", context.targetFingerprint()));
@@ -198,11 +201,12 @@ public class ExternalIntegrationService {
             .orElseThrow(() -> conflict("VERSION_SCOPE_MISMATCH"));
         var offer = entitlements.requireOffer(offerId);
         var profiles = policy.profilesForVersion(entitlements.definition(offer), codec.tree(version.getCompositionProvenanceJson()));
+        var target = targets.findById(targetId).filter(value -> value.isActive()).orElseThrow(() -> conflict("TARGET_REQUIRED"));
+        if (stagingTransfer != null) profiles = stagingTransfer.destination(deployment, target, offerId, profiles);
         var selected = profiles.stream().filter(value -> slotId.equals(value.bindingSlotId()) && profileId.equals(value.id())
             && value.targetProfileIds().contains(targetId)).toList();
         if (selected.size() != 1) throw conflict("PROFILE_SCOPE_MISMATCH");
         var profile = selected.getFirst();
-        var target = targets.findById(targetId).filter(value -> value.isActive()).orElseThrow(() -> conflict("TARGET_REQUIRED"));
         return new Context(new Scope(offerId, deployment.getCustomerId(), deployment.getTenantId(), deployment.getId(), versionId,
             targetId, slotId, profileId), profile, version, offer.getFingerprint(), DeploymentTargetProfileIdentity.fingerprint(mapper, target));
     }
@@ -211,6 +215,7 @@ public class ExternalIntegrationService {
             || !context.version().getConfigHash().equals(approval.versionConfigHash())
             || !context.targetFingerprint().equals(approval.targetFingerprint())) throw conflict("APPROVAL_STALE_OR_FOREIGN");
         policy.validateConfig(approval.profile(), approval.config(), approval.accountScope());
+        if (stagingTransfer != null) stagingTransfer.requireSettings(context.scope(), approval.config(), approval.accountScope());
     }
     private DeploymentEntity lock(String deploymentId, String customerId) {
         return deployments.findByIdForUpdate(deploymentId).filter(value -> value.getCustomerId() != null && value.getTenantId() != null

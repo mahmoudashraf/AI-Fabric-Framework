@@ -620,9 +620,7 @@ public class CoolifyApiClient {
         String safeMountPath = requireAbsolutePath(mountPath, "storage mount path");
         List<CoolifyApplicationStorageSummary> existing = listApplicationStorages(connection, safeApplicationUuid);
         Optional<CoolifyApplicationStorageSummary> exact = existing.stream()
-            .filter(storage -> safeMountPath.equals(storage.mountPath()))
-            .filter(storage -> "persistent".equals(storage.type()))
-            .filter(storage -> safeHostPath.equals(storage.hostPath()))
+            .filter(storage -> matchesDirectoryStorage(storage, safeHostPath, safeMountPath))
             .findFirst();
         if (exact.isPresent()) {
             return exact.get();
@@ -634,9 +632,16 @@ public class CoolifyApiClient {
         }
 
         ObjectNode body = objectMapper.createObjectNode();
-        body.put("type", "persistent");
-        body.put("name", safeName);
-        body.put("host_path", safeHostPath);
+        // Only the reviewed native pin changes the request contract; existing SaaS targets retain theirs.
+        if (connection.config() != null && "4.7.9".equals(connection.config().apiVersionPinned())) {
+            body.put("type", "file");
+            body.put("is_directory", true);
+            body.put("fs_path", safeHostPath);
+        } else {
+            body.put("type", "persistent");
+            body.put("name", safeName);
+            body.put("host_path", safeHostPath);
+        }
         body.put("mount_path", safeMountPath);
         requestJson(
             connection,
@@ -647,13 +652,17 @@ public class CoolifyApiClient {
         );
 
         return listApplicationStorages(connection, safeApplicationUuid).stream()
-            .filter(storage -> safeMountPath.equals(storage.mountPath()))
-            .filter(storage -> "persistent".equals(storage.type()))
-            .filter(storage -> safeHostPath.equals(storage.hostPath()))
+            .filter(storage -> matchesDirectoryStorage(storage, safeHostPath, safeMountPath))
             .findFirst()
             .orElseThrow(() -> new IllegalStateException(
                 "Coolify did not expose the reconciled document source storage mapping."
             ));
+    }
+
+    private boolean matchesDirectoryStorage(CoolifyApplicationStorageSummary storage, String hostPath, String mountPath) {
+        return mountPath.equals(storage.mountPath()) && hostPath.equals(storage.hostPath())
+            && ("persistent".equals(storage.type())
+                || ("file".equals(storage.type()) && storage.directory() && !storage.raw().path("is_host_file").asBoolean(false)));
     }
 
     public CoolifyApplicationStorageSummary reconcilePersistentVolumeStorage(

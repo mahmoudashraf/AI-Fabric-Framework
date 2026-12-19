@@ -13,6 +13,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.mock;
 
 class ProviderUsageModeResolverTest {
     private final DeploymentOperationsProperties properties = new DeploymentOperationsProperties();
@@ -25,8 +26,14 @@ class ProviderUsageModeResolverTest {
         jdbc = new JdbcTemplate(new DriverManagerDataSource("jdbc:h2:mem:provider_modes_" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1", "sa", ""));
         jdbc.execute("CREATE TABLE provider_usage_allocations(approval_id VARCHAR(96),deployment_id VARCHAR(64),target_profile_id VARCHAR(64),payload_json TEXT DEFAULT '{}')");
         ProviderUsageCoreReleaseTestSchema.create(jdbc);
-        resolver = new ProviderUsageModeResolver(properties, jdbc,
-            new CoreReleaseAuthorizationStore(jdbc, new ObjectMapper().findAndRegisterModules()));
+        var authorizations = new CoreReleaseAuthorizationStore(jdbc, new ObjectMapper().findAndRegisterModules());
+        resolver = new ProviderUsageModeResolver(properties, jdbc, authorizations,
+            new SelfHostedProviderUsageAdmission(
+                new com.ai.fabric.platform.backend.config.InstallationProperties(
+                    com.ai.fabric.platform.backend.config.InstallationProperties.Mode.SAAS),
+                mock(com.ai.fabric.platform.backend.deployment.repository.DeploymentTargetProfileRepository.class),
+                mock(com.ai.fabric.platform.backend.tenant.repository.PlatformCustomerRepository.class),
+                mock(com.ai.fabric.platform.backend.secret.service.DeploymentProviderSecretResolutionService.class), jdbc, authorizations));
         deployment.setId("deployment"); deployment.setCustomerId("customer"); deployment.setTenantId("tenant");
         release.setId("release-deployment"); release.setDeploymentId("deployment"); release.setDeploymentVersionId("version-deployment");
         release.setTargetProfileId("target"); release.setSourceArtifactId("artifact");
@@ -44,6 +51,21 @@ class ProviderUsageModeResolverTest {
         assertThatThrownBy(() -> resolver.resolve(deployment, "target")).hasMessageContaining("TEAM_TARGET_NOT_AUTHORIZED");
         properties.setTeamAuthorizedTargets(Set.of("target"));
         assertThat(resolver.resolve(deployment, "target")).isEqualTo("TEAM_AUTHORIZED");
+    }
+
+    @Test void grantRequirementIsExactAndCannotExpandTheServerAllowlist() {
+        properties.setProviderUsageMode("TEAM_AUTHORIZED");
+        properties.setTeamAuthorizedTargets(Set.of("target", "other"));
+        properties.setFundedDeploymentTargets(Set.of("deployment:target", "deployment:blocked", "*:other"));
+        assertThat(resolver.resolve(deployment, "target")).isEqualTo("FUNDED");
+        assertThat(resolver.resolve(deployment, "other")).isEqualTo("TEAM_AUTHORIZED");
+        assertThatThrownBy(() -> resolver.resolve(deployment, "blocked")).hasMessageContaining("TEAM_TARGET_NOT_AUTHORIZED");
+        assertThat(resolver.forRelease(deployment, release)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM provider_usage_allocations", Integer.class)).isZero();
+        deployment.setId("other");
+        assertThat(resolver.resolve(deployment, "target")).isEqualTo("TEAM_AUTHORIZED");
+        properties.setProviderUsageMode("CUSTOMER_KEY");
+        assertThatThrownBy(() -> resolver.resolve(deployment, "target")).hasMessageContaining("CUSTOMER_KEY_NOT_SUPPORTED");
     }
 
     @Test void historicalAllocationsDoNotOverrideTheServerAuthorizedModeForANewRelease() {

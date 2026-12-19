@@ -1,0 +1,57 @@
+# Independent installation defaults. The installer supplies owned secrets and addresses.
+platform:
+  installation:
+    mode: SELF_HOSTED
+    secret-encryption-key: ${LOOMAI_INSTALLATION_ENCRYPTION_KEY:}
+  bootstrap:
+    sample-enabled: false
+    ecommerce-demo:
+      enabled: false
+      auto-apply: false
+  auth:
+    enabled: true
+    session-enabled: true
+    customer-supabase:
+      enabled: false
+    supabase:
+      enabled: false
+      issuer: ""
+      jwks-uri: ""
+      project-ref: ""
+      partner-app-url: ""
+  core-services:
+    enabled: false
+    services: []
+  document-storage:
+    hosted:
+      enabled: false
+    customer-aws:
+      enabled: false
+  deployment-operations:
+    provider-usage-mode: CUSTOMER_KEY
+    team-authorized-targets: []
+  provisioning:
+    mode: COOLIFY
+    runtime-dev-defaults-enabled: false
+  ai-workspace:
+    standalone-base-domain: ${LOOMAI_APP_DOMAIN:apps.localhost}
+    standalone-shell-base-url: ${LOOMAI_ENGAGE_BASE_URL:}
+    shopify-bridge-base-url: ""
+  notifications:
+    merchant-email:
+      enabled: false
+      dry-run: false
+  verification:
+    suites:
+      platform-ui-base-url: ${PLATFORM_UI_BASE_URL:}
+      shopify-bridge-base-url: ""
+      shopify-shop-domain: ""
+      partner-ui-base-url: ""
+  marketplace:
+    dataset-sync:
+      enabled: false
+
+shopify:
+  companion:
+    bootstrap:
+      default-qdrant-host: ""

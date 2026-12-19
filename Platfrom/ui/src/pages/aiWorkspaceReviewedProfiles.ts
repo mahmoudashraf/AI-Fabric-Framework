@@ -1,4 +1,5 @@
 import type {
+  AIWorkspaceCatalogSummary,
   AIWorkspaceInstallationSummary,
   CustomerOfferSummary,
   SaveAIWorkspaceInstallationRequest,
@@ -176,6 +177,28 @@ export async function resolveReviewedWorkspaceProfiles(
     if (choice && !choices.some((item) => item.id === choice.id)) choices.push(choice)
   }
   return choices
+}
+
+/** Local starter defaults come from supported enabled catalogue entries, not SaaS offer pins. */
+export async function resolveSelfHostedWorkspaceProfiles(
+  catalog: AIWorkspaceCatalogSummary | null,
+  customerId: string,
+  installations: AIWorkspaceInstallationSummary[],
+): Promise<ReviewedWorkspaceProfile[]> {
+  const owned = await resolveReviewedWorkspaceProfiles(null, customerId, installations)
+  const pack = catalog?.experiencePacks.find(item => item.code === 'generic-workspace' && item.version === '1.0.0' && item.enabled)
+  const connection = catalog?.connectionProfiles.find(item => item.code === 'runtime-anonymous-direct' && item.version === '1.0.0'
+    && item.mode === 'public-runtime-anonymous' && item.handler === 'direct-public-runtime' && item.enabled)
+  const authentication = catalog?.authenticationProfiles.find(item => item.code === 'none' && item.version === '1.0.0' && item.enabled)
+  if (!catalog?.assetsReady || !pack || !connection || !authentication) return owned
+  const starter = await resolveProfile(null, 'self-hosted:knowledge', 'Answer questions', {
+    packCode: pack.code, packVersion: pack.version,
+    connectionMode: 'PUBLIC_RUNTIME_ANONYMOUS', connectionProfileCode: connection.code, connectionProfileVersion: connection.version,
+    deliveryMode: 'STANDALONE', connectionConfiguration: {},
+    configuration: { app: { assistantLabel: 'Company knowledge' }, capabilities: { currentPage: false, handover: false } },
+  }, null, { profileCode: authentication.code, profileVersion: authentication.version,
+    interactionPolicy: 'PUBLIC', configuration: {} }, false, false)
+  return starter ? [starter, ...owned] : owned
 }
 
 export function reviewedWorkspaceRequest(

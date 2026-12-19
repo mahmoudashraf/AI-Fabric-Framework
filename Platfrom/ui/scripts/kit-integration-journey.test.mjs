@@ -22,7 +22,8 @@ async function loadLocal(relative, dependencies = {}) {
   return exports
 }
 const config = await loadLocal('../src/integrationTeam.ts')
-const booking = await loadLocal('../src/components/IntegrationCallButton.tsx', { '../integrationTeam': config })
+const booking = await loadLocal('../src/components/IntegrationCallButton.tsx', { '../integrationTeam': config,
+  '../auth/PlatformAuthProvider': { usePlatformAuth: () => ({ installation: { mode: 'SAAS' } }) } })
 const source = await readFile(new URL('../src/components/kits/KitIntegrationJourney.tsx', import.meta.url), 'utf8')
 const compiled = ts.transpileModule(source, { compilerOptions: {
   target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX,

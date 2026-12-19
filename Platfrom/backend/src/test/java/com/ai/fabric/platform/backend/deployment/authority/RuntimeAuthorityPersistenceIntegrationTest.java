@@ -1,6 +1,7 @@
 package com.ai.fabric.platform.backend.deployment.authority;
 
 import com.ai.fabric.platform.backend.audit.service.PlatformAuditService;
+import com.ai.fabric.platform.backend.config.InstallationProperties;
 import com.ai.fabric.platform.backend.deployment.entity.*;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType;
 import com.ai.fabric.platform.backend.deployment.repository.*;
@@ -16,6 +17,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
@@ -34,13 +36,15 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @DataJpaTest(showSql = false, properties = {
-    "spring.flyway.target=120.36",
+    "spring.flyway.target=120.36.2",
     "spring.datasource.url=jdbc:h2:mem:r1-authority;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=10000",
     "spring.jpa.show-sql=false"
 })
 @ActiveProfiles("test")
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
+@EnableConfigurationProperties(InstallationProperties.class)
 @Import({DeploymentRuntimeAuthorityService.class, DeploymentExecutionSecretService.class,
+    com.ai.fabric.platform.backend.secret.entity.PlatformSecretValueConverter.class,
     PlatformSecretService.class, RuntimePrivateAssertionSigningService.class, ObjectMapper.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class RuntimeAuthorityPersistenceIntegrationTest {

@@ -17,6 +17,37 @@ class WorkflowAssistanceCompilerTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private final WorkflowAssistanceCompiler compiler = new WorkflowAssistanceCompiler(mapper);
     private final ConfigurationAssistantTemplate template = new ConfigurationAssistantTemplate(mapper);
+    @Test void conversationTeamHasOnlyDerivedManagerAuthorityAndInheritedLimits() throws Exception {
+        var behavior = mapper.createObjectNode().put("type", "CONVERSATIONAL");
+        var config = (ObjectNode) template.behavior().path("workflowAssistance").deepCopy();
+        behavior.set("workflowAssistance", config);
+        config.put("entryPoint", "BUSINESS_CHAT").put("managerMode", "DELEGATE_ONLY").put("defaultProfileId", "manager");
+        config.putArray("taskBindings");
+        var profiles = config.putArray("profiles");
+        for (String id : java.util.List.of("manager", "applicant", "questions")) {
+            var item = profiles.addObject().put("id", id).put("name", id).put("purpose", "Help with " + id).put("instructions", "Assist.");
+            item.putArray("readActions"); item.putArray("writeActions");
+            if (id.equals("manager")) item.putArray("delegatedProfiles").add("applicant").add("questions");
+            else item.putArray("readActions").add("load");
+            if (id.equals("applicant")) item.putArray("writeActions").add("save");
+        }
+        var authority = new SpecialistAssistanceCompiler.Authority(Map.of("load", Set.of("draft:read")), Set.of(),
+            Map.of("save", Set.of("draft:save")));
+        var provider = mapper.readTree("{\"conversationalAutonomy\":{\"enabled\":true,\"maxActionsPerSegment\":6}}");
+        var compiled = compiler.compileBehavior(behavior, authority, provider).at("/workflowAssistance/compiled");
+        assertThat(compiled.path("entryPoint").asText()).isEqualTo("BUSINESS_CHAT");
+        assertThat(compiled.at("/profiles/0/allowedActions")).hasSize(2);
+        assertThat(compiled.at("/profiles/2/allowedActions")).hasSize(1);
+        assertThat(compiled.at("/policy/maxActionSteps").asInt()).isEqualTo(6);
+        assertThatThrownBy(() -> compiler.compileBehavior(behavior, authority, null)).hasMessageContaining("autonomous");
+        var limits = (ObjectNode) provider.path("conversationalAutonomy");
+        limits.put("defaultEnabled", false);
+        assertThatThrownBy(() -> compiler.compileBehavior(behavior, authority, provider)).hasMessageContaining("by default");
+        limits.put("defaultEnabled", true);
+        assertThat(compiler.compileBehavior(behavior, authority, provider).at("/workflowAssistance/compiled")).isEqualTo(compiled);
+        ((ObjectNode) profiles.get(0)).putArray("writeActions").add("save");
+        assertThatThrownBy(() -> compiler.compileBehavior(behavior, authority, provider)).hasMessageContaining("manager");
+    }
     private SpecialistAssistanceCompiler.Authority authority() {
         return new SpecialistAssistanceCompiler.Authority(AuthoringNativeCapabilities.READS.stream()
             .collect(Collectors.toMap(n -> n, n -> Set.of("configuration:author"))), Set.of(),

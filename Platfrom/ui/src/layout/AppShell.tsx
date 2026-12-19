@@ -1,6 +1,8 @@
 import { deploymentTerm } from '../deploymentTerminology'
 import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded'
 import { isCustomerSession } from '../auth/customerSession'
+import { usePlatformAuth } from '../auth/PlatformAuthProvider'
+import SystemUpdateAltRoundedIcon from '@mui/icons-material/SystemUpdateAltRounded'
 import AutoFixHighRoundedIcon from '@mui/icons-material/AutoFixHighRounded'
 import ApprovalRoundedIcon from '@mui/icons-material/ApprovalRounded'
 import FactCheckRoundedIcon from '@mui/icons-material/FactCheckRounded'
@@ -77,6 +79,7 @@ const navItems = [
   { label: 'Inference Services', path: '/inference-services', icon: <MemoryRoundedIcon />, platformAdminOnly: true },
   { label: 'Product Services', path: '/product-services', icon: <PrecisionManufacturingRoundedIcon />, platformAdminOnly: true },
   { label: 'Servers & Resources', path: '/infrastructure/monitoring', icon: <InsightsRoundedIcon />, monitoringAdminOnly: true },
+  { label: 'System updates', path: '/system/updates', icon: <SystemUpdateAltRoundedIcon />, monitoringAdminOnly: true },
   { label: 'Partner Privileges', path: '/partner-privileges', icon: <ManageAccountsRoundedIcon />, platformAdminOnly: true },
   { label: 'Shopify Profiles', path: '/shopify-package-profiles', icon: <TuneRoundedIcon />, platformAdminOnly: true },
   { label: 'Shopify Launch', path: '/shopify-launch-readiness', icon: <RocketLaunchRoundedIcon />, platformAdminOnly: true },
@@ -115,6 +118,7 @@ type AppShellProps = {
 }
 
 export function AppShell({ children, session, onSignOut }: AppShellProps) {
+  const { installation } = usePlatformAuth()
   const location = useLocation()
   const workspace = useDeploymentWorkspace()
   const compactNavigation = useMediaQuery(useTheme().breakpoints.down('md'))
@@ -126,6 +130,7 @@ export function AppShell({ children, session, onSignOut }: AppShellProps) {
   const visibleNavItems = navItems.filter((item) => {
     if (item.staffOperatorOnly) return session?.authenticated === true && session.role === 'PLATFORM_OPERATOR'
     if (customerWorkspace && !customerNavigation.includes(item.path)) return false
+    if (item.path === '/system/updates' && installation?.mode !== 'SELF_HOSTED') return false
     if (item.monitoringAdminOnly) return session?.authenticated === true && session.role === 'PLATFORM_ADMIN' && !session.customerId
     if (item.behaviorOperationsOnly) {
       return ['AGENTIC_SPECIALIST_TEAM', 'SMART_BRAIN'].includes(

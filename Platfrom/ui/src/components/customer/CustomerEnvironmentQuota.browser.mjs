@@ -22,8 +22,9 @@ const server = await createServer({ root: fileURLToPath(new URL('../../..', impo
         import{ThemeProvider,createTheme,CssBaseline}from'@mui/material';import{Auth}from'/__quota-auth';
         import{CustomerEnvironmentQuota}from'/src/components/customer/CustomerEnvironmentQuota.tsx';
         const client=new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false}}});
-        function App(){const[customerId,setCustomer]=useState('owner');window.changeCustomer=setCustomer;
-          return <Auth.Provider value={{session:{customerId}}}><CustomerEnvironmentQuota/></Auth.Provider>}
+        function App(){const[customerId,setCustomer]=useState('owner');const[compact,setCompact]=useState(false);
+          window.changeCustomer=setCustomer;window.changeCompact=setCompact;
+          return <Auth.Provider value={{session:{customerId}}}><CustomerEnvironmentQuota compact={compact}/></Auth.Provider>}
         createRoot(document.getElementById('root')).render(<QueryClientProvider client={client}><MemoryRouter><ThemeProvider theme={createTheme({palette:{mode:'dark'}})}><CssBaseline/><main style={{maxWidth:900,padding:24}}><App/></main></ThemeProvider></MemoryRouter></QueryClientProvider>);`
     },
     configureServer(vite) { vite.middlewares.use(async (req,res,next) => {
@@ -38,18 +39,51 @@ try {
   browser = await chromium.launch({headless:true})
   const page = await browser.newPage({viewport:{width:1280,height:900}})
   const errors=[];page.on('pageerror',e=>errors.push(e.message))
-  let customerId='owner', used=2, unavailable=false
+  let customerId='owner', used=2, limit=2, unavailable=false
   await page.route(`${base}/api/**`,route=>{
     assert.equal(new URL(route.request().url()).pathname,'/api/customer-self-service/infrastructure-quota')
     assert.equal(route.request().method(),'GET')
     return route.fulfill({status:unavailable?503:200,contentType:'application/json',body:JSON.stringify(unavailable?{message:'Quota unavailable'}:
-      {customerId,used,limit:2,available:Math.max(0,2-used),environments:used?[{deploymentId:'dep',deploymentName:'Customer assistant',targetProfileId:'stage',environment:'staging',ownedResourcesPresent:true},{deploymentId:'dep',deploymentName:'Customer assistant',targetProfileId:'prod',environment:'production',ownedResourcesPresent:true}]:[]})})
+      {customerId,used,limit,available:limit===null?null:Math.max(0,limit-used),environments:used?[{deploymentId:'dep',deploymentName:'Customer assistant',targetProfileId:'stage',environment:'staging',ownedResourcesPresent:true},{deploymentId:'dep',deploymentName:'Customer assistant',targetProfileId:'prod',environment:'production',ownedResourcesPresent:true}]:[]})})
   })
   await page.goto(`${base}/__quota`)
   await page.getByText('2 / 2 in use',{exact:true}).waitFor()
   await page.getByText('View environments in use',{exact:true}).click()
   assert.match(await page.getByRole('link',{name:'Customer assistant · production',exact:true}).getAttribute('href'),/targetProfileId=prod/)
   assert.match(await page.locator('main').innerText(),/Stopped infrastructure counts until removed/)
+  for(const compact of [false,true]) {
+    await page.evaluate(value=>window.changeCompact(value),compact)
+    limit=null;await page.getByRole('button',{name:'Refresh infrastructure allowance',exact:true}).click()
+    await page.getByText(compact?'2 used · Unlimited':'2 in use · Unlimited',{exact:true}).waitFor()
+    if(compact) await page.locator('summary').click()
+    else if(!await page.getByRole('link',{name:'Customer assistant · production',exact:true}).isVisible()) await page.getByText('View environments in use',{exact:true}).click()
+    assert.match(await page.locator('main').innerText(),/Actual capacity depends on your server/)
+    assert.doesNotMatch(await page.locator('main').innerText(),/\/ null|before starting another/)
+    const environmentLink=page.getByRole('link',{name:'Customer assistant · production',exact:true})
+    assert.equal(await environmentLink.isVisible(),true)
+    const destination=new URL(await environmentLink.getAttribute('href'),base)
+    assert.equal(destination.pathname,'/revisions')
+    assert.equal(destination.searchParams.get('deploymentId'),'dep')
+    assert.equal(destination.searchParams.get('targetProfileId'),'prod')
+    for(const width of [1280,390,360]) {
+      await page.setViewportSize({width,height:900})
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,'Quota must fit the viewport')
+    }
+    limit=0;await page.getByRole('button',{name:'Refresh infrastructure allowance',exact:true}).click()
+    await page.getByText(compact?'2 / 0 used':'2 / 0 in use',{exact:true}).waitFor()
+    assert.match(await page.locator('main').innerText(),/before starting another/)
+    assert.doesNotMatch(await page.locator('main').innerText(),/Unlimited|capacity depends/)
+    assert.equal(await environmentLink.isVisible(),true,'A lower finite limit must retain existing environment links')
+    used=0;await page.getByRole('button',{name:'Refresh infrastructure allowance',exact:true}).click()
+    await page.getByText(compact?'0 / 0 used':'0 / 0 in use',{exact:true}).waitFor()
+    assert.match(await page.locator('main').innerText(),/before starting another/)
+    assert.doesNotMatch(await page.locator('main').innerText(),/Unlimited|capacity depends/)
+    limit=null;await page.getByRole('button',{name:'Refresh infrastructure allowance',exact:true}).click()
+    await page.getByText(compact?'0 used · Unlimited':'0 in use · Unlimited',{exact:true}).waitFor()
+    assert.equal(await page.getByRole('link').count(),0)
+    used=2
+  }
+  await page.evaluate(()=>window.changeCompact(false));limit=2
   used=0;await page.getByRole('button',{name:'Refresh infrastructure allowance',exact:true}).click()
   await page.getByText('0 / 2 in use',{exact:true}).waitFor()
   assert.equal(await page.getByRole('link').count(),0)
@@ -62,5 +96,5 @@ try {
   await page.getByRole('alert').filter({hasText:'does not match this workspace'}).waitFor()
   assert.equal(await page.getByText('0 / 2 in use',{exact:true}).count(),0)
   assert.deepEqual(errors,[])
-  console.log('PASS: allowance, scoped links, freed slots, unavailable state and customer-switch isolation; no mutations, no browser errors.')
+  console.log('PASS mocked quota UI: finite SaaS, explicit null/unlimited versus zero in both layouts, retained navigation, responsive fit, unavailable state and customer isolation. No real API or Docker qualification.')
 } finally { await browser?.close();await server.close();await rm(cacheDir,{recursive:true,force:true}) }

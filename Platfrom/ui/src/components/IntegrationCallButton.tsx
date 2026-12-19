@@ -11,10 +11,16 @@ import PhoneOutlined from '@mui/icons-material/PhoneOutlined'
 import StorageOutlined from '@mui/icons-material/StorageOutlined'
 import WhatsApp from '@mui/icons-material/WhatsApp'
 import { integrationTeam } from '../integrationTeam'
+import { usePlatformAuth } from '../auth/PlatformAuthProvider'
 
 type Props = Pick<ButtonProps, 'variant' | 'size' | 'fullWidth' | 'className' | 'sx'> & { children?: string }
 
-export function IntegrationCallButton({ children, sx, ...props }: Props) {
+export function IntegrationCallButton(props: Props) {
+  const { installation } = usePlatformAuth()
+  return installation?.mode === 'SELF_HOSTED' ? null : <HostedIntegrationCallButton {...props} />
+}
+
+function HostedIntegrationCallButton({ children, sx, ...props }: Props) {
   const [view, setView] = useState<'contact' | 'booking' | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [embedUrl, setEmbedUrl] = useState('')

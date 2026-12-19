@@ -2,6 +2,7 @@ package com.ai.fabric.platform.backend.security.service;
 
 import com.ai.fabric.platform.backend.audit.service.PlatformAuditService;
 import com.ai.fabric.platform.backend.config.PlatformAuthProperties;
+import com.ai.fabric.platform.backend.config.InstallationProperties;
 import com.ai.fabric.platform.backend.security.PlatformPrincipal;
 import com.ai.fabric.platform.backend.security.PlatformRole;
 import com.ai.fabric.platform.backend.security.entity.PlatformUserEntity;
@@ -9,6 +10,7 @@ import com.ai.fabric.platform.backend.security.entity.PlatformUserSessionEntity;
 import com.ai.fabric.platform.backend.security.repository.PlatformUserRepository;
 import com.ai.fabric.platform.backend.security.repository.PlatformUserSessionRepository;
 import com.ai.fabric.platform.backend.security.repository.PlatformCustomerIdentityLinkRepository;
+import com.ai.fabric.platform.backend.tenant.repository.PlatformCustomerRepository;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -39,24 +41,30 @@ public class PlatformIdentityService {
     private final PasswordEncoder passwordEncoder;
     private final PlatformAuditService auditService;
     private final PlatformCustomerIdentityLinkRepository identityLinks;
+    private final InstallationProperties installation;
+    private final PlatformCustomerRepository customers;
 
     public PlatformIdentityService(PlatformAuthProperties properties,
                                    PlatformUserRepository userRepository,
                                    PlatformUserSessionRepository sessionRepository,
                                    PasswordEncoder passwordEncoder,
                                    PlatformAuditService auditService,
-                                   PlatformCustomerIdentityLinkRepository identityLinks) {
+                                   PlatformCustomerIdentityLinkRepository identityLinks,
+                                   InstallationProperties installation,
+                                   PlatformCustomerRepository customers) {
         this.properties = properties;
         this.userRepository = userRepository;
         this.sessionRepository = sessionRepository;
         this.passwordEncoder = passwordEncoder;
         this.auditService = auditService;
         this.identityLinks = identityLinks;
+        this.installation = installation;
+        this.customers = customers;
     }
 
     @Transactional
     public void ensureBootstrapAdmin() {
-        if (!properties.bootstrapAdminEnabled()
+        if (installation.selfHosted() || !properties.bootstrapAdminEnabled()
             || !StringUtils.hasText(properties.bootstrapAdminEmail())
             || !StringUtils.hasText(properties.bootstrapAdminPassword())) {
             return;
@@ -106,6 +114,9 @@ public class PlatformIdentityService {
 
         if (PlatformRole.CUSTOMER_ADMIN.name().equals(user.getRole()) && identityLinks.existsByPlatformUserId(user.getId())) {
             throw new CustomerSupabaseLoginRequiredException();
+        }
+        if (!localCustomerActive(user)) {
+            throw new ResponseStatusException(UNAUTHORIZED, "Invalid platform credentials.");
         }
 
         Instant now = Instant.now();
@@ -157,7 +168,7 @@ public class PlatformIdentityService {
         PlatformUserEntity user = userRepository.findById(session.getUserId())
             .filter(this::isActive)
             .orElse(null);
-        if (user == null || (PlatformRole.CUSTOMER_ADMIN.name().equals(user.getRole())
+        if (user == null || !localCustomerActive(user) || (PlatformRole.CUSTOMER_ADMIN.name().equals(user.getRole())
             && identityLinks.existsByPlatformUserId(user.getId()))) {
             return null;
         }
@@ -202,6 +213,12 @@ public class PlatformIdentityService {
 
     private boolean isActive(PlatformUserEntity user) {
         return "ACTIVE".equalsIgnoreCase(user.getStatus());
+    }
+
+    private boolean localCustomerActive(PlatformUserEntity user) {
+        if (!installation.selfHosted() || !PlatformRole.CUSTOMER_ADMIN.name().equals(user.getRole())) return true;
+        return StringUtils.hasText(user.getCustomerId()) && customers.findById(user.getCustomerId())
+            .filter(customer -> "ACTIVE".equalsIgnoreCase(customer.getStatus()) && !customer.isPlatformManaged()).isPresent();
     }
 
     private String normalizeEmail(String email) {

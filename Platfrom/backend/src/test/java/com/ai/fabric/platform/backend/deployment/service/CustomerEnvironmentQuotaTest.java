@@ -1,6 +1,7 @@
 package com.ai.fabric.platform.backend.deployment.service;
 
 import com.ai.fabric.platform.backend.audit.service.PlatformAuditService;
+import com.ai.fabric.platform.backend.config.InstallationProperties;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,6 +24,7 @@ class CustomerEnvironmentQuotaTest {
     protected CustomerEnvironmentQuotaService service;
     protected TransactionTemplate transactions;
     protected PlatformAuditService audit;
+    protected InstallationProperties installation;
 
     protected DataSource dataSource() {
         return new DriverManagerDataSource("jdbc:h2:mem:quota" + UUID.randomUUID() + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1;LOCK_TIMEOUT=10000", "sa", "");
@@ -34,7 +36,7 @@ class CustomerEnvironmentQuotaTest {
             "deployment_provider_resource_handles", "deployment_target_profiles", "platform_deployments", "platform_customers"}) {
             jdbc.execute("DROP TABLE IF EXISTS " + table);
         }
-        jdbc.execute("CREATE TABLE platform_customers(id varchar(64) PRIMARY KEY, infrastructure_environment_limit integer DEFAULT 2 NOT NULL, updated_at timestamp)");
+        jdbc.execute("CREATE TABLE platform_customers(id varchar(64) PRIMARY KEY, infrastructure_environment_limit integer DEFAULT 2 NOT NULL, self_hosted_environment_limit integer CHECK (self_hosted_environment_limit >= 0), updated_at timestamp)");
         jdbc.execute("CREATE TABLE platform_deployments(id varchar(64) PRIMARY KEY, customer_id varchar(64), name varchar(255), archived_at timestamp)");
         jdbc.execute("CREATE TABLE deployment_target_profiles(id varchar(64) PRIMARY KEY, environment_name varchar(64), provider_type varchar(64) DEFAULT 'COOLIFY')");
         jdbc.execute("CREATE TABLE deployment_provider_resource_handles(id varchar(64) PRIMARY KEY, deployment_id varchar(64), target_profile_id varchar(64), resource_kind varchar(64), status varchar(64), provider_type varchar(64) DEFAULT 'COOLIFY')");
@@ -45,7 +47,87 @@ class CustomerEnvironmentQuotaTest {
         jdbc.update("INSERT INTO deployment_target_profiles(id,environment_name) VALUES ('stage','staging'),('prod','production')");
         transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
         audit = mock(PlatformAuditService.class);
-        service = new CustomerEnvironmentQuotaService(jdbc, new ObjectMapper(), audit);
+        installation = mock(InstallationProperties.class);
+        service = new CustomerEnvironmentQuotaService(jdbc, new ObjectMapper(), audit, installation);
+    }
+
+    @Test void selfHostedIsExplicitlyUnlimitedAndStillReportsEveryOwnedEnvironment() throws Exception {
+        when(installation.selfHosted()).thenReturn(true);
+        for (int i = 0; i < 10; i++) {
+            jdbc.update("INSERT INTO platform_deployments(id,customer_id,name) VALUES (?,?,?)", "draft-" + i, "owner", "Brain " + i);
+        }
+        assertThat(service.summary("owner").used()).isZero();
+        resource("stage", "a", "stage", "APPLICATION", "STOPPED");
+        resource("prod", "a", "prod", "APPLICATION", "ACTIVE");
+        reserve("b", "stage");
+        release("third", "b", "stage", "APPLY_REQUESTED", "QUEUED");
+        reserve("c", "prod");
+        var summary = service.summary("owner");
+        assertThat(summary.limit()).isNull();
+        assertThat(summary.available()).isNull();
+        assertThat(summary.used()).isEqualTo(3);
+        assertThat(summary.environments()).hasSize(3);
+        var json = new ObjectMapper().valueToTree(summary);
+        assertThat(json.has("limit")).isTrue();
+        assertThat(json.get("limit").isNull()).isTrue();
+        assertThat(json.get("available").isNull()).isTrue();
+    }
+
+    @Test void selfHostedFiniteOverridesAreWorkspaceScopedAuditedAndCanReturnToUnlimited() {
+        when(installation.selfHosted()).thenReturn(true);
+        resource("stage", "a", "stage", "APPLICATION", "ACTIVE");
+        var limited = service.updateLimit("owner", 1, "Local capacity policy");
+        assertThat(limited.limit()).isEqualTo(1);
+        assertThat(limited.available()).isZero();
+        assertThatThrownBy(() -> reserve("b", "stage")).hasMessageContaining("CUSTOMER_ENVIRONMENT_LIMIT_REACHED");
+        reserve("a", "stage");
+        reserve("d", "prod");
+        assertThat(service.summary("other").limit()).isNull();
+        assertThat(service.updateLimit("owner", null, "Remove local ceiling").limit()).isNull();
+        reserve("b", "stage");
+        verify(audit).record(eq("CUSTOMER_ENVIRONMENT_LIMIT_CHANGED"), eq("PLATFORM_CUSTOMER"), eq("owner"),
+            argThat(details -> details.containsKey("previousLimit") && details.get("previousLimit") == null
+                && Integer.valueOf(1).equals(details.get("limit")) && "SELF_HOSTED".equals(details.get("installationMode"))));
+        verify(audit).record(eq("CUSTOMER_ENVIRONMENT_LIMIT_CHANGED"), eq("PLATFORM_CUSTOMER"), eq("owner"),
+            argThat(details -> Integer.valueOf(1).equals(details.get("previousLimit"))
+                && details.containsKey("limit") && details.get("limit") == null));
+    }
+
+    @Test void selfHostedHasNoThousandEnvironmentCeilingAndZeroNeverMeansUnlimited() {
+        when(installation.selfHosted()).thenReturn(true);
+        assertThat(service.updateLimit("owner", 1001, "Explicit local limit").limit()).isEqualTo(1001);
+        assertThat(service.updateLimit("owner", 0, "Pause new allocation").limit()).isZero();
+        assertThat(service.summary("owner").available()).isZero();
+        assertThatThrownBy(() -> reserve("a", "stage")).hasMessageContaining("CUSTOMER_ENVIRONMENT_LIMIT_REACHED");
+        assertThatThrownBy(() -> service.updateLimit("owner", -1, "Invalid")).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> service.updateLimit("owner", null, " ")).isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test void installationModeNeverOverwritesTheOtherModesWorkspacePolicy() {
+        service.updateLimit("owner", 3, "SaaS agreement");
+        when(installation.selfHosted()).thenReturn(true);
+        assertThat(service.summary("owner").limit()).isNull();
+        service.updateLimit("owner", 7, "Local policy");
+        when(installation.selfHosted()).thenReturn(false);
+        assertThat(service.summary("owner").limit()).isEqualTo(3);
+        assertThat(service.summary("other").limit()).isEqualTo(2);
+        assertThatThrownBy(() -> service.updateLimit("owner", null, "Unlimited")).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> service.updateLimit("owner", 1001, "Too high")).isInstanceOf(ResponseStatusException.class);
+        when(installation.selfHosted()).thenReturn(true);
+        assertThat(service.summary("owner").limit()).isEqualTo(7);
+    }
+
+    @Test void selfHostedStillRequiresWorkspaceAndRetainedInfrastructureCleanup() {
+        when(installation.selfHosted()).thenReturn(true);
+        assertThatThrownBy(() -> service.summary("missing")).isInstanceOf(ResponseStatusException.class);
+        var missing = new DeploymentEntity(); missing.setId("missing-deployment"); missing.setCustomerId("missing");
+        assertThatThrownBy(() -> transactions.executeWithoutResult(tx -> service.requireAvailable(missing, "stage")))
+            .isInstanceOf(ResponseStatusException.class);
+        resource("stage", "a", "stage", "APPLICATION", "FAILED_DIAGNOSTIC_HOLD");
+        assertThatThrownBy(() -> transactions.executeWithoutResult(tx -> service.requireNoRetainedInfrastructure(deployment("a"))))
+            .hasMessageContaining("OWNED_INFRASTRUCTURE_REMAINS");
+        graph("b", "prod", "RUNNING", "worker", "invalid-json");
+        assertThatThrownBy(() -> reserve("c", "prod")).hasMessageContaining("Cannot inspect owned deployment dependency resources");
     }
 
     @Test void draftsAndUnrelatedCustomersDoNotConsumeSlots() {

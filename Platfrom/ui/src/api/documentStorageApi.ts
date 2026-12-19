@@ -3,7 +3,7 @@ import { platformRequest, type DocumentStorageBindingSummary } from './platformA
 export type HostedDocumentStorageConnection = {
   id: string
   name: string
-  mode: 'LOOMAI_HOSTED_S3'
+  mode: 'LOOMAI_HOSTED_S3' | 'CUSTOMER_AWS_S3'
   bucket: string
   region: string
   rootPrefix: string
@@ -11,6 +11,7 @@ export type HostedDocumentStorageConnection = {
   lastError: string | null
   createdAt: string
   updatedAt: string
+  aws?: { accountId: string; externalId: string; readerRoleArn: string | null; uploadRoleArn: string | null; uploadsEnabled: boolean; kmsKeyArn: string | null; verifiedAt: string | null } | null
 }
 
 export type HostedDocumentUpload = {
@@ -29,6 +30,7 @@ export type HostedDocumentUpload = {
 
 export type HostedDocumentStorageCatalogue = {
   hostedAvailable: boolean
+  awsAvailable?: boolean
   maxUploadBytes: number
   supportedExtensions: string[]
   connections: HostedDocumentStorageConnection[]
@@ -65,6 +67,17 @@ export const fetchHostedDocumentStorage = (deploymentId: string, signal?: AbortS
 
 export const createHostedDocumentStorage = (deploymentId: string, body: { name: string; operationKey: string }, signal?: AbortSignal) =>
   platformRequest<HostedDocumentStorageConnection>(collection(deploymentId), { method: 'POST', body: JSON.stringify(body), signal })
+
+export type CreateAwsStorage = { name: string; accountId: string; bucket: string; region: string; rootPrefix: string; uploadsEnabled: boolean; kmsKeyArn?: string; operationKey: string }
+export type AwsStorageInstructions = { principalArn: string; externalId: string; readerRoleName: string; uploadRoleName: string | null; cloudFormationTemplate: Record<string, unknown> }
+export const createAwsDocumentStorage = (deploymentId: string, body: CreateAwsStorage, signal?: AbortSignal) =>
+  platformRequest<HostedDocumentStorageConnection>(`${collection(deploymentId)}/aws`, { method: 'POST', body: JSON.stringify(body), signal })
+export const fetchAwsStorageInstructions = (deploymentId: string, connectionId: string, signal?: AbortSignal) =>
+  platformRequest<AwsStorageInstructions>(`${connectionPath(deploymentId, connectionId)}/aws/instructions`, { signal })
+export const authorizeAwsStorage = (deploymentId: string, connectionId: string, body: { readerRoleArn: string; uploadRoleArn?: string; confirmTestWrite: boolean; operationKey: string }, signal?: AbortSignal) =>
+  platformRequest<HostedDocumentStorageConnection>(`${connectionPath(deploymentId, connectionId)}/aws/authorize`, { method: 'POST', body: JSON.stringify(body), signal }, 'default', undefined, { timeoutMs: 90_000 })
+export const disconnectAwsStorage = (deploymentId: string, connectionId: string, body: { operationKey: string }, signal?: AbortSignal) =>
+  platformRequest<HostedDocumentStorageConnection>(`${connectionPath(deploymentId, connectionId)}/aws/disconnect`, { method: 'POST', body: JSON.stringify(body), signal })
 
 export const prepareHostedDocumentStorage = (deploymentId: string, connectionId: string, body: { operationKey: string }, signal?: AbortSignal) =>
   platformRequest<HostedDocumentStorageConnection>(`${connectionPath(deploymentId, connectionId)}/prepare`, { method: 'POST', body: JSON.stringify(body), signal })

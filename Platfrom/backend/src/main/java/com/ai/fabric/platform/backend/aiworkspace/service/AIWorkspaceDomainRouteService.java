@@ -42,15 +42,20 @@ public class AIWorkspaceDomainRouteService {
     private final CoolifyApiClient coolify;
     private final PlatformAIWorkspaceProperties properties;
     private final ObjectMapper mapper;
+    private final SelfHostedEngageIngress selfHostedIngress;
+    private final AIWorkspaceDomainVerifier domainVerifier;
 
     public AIWorkspaceDomainRouteService(AIWorkspaceRouteStore store, PlatformManagedProductServiceRepository services,
                                          DeploymentTargetProfileRepository profiles, CoolifyTargetProfileResolver resolver,
-                                         CoolifyApiClient coolify, PlatformAIWorkspaceProperties properties, ObjectMapper mapper) {
+                                         CoolifyApiClient coolify, PlatformAIWorkspaceProperties properties, ObjectMapper mapper,
+                                         SelfHostedEngageIngress selfHostedIngress, AIWorkspaceDomainVerifier domainVerifier) {
         this.store = store; this.services = services; this.profiles = profiles;
         this.resolver = resolver; this.coolify = coolify; this.properties = properties; this.mapper = mapper;
+        this.selfHostedIngress = selfHostedIngress; this.domainVerifier = domainVerifier;
     }
 
     public boolean isApplied(String hostname) {
+        if (selfHostedIngress.owns(hostname)) return domainVerifier.verifyRoute(hostname).verified();
         var binding = binding();
         return binding != null && store.isApplied(binding, hostname);
     }

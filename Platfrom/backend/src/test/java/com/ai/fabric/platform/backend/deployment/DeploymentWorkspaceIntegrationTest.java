@@ -228,7 +228,9 @@ class DeploymentWorkspaceIntegrationTest {
             .andExpect(jsonPath("$.services[?(@.key=='restConnector')].platformManaged", is(java.util.List.of(true))))
             .andExpect(jsonPath("$.services[?(@.key=='uiSurface')].label", is(java.util.List.of("UI and browser surface"))))
             .andExpect(jsonPath("$.services[?(@.key=='uiSurface')].surfaceType", is(java.util.List.of("CLIENT_SURFACE"))))
-            .andExpect(jsonPath("$.services[?(@.key=='upstreamStore')].status", is(java.util.List.of("BLOCKED"))))
+            .andExpect(jsonPath("$.services[?(@.key=='upstreamStore')].status", is(java.util.List.of("WARNING"))))
+            .andExpect(jsonPath("$.services[?(@.key=='upstreamStore')].issues[*].code",
+                org.hamcrest.Matchers.hasItem("UPSTREAM_NOT_USED_YET")))
             .andExpect(jsonPath("$.services[?(@.key=='upstreamStore')].platformManaged", is(java.util.List.of(false))))
             .andExpect(jsonPath("$.summaryMessage", notNullValue()));
     }

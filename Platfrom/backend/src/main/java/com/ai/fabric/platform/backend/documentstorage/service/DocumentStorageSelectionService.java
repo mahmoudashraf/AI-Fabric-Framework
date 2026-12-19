@@ -39,6 +39,14 @@ public class DocumentStorageSelectionService {
     }
 
     public SelectionResult prepare(String deploymentId,String connectionId,PrepareSelection request) {
+        return prepare(deploymentId,connectionId,request,false);
+    }
+
+    public SelectionResult restore(String deploymentId,String connectionId,PrepareSelection request) {
+        return prepare(deploymentId,connectionId,request,true);
+    }
+
+    private SelectionResult prepare(String deploymentId,String connectionId,PrepareSelection request,boolean recovery) {
         var deployment=storage.requireDeployment(deploymentId);
         if(request==null)throw invalid("Document selection is required.");
         storage.ready(deploymentId,connectionId);
@@ -79,7 +87,7 @@ public class DocumentStorageSelectionService {
             JsonNode processing=null;
             for(var item:read(release.getPromotionCandidateJson()==null ? "{}" : release.getPromotionCandidateJson()).path("hostedDocumentSelection"))
                 if(upload.getId().equals(item.path("uploadId").asText()) && item.path("processing").isObject()) processing=item.path("processing");
-            results.add(prepareOne(target,request,upload,prefix,processing));
+            results.add(prepareOne(target,request,upload,prefix,processing,recovery));
         }
         return new SelectionResult(results,results.stream().allMatch(value->"ACTIVE".equals(value.status())&&value.message()==null));
     }
@@ -96,7 +104,8 @@ public class DocumentStorageSelectionService {
             .map(value->new SelectionItem(value.getUploadId(),value.getSourceId(),value.getStatus(),null,value.getLastError())).toList();
     }
 
-    private SelectionItem prepareOne(DeploymentTargetReference target,PrepareSelection request,DocumentStorageUploadEntity upload,String prefix,JsonNode reviewedProcessing) {
+    private SelectionItem prepareOne(DeploymentTargetReference target,PrepareSelection request,DocumentStorageUploadEntity upload,
+                                     String prefix,JsonNode reviewedProcessing,boolean recovery) {
         var current=selections.findByUploadIdAndDeploymentIdAndTargetProfileIdAndReleaseId(upload.getId(),target.deploymentId(),target.targetProfileId(),target.releaseId());
         DocumentStorageSelectionEntity selection;
         if(current.isPresent()) {
@@ -126,6 +135,7 @@ public class DocumentStorageSelectionService {
                 selection.setUpdatedAt(Instant.now());selection=selections.saveAndFlush(selection);
             }
             JsonNode detail=accepted(operations.detail(target,selection.getSourceId()));
+            if (recovery) requireApprovedVersion(upload, prefix, detail.path("source"), selection);
             String status=detail.path("source").path("status").asText("");
             JsonNode result;
             if("ACTIVE".equals(status)) {
@@ -141,7 +151,8 @@ public class DocumentStorageSelectionService {
                         accepted(operations.savePreparation(target,selection.getSourceId(),update,false));
                     }
                 }
-                accepted(operations.preview(target,selection.getSourceId()));
+                var preview=accepted(operations.preview(target,selection.getSourceId()));
+                if (recovery) requireApprovedVersion(upload, prefix, preview.path("source"), selection);
                 // Persist index intent first. A timeout is retried using the same runtime command key.
                 selection.setStatus("INDEXING");selection.setUpdatedAt(Instant.now());selection=selections.saveAndFlush(selection);
                 result=accepted(operations.index(target,selection.getSourceId(),selection.getId()+"-index"));
@@ -168,6 +179,23 @@ public class DocumentStorageSelectionService {
         }
         selection.setUpdatedAt(Instant.now());selections.saveAndFlush(selection);
         return new SelectionItem(upload.getId(),selection.getSourceId(),selection.getStatus(),workId,selection.getLastError());
+    }
+
+    // Never index a replacement object at an old, previously approved path.
+    static void requireApprovedVersion(DocumentStorageUploadEntity upload, String prefix, JsonNode source,
+                                       DocumentStorageSelectionEntity selection) {
+        if (!org.springframework.util.StringUtils.hasText(upload.getProviderVersionId())
+            || !org.springframework.util.StringUtils.hasText(upload.getEtag())
+            || !upload.getObjectKey().startsWith(prefix)
+            || !selection.getSourceId().equals(source.path("sourceId").asText())
+            || !selection.getDatasetId().equals(source.path("datasetId").asText())
+            || !"tenant".equals(source.path("visibility").asText())
+            || upload.getSizeBytes() != source.path("contentLength").asLong(-1)
+            || !sha256(upload.getObjectKey().substring(prefix.length())).equals(source.path("objectLocatorDigest").asText())
+            || !sha256(upload.getProviderVersionId()).equals(source.path("providerVersionDigest").asText())
+            || !sha256(upload.getEtag()).equals(source.path("etagDigest").asText())) {
+            throw conflict("The approved document version could not be verified. Review the source before rebuilding.");
+        }
     }
 
     private JsonNode accepted(DeploymentDocumentKnowledgeOperationsService.RuntimeResponse response) {

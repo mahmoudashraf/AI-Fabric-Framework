@@ -11,6 +11,9 @@ import com.ai.fabric.platform.backend.aiworkspace.service.AIWorkspaceAssignmentS
 import com.ai.fabric.platform.backend.aiworkspace.service.AIWorkspaceConnectionProfileRegistry;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentReleaseEntity;
+import com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity;
+import com.ai.fabric.platform.backend.deployment.repository.DeploymentTargetProfileRepository;
+import com.ai.fabric.platform.backend.externalintegration.ReviewedStagingTransfer;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentVersionEntity;
 import com.ai.fabric.platform.backend.desk.DeskServiceClient;
 import com.ai.fabric.platform.backend.tenant.entity.PlatformConsumerEntity;
@@ -126,6 +129,41 @@ class SupportSpaceProvisioningServiceTest {
         .put("audience", "loomai-support:support-binding");
     when(desk.get(connection, path)).thenAnswer(ignored -> space.deepCopy());
     when(desk.put(eq(connection), eq(path), any(JsonNode.class))).thenReturn(space);
+  }
+
+  @Test
+  void preparesOnlyThePinnedReplacementWhenTheOldTargetIsRetired() {
+    var transfer = mock(ReviewedStagingTransfer.class);
+    var targets = mock(DeploymentTargetProfileRepository.class);
+    service.reviewedTransfer(transfer, targets);
+    var current = assignment.consumer();
+    current.setConsumerId("app");
+    current.setBoundDeploymentId("support-runtime");
+    current.setBoundTargetProfileId("old");
+    var old = new DeploymentTargetProfileEntity();
+    old.setActive(true);
+    old.setEnvironmentName("staging");
+    when(targets.findById("old")).thenReturn(Optional.of(old));
+    assertThatThrownBy(service::prepare).isInstanceOf(RuntimeException.class);
+    verifyNoInteractions(transfer);
+    old.setActive(false);
+    assertThatThrownBy(service::prepare).isInstanceOf(RuntimeException.class);
+    when(transfer.replacement("support-runtime","support-owner","app","old","staging")).thenReturn("new");
+    when(assignments.resolveTarget(current, "support-runtime", "new")).thenReturn(assignment);
+    release.setId("new");
+    assertThatThrownBy(service::prepare).isInstanceOf(RuntimeException.class);
+    verifyNoInteractions(desk);
+    var destination = new DeploymentTargetProfileEntity();
+    when(targets.findById("staging")).thenReturn(Optional.of(destination));
+    deployment.setRuntimeBaseUrl("http://private:8097");
+    when(transfer.ticketOrigin(deployment, destination, version.getId(), deployment.getRuntimeBaseUrl()))
+        .thenReturn("https://desk-edge.example.test");
+    when(assignments.resolveTarget(current, "support-runtime", "new"))
+        .thenReturn(new AIWorkspaceAssignmentService.Assignment(current, deployment, release, version,
+            json.createObjectNode(), ReviewedStagingTransfer.SUPPORT_TLS, "sha256:new"));
+    assertThat(service.prepare()).isSameAs(space);
+    assertThat(current.getBoundTargetProfileId()).isEqualTo("old");
+    verify(assignments, never()).resolveCurrent(any());
   }
 
   @Test

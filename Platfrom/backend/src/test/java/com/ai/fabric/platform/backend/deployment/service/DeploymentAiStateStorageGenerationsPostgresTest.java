@@ -68,6 +68,11 @@ class DeploymentAiStateStorageGenerationsPostgresTest {
             .addAnnotatedClass(DeploymentProviderResourceHandleEntity.class).addAnnotatedClass(PlatformSecretEntity.class)
             .setPhysicalNamingStrategy(new CamelCaseToUnderscoresNamingStrategy());
         configuration.getProperties().put("hibernate.connection.datasource", dataSource);
+        var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+        beans.registerSingleton("installation", new com.ai.fabric.platform.backend.config.InstallationProperties());
+        beans.registerSingleton("environment", new MockEnvironment());
+        configuration.getProperties().put("hibernate.resource.beans.container",
+            new org.springframework.orm.hibernate5.SpringBeanContainer(beans));
         configuration.setProperty("hibernate.hbm2ddl.auto", "create");
         entityManagerFactory = configuration.buildSessionFactory();
         var manager = new JpaTransactionManager(entityManagerFactory);

@@ -20,6 +20,11 @@ import java.io.OutputStream;
 
 @Service
 public class AIWorkspaceDomainVerifier {
+    private final SelfHostedEngageIngress selfHostedIngress;
+
+    public AIWorkspaceDomainVerifier(SelfHostedEngageIngress selfHostedIngress) {
+        this.selfHostedIngress = selfHostedIngress;
+    }
 
     public Verification verifyOwnershipAndRoute(String hostname, String token) {
         Verification ownership = verifyOwnership(hostname, token);
@@ -56,7 +61,8 @@ public class AIWorkspaceDomainVerifier {
     public Verification verifyRoute(String hostname) {
         try {
             InetAddress[] addresses = InetAddress.getAllByName(hostname);
-            if (addresses.length == 0 || java.util.Arrays.stream(addresses).anyMatch(address -> !isPublicAddress(address))) {
+            if (addresses.length == 0 || java.util.Arrays.stream(addresses).anyMatch(address -> selfHostedIngress.owns(hostname)
+                ? !selfHostedIngress.accepts(hostname, address) : !isPublicAddress(address))) {
                 return new Verification(false, "The hostname must resolve only to public addresses.");
             }
             for (InetAddress address : addresses) {

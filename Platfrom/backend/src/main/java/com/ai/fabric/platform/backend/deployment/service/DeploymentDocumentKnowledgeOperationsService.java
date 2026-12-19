@@ -47,6 +47,12 @@ public class DeploymentDocumentKnowledgeOperationsService {
     private final CustomerSelfServiceOperationBoundary offerBoundary;
     private final CoreSourceAccessService sourceAccess;
     private com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedProbeTransport customerHosted;
+    private com.ai.fabric.platform.backend.config.InstallationProperties installation = new com.ai.fabric.platform.backend.config.InstallationProperties();
+
+    @Autowired
+    public void setInstallationPolicy(com.ai.fabric.platform.backend.config.InstallationProperties installation) {
+        this.installation = installation;
+    }
 
     @Autowired
     public void setCustomerHostedTransport(com.ai.fabric.platform.backend.deployment.customerhosted.CustomerHostedProbeTransport transport) {
@@ -107,10 +113,14 @@ public class DeploymentDocumentKnowledgeOperationsService {
                 throw new ResponseStatusException(BAD_REQUEST, "Unsupported upload field.");
         });
         var access = requireAccess(target, true, Operation.SOURCE_INDEX, key);
-        if (!CustomerHostedTargetOwnership.isCustomerHosted(access.context().target()))
+        var profile = access.context().target();
+        boolean localInstallation = installation.selfHosted()
+            && com.ai.fabric.platform.backend.selfhosted.SelfHostedCoolifyRegistration.CREDENTIAL.equals(profile.getCredentialRefId())
+            && Set.of("dtp-self-hosted-staging", "dtp-self-hosted-production").contains(profile.getId());
+        if (!CustomerHostedTargetOwnership.isCustomerHosted(profile) && !localInstallation)
             throw new ResponseStatusException(BAD_REQUEST, "Use storage uploads for LoomAI-hosted installations.");
         var result = send(access, "POST", "/api/documents/uploads", body, key, "documents:upload");
-        auditSuccess("CUSTOMER_HOSTED_DOCUMENT_UPLOADED", access, result, Map.of("indexed", false));
+        auditSuccess(localInstallation ? "SELF_HOSTED_DOCUMENT_UPLOADED" : "CUSTOMER_HOSTED_DOCUMENT_UPLOADED", access, result, Map.of("indexed", false));
         return result;
     }
 

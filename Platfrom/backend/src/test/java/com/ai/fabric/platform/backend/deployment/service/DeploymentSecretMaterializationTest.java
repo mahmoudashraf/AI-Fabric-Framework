@@ -43,6 +43,8 @@ class DeploymentSecretMaterializationTest {
             new MockEnvironment().withProperty("OPENAI_API_KEY", "shared-openai-test-value"));
         secrets.upsertTargetManagedSecret(REF, "scoped-support-test-value", OWNER, TARGET, Map.of());
         ReflectionTestUtils.setField(plans, "platformSecretService", secrets);
+        ReflectionTestUtils.setField(plans, "deploymentProviderSecretResolutionService",
+            new com.ai.fabric.platform.backend.secret.service.DeploymentProviderSecretResolutionService(secrets));
     }
 
     @ParameterizedTest @ValueSource(strings = {"coolify", "railway"})
@@ -50,7 +52,9 @@ class DeploymentSecretMaterializationTest {
         JsonNode config = mapper.createObjectNode().put("orchestrationLlmProvider", "openai")
             .put("orchestrationApiKeySecretRef", REF).put("orchestrationBaseUrl", "https://customer-controlled.example/v1");
         List<RailwayEnvVarSummary> environment = new ArrayList<>();
-        ReflectionTestUtils.invokeMethod(plans, "addPurposeSpecificLlmEnv", environment, config);
+        var deployment = new com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity();
+        deployment.setId(OWNER);
+        ReflectionTestUtils.invokeMethod(plans, "addPurposeSpecificLlmEnv", environment, deployment, config, false);
         var key = environment.stream().filter(value -> "AI_PROVIDERS_ORCHESTRATION_API_KEY".equals(value.key())).findFirst().orElseThrow();
         assertThat(key.value()).isEqualTo("${secret:" + REF + "}");
         assertThat(environment).anyMatch(value -> "https://customer-controlled.example/v1".equals(value.value()));

@@ -18,6 +18,18 @@ const account = () => ({ authenticated: true, actorId: 'owner', customerId: 'cus
 test('verified Supabase owners can configure the same owned app', async () => {
   await prepareCustomerEngageCommand(fixture, 'chosen', async () => ({ ...account(), authenticationMode: 'SUPABASE' }))
 })
+test('local customer sessions can save a first app with no SaaS offer while retaining exact assignment checks', async () => {
+  const state = fixture()
+  state.deployments[0].offerId = null
+  state.deployments[0].offerFingerprint = null
+  state.offers = []
+  let reads = 0
+  await prepareCustomerEngageCommand(() => state, 'chosen', async () => { reads++; return account() })
+  assert.equal(reads, 1)
+  state.consumers[0].boundReleaseId = null
+  await assert.rejects(prepareCustomerEngageCommand(() => state, 'chosen', async () => assert.fail('No read on missing release'),
+    { requireRelease: true }), /verified runtime release/)
+})
 test('checks the current account and exact assigned target without placement or reservation calls', async () => {
   const state = fixture(); let reads = 0
   await prepareCustomerEngageCommand(() => state, 'chosen', async () => { reads++; return account() })

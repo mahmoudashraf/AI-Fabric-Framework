@@ -133,6 +133,8 @@ public class PlatformSecurityConfiguration {
             // These integrations validate single-use OAuth state or exact runtime-target authority themselves.
             authorize.requestMatchers(org.springframework.http.HttpMethod.GET, "/api/mcp/oauth/callback", "/api/mcp/oauth/client-metadata").permitAll();
             authorize.requestMatchers(org.springframework.http.HttpMethod.POST, "/api/mcp/runtime/*/*/actions/execute").permitAll();
+            // Dedicated machine token is checked against the exact owned read-only document binding.
+            authorize.requestMatchers(org.springframework.http.HttpMethod.POST,"/api/document-storage/runtime/readers/*/*").permitAll();
             // Each exact internal tool verifies dedicated service credentials and the frozen work scope.
             authorize.requestMatchers(org.springframework.http.HttpMethod.POST,
                 "/api/internal/configuration-authoring/*/*/authority",
@@ -151,6 +153,8 @@ public class PlatformSecurityConfiguration {
                 "/api/platform/auth/customer-onboarding",
                 "/api/platform/auth/login",
                 "/api/platform/auth/logout",
+                "/api/platform/installation",
+                "/api/platform/installation/bootstrap",
                 "/api/public/ai-workspace/**",
                 "/api/public/experience-kits",
                 "/api/public/support/requester-jwks",

@@ -27,6 +27,10 @@ import static org.springframework.http.HttpStatus.*;
 /** Software-only adoption of the existing first-party service. Never creates infrastructure or a wallet. */
 @Service
 public class ManagedAssistantRuntime {
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ReviewedAuthoringMove stagingMove;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ObjectProvider<SelfHostedManagedAssistantBootstrap> localBootstrap;
     public record Install(String targetProfileId, String applicationId, String expectedStoreUuid, String expectedRuntimeFingerprint) { }
     private final AuthoringProperties properties;
     private final DeploymentProviderResourceHandleRepository handles;
@@ -65,7 +69,17 @@ public class ManagedAssistantRuntime {
     public boolean matches(DeploymentEntity deployment) {
         if (deployment == null || !properties.getDeploymentId().equals(deployment.getId())) return false;
         if (!properties.getCustomerId().equals(deployment.getCustomerId()) || !properties.getTenantId().equals(deployment.getTenantId())) throw changed();
+        var local = localBootstrap == null ? null : localBootstrap.getIfAvailable();
+        if (local != null && local.usesLocalLifecycle(deployment)) return false;
         return true;
+    }
+    public void requireProvisioningTarget(DeploymentEntity deployment, DeploymentReleaseEntity release) {
+        var local = localBootstrap == null ? null : localBootstrap.getIfAvailable();
+        if (local != null) local.requireProvisioningTarget(deployment, release);
+    }
+    public Map<String, String> localEnvironment(DeploymentEntity deployment, DeploymentVersionEntity version, DeploymentReleaseEntity release) {
+        var local = localBootstrap == null ? null : localBootstrap.getIfAvailable();
+        return local == null ? Map.of() : local.environment(deployment, version, release);
     }
     public Map<String, Object> install(Install request) {
         var actor = PlatformSecurityContext.currentPrincipal();
@@ -75,6 +89,7 @@ public class ManagedAssistantRuntime {
         if (sourceTarget.getProviderType() != DeploymentProviderType.COOLIFY) throw changed();
         var connection = connections.requireConnection(sourceTarget);
         var app = coolify.getApplication(connection, request.applicationId()).orElseThrow(ManagedAssistantRuntime::changed);
+        if (stagingMove != null) return stagingMove.adopt(this, properties, request, sourceTarget, coolify, connection, app);
         for (var field : Map.of("AI_FABRIC_RUNTIME_DEPLOYMENT_ID", properties.getDeploymentId(),
             "AI_FABRIC_RUNTIME_CUSTOMER_ID", properties.getCustomerId(), "AI_FABRIC_RUNTIME_TENANT_ID", properties.getTenantId(),
             "AI_FABRIC_RUNTIME_TRUSTED_BACKEND_API_KEY", requiredSecret(properties.getApiKeySecretRef()),
@@ -146,9 +161,44 @@ public class ManagedAssistantRuntime {
         if (!metadata.path("applicationName").asText().equals(app.name())
             || !handle.getFqdn().equals(installedRuntimeAddress(properties.getRuntimeUrl(), app.fqdn()))) throw changed();
         var frozen = authority.requireReleaseUnchangedForProvisioning(deployment, version, release);
+        var artifact = artifacts.resolve(release);
+        if (!version.getAiFabricFrameworkVersion().equals(parse(artifact.getCapabilityManifestJson()).path("aiFabricVersion").asText())) throw changed();
+        boolean mounted = metadata.has("stagingMountedWorkflow") || ReviewedAuthoringMove.APP.equals(app.uuid())
+            || ReviewedAuthoringMove.URL.equals(handle.getFqdn());
+        Map<String, String> runtimeEnvironment;
+        if (mounted) {
+            ReviewedAuthoringMove.checkApp(app, connection);
+            ReviewedAuthoringMove.checkRelease(platformUrl, handle.getFqdn(), release.getTargetProfileId(),
+                version.getId(), frozen.binding().generation(), artifact.getImageDigest(),
+                parse(version.getBehaviorConfigJson()).at("/workflowAssistance/contentHash").asText(),
+                metadata.path("stagingMountedWorkflow").asText(),
+                coolify.requireRuntimeEnvironmentValue(connection, app.uuid(), "SPRING_CONFIG_ADDITIONAL_LOCATION"));
+            if (!ReviewedAuthoringMove.TOOL.equals(properties.getApiKeySecretRef())
+                || !requiredSecret(properties.getApiKeySecretRef()).equals(
+                    coolify.requireRuntimeEnvironmentValue(connection, app.uuid(), "LOOMAI_CONFIGURATION_ASSISTANT_TOOL_KEY"))) throw changed();
+            // The reviewed worker mounts the workflow and provider credentials separately.
+            runtimeEnvironment = new LinkedHashMap<>(authority.releaseEnvironmentPlanForProvisioning(deployment, version, release).runtime());
+            runtimeEnvironment.put("LOOMAI_RUNTIME_RELEASE_ID", release.getId());
+        } else {
+            runtimeEnvironment = managedEnvironment(deployment, version, release, target.getId(), connection, app);
+        }
+        coolify.updateEnvironmentVariables(connection, app.uuid(), runtimeEnvironment.entrySet().stream()
+            .map(e -> new CoolifyEnvVar(e.getKey(), resolve(e.getValue()), false, true, e.getValue().contains("\n"), true)).toList());
+        if (!mounted) coolify.updateApplicationImage(connection, app.uuid(), artifact.getImageRepository(), artifact.getImageDigest());
+        var started = coolify.start(connection, app.uuid(), true, true);
+        if (started.deploymentUuid() == null || started.deploymentUuid().isBlank()) throw changed();
+        awaitStarted(connection, app, started.deploymentUuid());
+        var details = mapper.createObjectNode().put("providerResourceHandleId", handle.getId()).put("runtimeBaseUrl", handle.getFqdn())
+            .put("applicationId", app.uuid()).put("runtimeAuthorityFingerprint", frozen.fingerprint())
+            .put("budgetStoreUuid", metadata.path("budget").path("storeUuid").asText()).put("softwareOnly", true);
+        handle.setReleaseId(release.getId()); handle.setStatus("ACTIVE"); handle.setUpdatedAt(Instant.now()); handles.save(handle);
+        return new ProvisioningResult("ACTIVE", "coolify", handle.getFqdn(), null, details.toString());
+    }
+    private Map<String, String> managedEnvironment(DeploymentEntity deployment, DeploymentVersionEntity version,
+            DeploymentReleaseEntity release, String targetId, CoolifyConnection connection, CoolifyApplicationSummary app) {
         // The original provider binding and database settings are preserved, not regenerated from a grant.
         var runtimeEnvironment = new LinkedHashMap<String, String>();
-        var plan = plans.buildPlan(deployment, version, null, target.getId(), release.getRuntimeAuthorityFingerprint());
+        var plan = plans.buildPlan(deployment, version, null, targetId, release.getRuntimeAuthorityFingerprint());
         plan.services().runtime().env().forEach(env -> runtimeEnvironment.put(env.key(), env.value()));
         authority.releaseEnvironmentPlanForProvisioning(deployment, version, release).runtime()
             .forEach(runtimeEnvironment::put);
@@ -170,18 +220,14 @@ public class ManagedAssistantRuntime {
             "SPRING_DATASOURCE_USERNAME", "SPRING_DATASOURCE_PASSWORD", "SPRING_DATASOURCE_DRIVER_CLASS_NAME")) runtimeEnvironment.remove(key);
         preserveProviderCredential(runtimeEnvironment,
             coolify.requireRuntimeEnvironmentValue(connection, app.uuid(), "OPENAI_API_KEY"));
-        var artifact = artifacts.resolve(release);
-        if (!version.getAiFabricFrameworkVersion().equals(parse(artifact.getCapabilityManifestJson()).path("aiFabricVersion").asText())) throw changed();
-        coolify.updateEnvironmentVariables(connection, app.uuid(), runtimeEnvironment.entrySet().stream()
-            .map(e -> new CoolifyEnvVar(e.getKey(), resolve(e.getValue()), false, true, e.getValue().contains("\n"), true)).toList());
-        coolify.updateApplicationImage(connection, app.uuid(), artifact.getImageRepository(), artifact.getImageDigest());
-        var started = coolify.start(connection, app.uuid(), true, true);
-        if (started.deploymentUuid() == null || started.deploymentUuid().isBlank()) throw changed();
+        return runtimeEnvironment;
+    }
+    private void awaitStarted(CoolifyConnection connection, CoolifyApplicationSummary app, String deploymentUuid) {
         Instant deadline = Instant.now().plusSeconds(180);
         RuntimeException last = null;
         do {
             try {
-                var observed = coolify.getDeployment(connection, started.deploymentUuid()).orElseThrow(ManagedAssistantRuntime::changed);
+                var observed = coolify.getDeployment(connection, deploymentUuid).orElseThrow(ManagedAssistantRuntime::changed);
                 if (!app.uuid().equals(observed.applicationUuid()) || !"finished".equals(observed.status())) throw changed();
                 if (!"UP".equals(read("/actuator/health/liveness", Map.of()).path("status").asText())) throw changed();
                 last = null; break;
@@ -190,11 +236,6 @@ public class ManagedAssistantRuntime {
             try { Thread.sleep(2000); } catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw changed(); }
         } while (Instant.now().isBefore(deadline));
         if (last != null) throw new ResponseStatusException(SERVICE_UNAVAILABLE, "AUTHORING_RUNTIME_ACTIVATION_UNCONFIRMED", last);
-        var details = mapper.createObjectNode().put("providerResourceHandleId", handle.getId()).put("runtimeBaseUrl", handle.getFqdn())
-            .put("applicationId", app.uuid()).put("runtimeAuthorityFingerprint", frozen.fingerprint())
-            .put("budgetStoreUuid", metadata.path("budget").path("storeUuid").asText()).put("softwareOnly", true);
-        handle.setReleaseId(release.getId()); handle.setStatus("ACTIVE"); handle.setUpdatedAt(Instant.now()); handles.save(handle);
-        return new ProvisioningResult("ACTIVE", "coolify", handle.getFqdn(), null, details.toString());
     }
     static void preserveProviderCredential(Map<String, String> environment, String originalKey) {
         if (originalKey == null || originalKey.isBlank()) throw changed();
@@ -251,7 +292,7 @@ public class ManagedAssistantRuntime {
             properties.getDeploymentId(), release.getTargetProfileId(), PreservedExternalBindingKinds.MANAGED_ASSISTANT)
             .filter(h -> !"DELETED".equals(h.getStatus()) && properties.getRuntimeUrl().equals(h.getFqdn())).orElseThrow(ManagedAssistantRuntime::changed);
     }
-    private void ensureInternalOwner() {
+    void ensureInternalOwner() {
         var customer = customers.findById(properties.getCustomerId()).orElseGet(() -> {
             var created = new com.ai.fabric.platform.backend.tenant.entity.PlatformCustomerEntity();
             created.setId(properties.getCustomerId()); created.setName("LoomAI Configuration Assistant");
@@ -268,12 +309,15 @@ public class ManagedAssistantRuntime {
         if (!tenant.isPlatformManaged() || !"ACTIVE".equals(tenant.getStatus()) || !customer.getId().equals(tenant.getCustomerId())) throw changed();
     }
     private Map<String, String> legacyHeaders() {
+        return bootstrapHeaders(requiredSecret(properties.getApiKeySecretRef()), requiredSecret(properties.getSigningKeySecretRef()));
+    }
+    Map<String, String> bootstrapHeaders(String apiKey, String signingKey) {
         var claims = new RuntimePrivateAssertionSigningService.RuntimePrivateAssertionClaims("assistant-installation", "SYSTEM_PROCESS",
             "PRIVATE_RUNTIME_BACKEND_MEDIATED", "TRUSTED_BACKEND", "assistant-installation", properties.getDeploymentId(),
             properties.getCustomerId(), properties.getTenantId(), properties.getIssuer(), Instant.now().plusSeconds(60),
             List.of(properties.getAudience()), List.of("runtime:admin:overview"));
-        return Map.of("X-AIFABRIC-RUNTIME-API-KEY", requiredSecret(properties.getApiKeySecretRef()),
-            RuntimePrivateAssertionSigningService.AUTHORIZATION_HEADER, "Bearer " + signer.issueAssertionWithSigningKey(claims, requiredSecret(properties.getSigningKeySecretRef())));
+        return Map.of("X-AIFABRIC-RUNTIME-API-KEY", apiKey,
+            RuntimePrivateAssertionSigningService.AUTHORIZATION_HEADER, "Bearer " + signer.issueAssertionWithSigningKey(claims, signingKey));
     }
     JsonNode read(String path, Map<String, String> headers) {
         try {

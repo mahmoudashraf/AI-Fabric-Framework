@@ -42,6 +42,35 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class DeploymentDocumentKnowledgeOperationsServiceTest {
+    @Test
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    void selfHostedUploadKeepsNormalAudienceAndTargetAuthorization() throws Exception {
+        configureDocumentDeployment();
+        var context = context(documentVersion());
+        context.target().setId("dtp-self-hosted-staging");
+        context.target().setCredentialRefId("self-hosted-coolify");
+        when(targetContextService.resolveDocuments("dep-1", "target-1", "rel-1", true)).thenReturn(context);
+        doReturn(runtimeResponse(200, "{\"indexed\":false}")).when(httpClient).send(any(), any());
+        var service = service();
+        service.setInstallationPolicy(new com.ai.fabric.platform.backend.config.InstallationProperties(
+            com.ai.fabric.platform.backend.config.InstallationProperties.Mode.SELF_HOSTED));
+        assertThat(service.upload(target, objectMapper.readTree("{\"datasetId\":\"document-knowledge\",\"filename\":\"guide.txt\",\"contentBase64\":\"Z3VpZGU=\"}"),
+            "local-upload-once").statusCode()).isEqualTo(200);
+        verify(sourceAccess).require(any(), eq(Operation.SOURCE_INDEX), eq("local-upload-once"), any());
+        verify(runtimeAuthority).issuePlatformProxyHeaders(eq("dep-1"), eq("dtp-self-hosted-staging"), eq("rel-1"),
+            eq("sha256:authority-1"), eq(List.of("documents:upload")), any());
+    }
+
+    @Test void selfHostedModeDoesNotEnableUploadsToUnregisteredTargets() {
+        configureDocumentDeployment();
+        var service = service();
+        service.setInstallationPolicy(new com.ai.fabric.platform.backend.config.InstallationProperties(
+            com.ai.fabric.platform.backend.config.InstallationProperties.Mode.SELF_HOSTED));
+        assertThatThrownBy(() -> service.upload(target, objectMapper.createObjectNode(), "not-local-upload"))
+            .isInstanceOf(ResponseStatusException.class).hasMessageContaining("Use storage uploads");
+        org.mockito.Mockito.verifyNoInteractions(httpClient, runtimeAuthority);
+    }
+
     @Test void customerHostedIndexingUsesPinnedDocumentTransportAndFrozenTargetHeaders() throws Exception {
         configureDocumentDeployment();
         var context = context(documentVersion());

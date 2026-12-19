@@ -2,14 +2,22 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Alert, Box, Button, Chip, Divider, FormControlLabel, MenuItem, Stack, Switch, TextField, Typography } from '@mui/material'
 import SaveRounded from '@mui/icons-material/SaveRounded'
+import GroupAddRounded from '@mui/icons-material/GroupAddRounded'
+import AccountTreeRounded from '@mui/icons-material/AccountTreeRounded'
+import AddRounded from '@mui/icons-material/AddRounded'
+import RemoveCircleOutlineRounded from '@mui/icons-material/RemoveCircleOutlineRounded'
 import { fetchDeploymentDraft, fetchDeploymentWorkspace, fetchPlatformAuthSession, fetchWorkflowActions, updateDeploymentDraft, type DeploymentDraftResponse } from '../../api/platformApi'
 import { usePlatformAuth } from '../../auth/PlatformAuthProvider'
 import { useCustomerEditorSection } from './CustomerDetailSections'
+import { ExternalWorkerEditor } from './ExternalWorkerEditor'
+import { isWorker, newWorker, workerActions, workerError, workerTools, type Worker } from '../../assistant/externalWorker'
+import { mcpApi } from '../../mcp/api'
+import { stringifyExactJson } from '../../lib/losslessJson'
 import { effectiveQuickLimits, goalPolicyFields, newGoalPolicy, segmentPolicyFields, validGoalPolicy, type WorkflowGoalPolicy } from '../../assistant/workflowGoalPolicy'
 
 type Profile = { id: string; name: string; purpose: string; instructions: string; readActions: string[]; writeActions: string[]; delegatedProfiles?: string[]; [key: string]: unknown }
 type Policy = { maxActionSteps: number; maxWriteSteps: number; maxModelCalls: number; maxCorrections: number; deadlineSeconds: number; [key: string]: unknown }
-type Workflow = { enabled: boolean; profiles: Profile[]; policy: Policy; goal?: WorkflowGoalPolicy | null; defaultProfileId: string; taskBindings: { task: string; profileId: string }[]; [key: string]: unknown }
+type Workflow = { enabled: boolean; profiles: Profile[]; policy: Policy; goal?: WorkflowGoalPolicy | null; worker?: Worker; defaultProfileId: string; taskBindings: { task: string; profileId: string }[]; [key: string]: unknown }
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value))
 function read(behavior: unknown): Workflow | null {
   if (!record(behavior) || !record(behavior.workflowAssistance)) return null
@@ -20,29 +28,90 @@ function read(behavior: unknown): Workflow | null {
     || !Array.isArray(profile.readActions) || !Array.isArray(profile.writeActions)
     || profile.delegatedProfiles !== undefined && (!Array.isArray(profile.delegatedProfiles) || profile.delegatedProfiles.some(id => typeof id !== 'string')))) throw new Error('A workflow profile is incomplete. The saved configuration is unchanged.')
   if (value.goal != null && (!record(value.goal) || typeof value.goal.enabled !== 'boolean')) throw new Error('The goal policy cannot be edited with this form. The saved configuration is unchanged.')
+  if (value.entryPoint === 'EXTERNAL_WORKER' && (!isWorker(value.worker) || value.profiles.length !== 1
+    || value.profiles[0].id !== value.defaultProfileId || value.taskBindings.length || value.profiles[0].delegatedProfiles?.length
+    || !record(value.goal) || value.goal.enabled !== true)) throw new Error('The external worker binding is incomplete. The saved configuration is unchanged.')
   return structuredClone(value) as Workflow
 }
 
-export function CustomerWorkflowAssistance({ draft, canEdit }: { draft: DeploymentDraftResponse; canEdit: boolean }) {
-  let value: Workflow | null
-  try { value = read(draft.behaviorConfig) } catch (error) { return <Alert severity="error">{(error as Error).message}</Alert> }
-  return value ? <WorkflowForm key={draft.id} initial={draft} workflow={value} canEdit={canEdit} /> : null
+function workerDraft(): Workflow {
+  return {
+    entryPoint: 'EXTERNAL_WORKER', enabled: false, worker: newWorker(), defaultProfileId: 'manager', taskBindings: [],
+    policy: { maxActionSteps: 8, maxWriteSteps: 4, maxModelCalls: 12, maxCorrections: 2, deadlineSeconds: 60 },
+    goal: { ...newGoalPolicy, maxElapsedSeconds: 1800 },
+    profiles: [{ id: 'manager', name: 'Worker manager', purpose: 'Review the authorized snapshot and reconcile the evidence.',
+      instructions: 'Use only the approved review scope. Request relevant missing evidence, revise proposals as evidence changes, and report remaining gaps.',
+      readActions: [], writeActions: [] }],
+  }
 }
 
-function WorkflowForm({ initial, workflow, canEdit }: { initial: DeploymentDraftResponse; workflow: Workflow; canEdit: boolean }) {
+function teamDraft(): Workflow {
+  return {
+    entryPoint: 'BUSINESS_CHAT', managerMode: 'DELEGATE_ONLY', enabled: true, defaultProfileId: 'manager', taskBindings: [],
+    policy: { maxActionSteps: 8, maxWriteSteps: 3, maxModelCalls: 12, maxCorrections: 3, deadlineSeconds: 30 },
+    goal: { ...newGoalPolicy, maxElapsedSeconds: 120, continuationDelaySeconds: 0 },
+    profiles: [
+      { id: 'manager', name: 'Conversation manager', purpose: 'Coordinate the request and answer the customer.',
+        instructions: 'Delegate business work to the relevant specialist. Check results before reporting an outcome. Ask only for missing information.',
+        readActions: [], writeActions: [], delegatedProfiles: ['questions'] },
+      { id: 'questions', name: 'Questions', purpose: 'Explain available information.',
+        instructions: 'Use approved facts. Report missing information and return the result to the manager.',
+        readActions: [], writeActions: [] },
+    ],
+  }
+}
+
+export function CustomerWorkflowAssistance({ draft, canEdit }: { draft: DeploymentDraftResponse; canEdit: boolean }) {
+  const [creating, setCreating] = useState<{ id: string; kind: 'team' | 'worker' }>()
+  const depth = useCustomerEditorSection() ?? 'advanced'
+  let value: Workflow | null
+  try { value = read(draft.behaviorConfig) } catch (error) { return <Alert severity="error">{(error as Error).message}</Alert> }
+  if (value) return <WorkflowForm key={draft.id} initial={draft} workflow={value} canEdit={canEdit} />
+  if (!canEdit || depth !== 'advanced' || !record(draft.behaviorConfig) || draft.behaviorConfig.type !== 'CONVERSATIONAL') return null
+  if (creating?.id !== draft.id) return <Stack direction="row" gap={1} flexWrap="wrap">
+    <Button startIcon={<GroupAddRounded />} onClick={() => setCreating({ id: draft.id, kind: 'team' })}>Add conversation team</Button>
+    <Button startIcon={<AccountTreeRounded />} onClick={() => setCreating({ id: draft.id, kind: 'worker' })}>Add external worker</Button>
+  </Stack>
+  return <WorkflowForm key={draft.id} initial={draft} workflow={creating.kind === 'worker' ? workerDraft() : teamDraft()}
+    canEdit={canEdit} onCancel={() => setCreating(undefined)} />
+}
+
+function WorkflowForm({ initial, workflow, canEdit, onCancel }: { initial: DeploymentDraftResponse; workflow: Workflow; canEdit: boolean; onCancel?: () => void }) {
   const { session } = usePlatformAuth()
   const client = useQueryClient()
   const depth = useCustomerEditorSection() ?? 'advanced'
+  const external = workflow.entryPoint === 'EXTERNAL_WORKER'
+  const connections = useQuery({
+    queryKey: ['worker-connections', initial.deploymentId, session?.actorId, session?.customerId, session?.authenticationMode],
+    enabled: external && depth === 'advanced', retry: false,
+    queryFn: async () => {
+      const result = await mcpApi.list(initial.deploymentId)
+      if (result.deploymentId !== initial.deploymentId) throw new Error('The business connections belong to a different Smart Brain.')
+      return result.connections
+    },
+  })
   const tools = useQuery({ queryKey: ['workflow-actions', initial.deploymentId, session?.actorId, session?.customerId, session?.authenticationMode],
+    enabled: !external,
     queryFn: async () => {
       const result = await fetchWorkflowActions(initial.deploymentId)
       if (result.deploymentId !== initial.deploymentId) throw new Error('The tool catalogue has a different Smart Brain scope.')
       return result
     }, retry: false })
-  const [baseline, setBaseline] = useState(workflow)
+  const [baseline, setBaseline] = useState(() => read(initial.behaviorConfig))
   const [value, setValue] = useState(workflow)
   const [profileId, setProfileId] = useState(workflow.defaultProfileId)
   const profile = value.profiles.find(item => item.id === profileId)
+  const team = value.entryPoint === 'BUSINESS_CHAT'
+  const manager = team && profileId === value.defaultProfileId
+  const worker = external ? value.worker : undefined
+  const options = worker ? workerTools(initial.deploymentId, initial.actionsConfig, connections.isSuccess ? connections.data : []) : []
+  const bindingError = worker && workerError(worker, options, value.enabled)
+  const title = team ? 'Conversation team' : worker ? 'External worker' : 'Configuration workflows'
+  const changeMembers = (members: Profile[], selected: string) => {
+    const ids = members.filter(item => item.id !== value.defaultProfileId).map(item => item.id)
+    setValue({ ...value, profiles: members.map(item => item.id === value.defaultProfileId ? { ...item, delegatedProfiles: ids } : item) })
+    setProfileId(selected)
+  }
   const dirty = JSON.stringify(value) !== JSON.stringify(baseline)
   const save = useMutation({ retry: false, mutationFn: async () => {
     const identity = await fetchPlatformAuthSession()
@@ -50,6 +119,8 @@ function WorkflowForm({ initial, workflow, canEdit }: { initial: DeploymentDraft
     if (!session || identity.actorId !== session.actorId || identity.role !== session.role || identity.customerId !== session.customerId
       || identity.authenticationMode !== session.authenticationMode || !workspace.access.canEdit) throw new Error('Access changed. Reopen this Smart Brain before saving.')
     const current = await fetchDeploymentDraft(initial.deploymentId)
+    if (worker && (current.deploymentId !== initial.deploymentId || stringifyExactJson(current.actionsConfig) !== stringifyExactJson(initial.actionsConfig)))
+      throw new Error('The action catalogue changed. Reload and review the worker tools before saving.')
     if (current.id !== initial.id || JSON.stringify(read(current.behaviorConfig)) !== JSON.stringify(baseline))
       throw new Error('The saved workflow changed. Reload before editing it again.')
     const proposed = structuredClone(value); delete proposed.compiled; delete proposed.contentHash
@@ -64,27 +135,43 @@ function WorkflowForm({ initial, workflow, canEdit }: { initial: DeploymentDraft
   const limitFields = segmentPolicyFields(Boolean(value.goal))
   const quickLimits = effectiveQuickLimits(value.policy)
   const invalid = value.profiles.some(item => !item.name.trim() || !item.purpose.trim() || !item.instructions.trim())
+    || !!bindingError || !!worker && value.policy.maxWriteSteps < 1
+    || team && value.enabled && value.profiles.some(item => item.id !== value.defaultProfileId && !item.readActions.length && !item.writeActions.length)
     || limitFields.some(([key, , min, max]) => !Number.isInteger(value.policy[key]) || value.policy[key] < min || value.policy[key] > max)
     || value.policy.maxWriteSteps > value.policy.maxActionSteps
     || !validGoalPolicy(value.goal)
   const disabled = !canEdit || save.isPending
-  if (depth !== 'advanced') return <Box sx={{ mb: 3 }}><Typography variant="subtitle2">Configuration workflows</Typography>
-    <Typography variant="body2" color="text.secondary">{value.profiles.length} configured specialists · {value.enabled ? 'Enabled' : 'Disabled'}</Typography></Box>
-  return <Box component="section" aria-label="Configuration workflows" sx={{ mb: 3, minWidth: 0 }}>
+  if (depth !== 'advanced') return <Box sx={{ mb: 3 }}><Typography variant="subtitle2">{title}</Typography>
+    <Typography variant="body2" color="text.secondary">{worker ? worker.bindingId : (value.profiles.length - Number(team)) + ' configured specialists'} · {value.enabled ? 'Enabled' : 'Disabled'} in draft</Typography></Box>
+  return <Box component="section" aria-label={title} sx={{ mb: 3, minWidth: 0 }}>
     <Stack direction="row" justifyContent="space-between" alignItems="center" gap={2} flexWrap="wrap" sx={{ mb: 2 }}>
-      <Typography variant="h6" sx={{ minWidth: 0 }}>Configuration workflows</Typography>
+      <Typography variant="h6" sx={{ minWidth: 0 }}>{title}</Typography>
+      {onCancel && !baseline && <Button disabled={save.isPending} onClick={onCancel}>Cancel</Button>}
       <Button startIcon={<SaveRounded />} variant="contained" disabled={disabled || !dirty || invalid} onClick={() => save.mutate()}>Save workflow draft</Button>
     </Stack>
     {save.isError && <Alert severity="error" sx={{ mb: 2 }}>{(save.error as Error).message}</Alert>}
     {save.isSuccess && !dirty && <Alert severity="success" sx={{ mb: 2 }}>Workflow draft saved. Publish and apply to update the assistant.</Alert>}
-    {invalid && <Alert severity="warning" sx={{ mb: 2 }}>Complete each profile and keep limits within the displayed ranges. Write attempts cannot exceed tool steps.</Alert>}
-    <FormControlLabel label="Enable workflow assistance" control={<Switch checked={value.enabled} disabled={disabled} onChange={event => setValue(current => ({ ...current, enabled: event.target.checked }))} />} />
+    {invalid && <Alert severity="warning" sx={{ mb: 2 }}>{bindingError || (team ? 'Each specialist needs a name, outcome, instructions and at least one tool.' : worker ? 'A manager profile and valid goal limits with at least one write attempt are required.' : 'Complete each profile and keep limits within the displayed ranges. Write attempts cannot exceed tool steps.')}</Alert>}
+    <FormControlLabel label={team ? 'Use team in autonomous conversations' : worker ? 'Enable external worker runs' : 'Enable workflow assistance'} control={<Switch checked={value.enabled} disabled={disabled} onChange={event => setValue(current => ({ ...current, enabled: event.target.checked }))} />} />
+    {worker && <ExternalWorkerEditor worker={worker} tools={options} disabled={disabled} loading={connections.isFetching}
+      failed={connections.isError} onRefresh={() => void connections.refetch()} onChange={next => setValue(current => ({
+        ...current, worker: next, profiles: current.profiles.map(item => ({ ...item, ...workerActions(next) })),
+      }))} />}
+    {team ? <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap" sx={{ my: 1 }}>
+      <Chip label="Limits from Conversation flow" size="small" />
+      <Button startIcon={<AddRounded />} disabled={disabled || value.profiles.length >= 9} onClick={() => {
+        const id = 'specialist-' + crypto.randomUUID()
+        changeMembers([...value.profiles, { id, name: 'New specialist', purpose: '', instructions: '', readActions: [], writeActions: [] }], id)
+      }}>Add specialist</Button>
+      {!manager && <Button color="error" startIcon={<RemoveCircleOutlineRounded />} disabled={disabled || value.profiles.length <= 2}
+        onClick={() => changeMembers(value.profiles.filter(item => item.id !== profileId), value.defaultProfileId)}>Remove specialist</Button>}
+    </Stack> : <>
     <Box component="section" aria-label="Published goal policy" sx={{ my: 2 }}>
       <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap"><Typography variant="subtitle2">Goal policy</Typography>{value.goal == null && <Chip size="small" variant="outlined" label="Not configured" />}</Stack>
-      <FormControlLabel label="Enable autonomous goals" control={<Switch checked={Boolean(value.goal?.enabled)} disabled={disabled} onChange={event => {
+      {!worker && <FormControlLabel label="Enable autonomous goals" control={<Switch checked={Boolean(value.goal?.enabled)} disabled={disabled} onChange={event => {
         const enabled = event.target.checked
         setValue(current => ({ ...current, goal: { ...newGoalPolicy, ...current.goal, enabled } }))
-      }} />} />
+      }} />} />}
       {value.goal && <Stack direction={{ xs: 'column', md: 'row' }} gap={2} sx={{ mt: 1, flexWrap: 'wrap' }}>
         {goalPolicyFields.map(([key, label, min, max]) => <TextField key={key} size="small" type="number" label={label} value={value.goal?.[key] ?? ''} disabled={disabled || !value.goal?.enabled}
           inputProps={{ min, max, step: 1 }} onChange={event => setValue(current => ({ ...current, goal: { ...current.goal!, [key]: event.target.value === '' ? undefined : Number(event.target.value) } }))} sx={{ width: { xs: '100%', md: 230 } }} />)}
@@ -109,30 +196,39 @@ function WorkflowForm({ initial, workflow, canEdit }: { initial: DeploymentDraft
         </Box>)}
       </Box>
     </Box>}
+    </>}
     <Divider sx={{ my: 2 }} />
-    <TextField select size="small" fullWidth label="Specialist profile" value={profileId} onChange={event => setProfileId(event.target.value)} sx={{ mb: 2 }}>
+    {worker ? <Typography variant="subtitle2" sx={{ mb: 2 }}>Manager profile</Typography> : <TextField select size="small" fullWidth label="Specialist profile" value={profileId} onChange={event => setProfileId(event.target.value)} sx={{ mb: 2 }}>
       {value.profiles.map(item => <MenuItem key={item.id} value={item.id}>{item.name}</MenuItem>)}
-    </TextField>
+    </TextField>}
     {profile && <Stack gap={2}>
       <TextField label="Name" value={profile.name} disabled={disabled} inputProps={{ maxLength: 120 }} onChange={event => updateProfile({ name: event.target.value })} />
       <TextField label="Outcome" value={profile.purpose} disabled={disabled} inputProps={{ maxLength: 500 }} onChange={event => updateProfile({ purpose: event.target.value })} />
       <TextField multiline minRows={5} maxRows={14} label="Instructions" value={profile.instructions} disabled={disabled} inputProps={{ maxLength: 8000 }}
         helperText={`${profile.instructions.length} / 8000 characters`} onChange={event => updateProfile({ instructions: event.target.value })} />
-      <TextField select size="small" label={value.goal && !value.goal.enabled ? 'Stored delegated profiles' : 'Delegated profiles'} value={profile.delegatedProfiles ?? []} disabled={disabled || !value.goal?.enabled && !profile.delegatedProfiles?.length}
+      {!team && !worker && <TextField select size="small" label={value.goal && !value.goal.enabled ? 'Stored delegated profiles' : 'Delegated profiles'} value={profile.delegatedProfiles ?? []} disabled={disabled || !value.goal?.enabled && !profile.delegatedProfiles?.length}
         helperText={value.goal && !value.goal.enabled && profile.delegatedProfiles?.length ? 'Inactive in Quick edit.' : undefined}
         SelectProps={{ multiple: true, displayEmpty: true, renderValue: selected => (selected as string[]).map(id => value.profiles.find(item => item.id === id)?.name ?? id).join(', ') || 'None' }}
         InputLabelProps={{ shrink: true }} sx={{ '& .MuiSelect-select': { whiteSpace: 'normal', overflowWrap: 'anywhere' } }}
         onChange={event => { const ids = event.target.value as unknown; if (Array.isArray(ids)) updateProfile({ delegatedProfiles: ids }) }}>
         {[...new Set([...value.profiles.filter(item => item.id !== profile.id).map(item => item.id), ...profile.delegatedProfiles ?? []])].map(id => <MenuItem key={id} value={id} sx={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{value.profiles.find(item => item.id === id)?.name ?? id}</MenuItem>)}
-      </TextField>
+      </TextField>}
+      {worker ? null : manager ? <Stack gap={1}>
+        <Typography variant="subtitle2">Delegates only</Typography>
+        {value.profiles.filter(item => item.id !== value.defaultProfileId).map(item =>
+          <Button key={item.id} variant="outlined" onClick={() => setProfileId(item.id)} sx={{ justifyContent: 'space-between', overflowWrap: 'anywhere' }}>
+            {item.name} <span>{item.readActions.length} read / {item.writeActions.length} write</span>
+          </Button>)}
+      </Stack> : <>
       <Typography variant="subtitle2">Permitted tools</Typography>
       {tools.isError && <Alert severity="error">The available tools could not be loaded. Existing choices are preserved.</Alert>}
       <Stack direction="row" flexWrap="wrap" gap={1}>
-        {(['readActions', 'writeActions'] as const).flatMap(kind => [...new Set([...(tools.data?.[kind] ?? []), ...baseline.profiles.find(item => item.id === profileId)![kind], ...profile[kind]])].map(action =>
+        {(['readActions', 'writeActions'] as const).flatMap(kind => [...new Set([...(tools.data?.[kind] ?? []), ...(baseline?.profiles.find(item => item.id === profileId)?.[kind] ?? []), ...profile[kind]])].map(action =>
           <FormControlLabel key={`${kind}:${action}`} label={<Stack direction="row" gap={.5} alignItems="center"><Chip size="small" variant="outlined" label={kind === 'readActions' ? 'Read' : 'Write'} /><Typography variant="caption" sx={{ overflowWrap: 'anywhere' }}>{action}</Typography></Stack>}
             control={<Switch size="small" checked={profile[kind].includes(action)} disabled={disabled || !profile[kind].includes(action) && (!tools.isSuccess || !tools.data[kind].includes(action))} onChange={event => updateProfile({ [kind]: event.target.checked ? [...profile[kind], action] : profile[kind].filter(item => item !== action) })} />} />))}
-      </Stack>
+      </Stack></>}
     </Stack>}
+    {!team && !worker && <>
     <Divider sx={{ my: 2 }} />
     <TextField select size="small" label="General questions" value={value.defaultProfileId} disabled={disabled} onChange={event => setValue(current => ({ ...current, defaultProfileId: event.target.value }))} sx={{ minWidth: 240, mb: 2 }}>
       {value.profiles.map(item => <MenuItem key={item.id} value={item.id}>{item.name}</MenuItem>)}
@@ -141,5 +237,6 @@ function WorkflowForm({ initial, workflow, canEdit }: { initial: DeploymentDraft
       onChange={event => setValue(current => ({ ...current, taskBindings: current.taskBindings.map((item, at) => at === index ? { ...item, profileId: event.target.value } : item) }))}>
       {value.profiles.map(item => <MenuItem key={item.id} value={item.id}>{item.name}</MenuItem>)}
     </TextField>)}</Stack>
+    </>}
   </Box>
 }

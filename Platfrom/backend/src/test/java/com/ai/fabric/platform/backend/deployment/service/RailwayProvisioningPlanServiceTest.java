@@ -2856,6 +2856,14 @@ class RailwayProvisioningPlanServiceTest {
             .containsEntry("LOOMAI_DOCUMENTS_TRUSTED_AUTO_INDEXING_ALLOWED", "false");
         assertThat(runtimeEnv.values()).noneMatch(value -> value.contains("actual-secret-value"));
 
+        binding.setMetadataJson(binding.getMetadataJson().replace("\"connectorType\":", "\"credentialsMode\":\"AWS_ROLE_BROKER\",\"storageConnectionId\":\"customer-aws\",\"connectorType\":"));
+        var roleEnv=envMap(service.buildPlan(deployment(),documentVersion,null,"profile-docs").services().runtime().env());
+        assertThat(roleEnv)
+            .containsEntry("LOOMAI_DOCUMENTS_S3_READER_URL","${secret:"+managedPrefix+"_READER_URL}")
+            .containsEntry("LOOMAI_DOCUMENTS_S3_READER_TOKEN","${secret:"+managedPrefix+"_READER_TOKEN}")
+            .doesNotContainKeys("LOOMAI_DOCUMENTS_S3_ACCESS_KEY","LOOMAI_DOCUMENTS_S3_SECRET_KEY","LOOMAI_DOCUMENTS_S3_SESSION_TOKEN");
+        assertThat(roleEnv.keySet()).noneMatch(key->key.contains("UPLOADER")||key.contains("UPLOAD_ROLE"));
+
         assertThatThrownBy(() -> service.buildPlan(deployment(), documentVersion, null, "profile-other"))
             .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
             .hasMessageContaining("ownership, target or lifecycle");

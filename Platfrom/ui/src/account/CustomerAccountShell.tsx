@@ -24,6 +24,7 @@ import { brainPath } from '../brain/brainNavigation'
 import { deploymentTerm } from '../deploymentTerminology'
 import { accountPath, accountSection, accountSections } from './accountNavigation'
 import { AccountEditorContext, type AccountEditorState } from './AccountEditorContext'
+import { usePlatformAuth } from '../auth/PlatformAuthProvider'
 
 type Props = { session: PlatformAuthSessionSummary | null; onSignOut: () => Promise<void>; children: ReactNode }
 const icons = [PersonOutline, PeopleOutline, HandshakeOutlined, LockOutlined]
@@ -34,6 +35,7 @@ export function CustomerAccountShell(props: Props) {
 
 function AccountFrame({ session, children, onSignOut }: Props) {
   const location = useLocation()
+  const selfHosted = usePlatformAuth().installation?.mode === 'SELF_HOSTED'
   const theme = useTheme()
   const compact = useMediaQuery(theme.breakpoints.down('md'))
   const color = useCustomerColorPreference()
@@ -76,7 +78,7 @@ function AccountFrame({ session, children, onSignOut }: Props) {
     })}</List>
     {fromBrain && <Button component={RouterLink} to={brainPath(fromBrain, '', params.get('targetProfileId'))} startIcon={<ArrowBackRounded />} sx={{ m: 2, fontSize: 12 }}>Back to {deploymentTerm.singular}</Button>}
     <Box sx={{ flex: 1 }} /><Divider sx={{ mx: 2 }} />
-    <Button component={RouterLink} to="/support" startIcon={<HelpOutlineRounded />} sx={{ m: 2, color: 'text.primary', justifyContent: 'flex-start' }}>Help and support</Button>
+    {!selfHosted && <Button component={RouterLink} to="/support" startIcon={<HelpOutlineRounded />} sx={{ m: 2, color: 'text.primary', justifyContent: 'flex-start' }}>Help and support</Button>}
   </Box>
   return <AccountEditorContext.Provider value={register}><Box data-account-workspace sx={{ '--customer-navigation-width': compact ? '0px' : '220px',
     height: { md: '100dvh' }, minHeight: '100dvh', display: 'flex', flexDirection: 'column', bgcolor: 'background.default', overflow: { md: 'hidden' } }}>
@@ -89,7 +91,7 @@ function AccountFrame({ session, children, onSignOut }: Props) {
         <Typography fontSize={12}>{label}</Typography></Breadcrumbs>}
       <Tooltip title={`Switch to ${theme.palette.mode === 'dark' ? 'light' : 'dark'} mode`}><IconButton aria-label="Switch color theme" onClick={() => color.setPreference(theme.palette.mode === 'dark' ? 'light' : 'dark')}>
         {theme.palette.mode === 'dark' ? <LightModeOutlined fontSize="small" /> : <DarkModeOutlined fontSize="small" />}</IconButton></Tooltip>
-      {!compact && <><Tooltip title="Help and support"><IconButton component={RouterLink} to="/support" aria-label="Help and support"><HelpOutlineRounded fontSize="small" /></IconButton></Tooltip>
+      {!compact && <>{!selfHosted && <Tooltip title="Help and support"><IconButton component={RouterLink} to="/support" aria-label="Help and support"><HelpOutlineRounded fontSize="small" /></IconButton></Tooltip>}
         <Avatar sx={{ width: 29, height: 29, fontSize: 12, bgcolor: 'action.selected', color: 'text.primary' }}>{session?.displayName?.[0] ?? 'A'}</Avatar></>}
       <Tooltip title="Sign out"><IconButton aria-label="Sign out" disabled={editor?.busy} onClick={() => {
         if (editor?.dirty) setSignOutOpen(true); else void onSignOut()

@@ -49,6 +49,12 @@ public class DeploymentDocumentStorageBindingService {
     private final ObjectMapper objectMapper;
     private final com.ai.fabric.platform.backend.deployment.lifecycle.DeploymentTargetMutationService retirementGates;
     private final CustomerSelfServiceOperationBoundary offerBoundary;
+    private com.ai.fabric.platform.backend.config.InstallationProperties installation = new com.ai.fabric.platform.backend.config.InstallationProperties();
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setInstallationPolicy(com.ai.fabric.platform.backend.config.InstallationProperties installation) {
+        this.installation = installation;
+    }
 
     public DeploymentDocumentStorageBindingService(
         DeploymentRepository deploymentRepository,
@@ -123,6 +129,34 @@ public class DeploymentDocumentStorageBindingService {
     @Transactional
     public DocumentStorageBindingSummary upsert(String deploymentId, UpsertDocumentStorageBindingRequest request,
                                                String operationKey, String bindingSlotId, String selectedProfileId) {
+        return upsert(deploymentId,request,operationKey,bindingSlotId,selectedProfileId,null);
+    }
+
+    /** Server-owned role connection. Neither this token nor a writer credential is accepted in the browser binding form. */
+    @Transactional
+    public DocumentStorageBindingSummary upsertAwsConnection(String deploymentId,UpsertDocumentStorageBindingRequest request,
+        String connectionId,String readerUrl,String readerToken,String accountId,String operationKey) {
+        var deployment=requireDeployment(deploymentId,true);
+        var current=handleRepository.findFirstByDeploymentIdAndTargetProfileIdAndResourceKindOrderByUpdatedAtDesc(deploymentId,request.targetProfileId(),RESOURCE_KIND);
+        if(current.isPresent()){
+            var handle=current.get();var metadata=readJson(handle.getMetadataJson());String key=secretKey(deploymentId,request.targetProfileId());
+            if("CONFIGURED".equals(handle.getStatus()) && "AWS_ROLE_BROKER".equals(metadata.path("credentialsMode").asText())
+                && connectionId.equals(metadata.path("storageConnectionId").asText())
+                && java.util.Objects.equals(request.prefix(),secretService.resolveSecretForDeployment(key+"_PREFIX",deploymentId,request.targetProfileId()))
+                && java.util.Objects.equals(request.bucket(),secretService.resolveSecretForDeployment(key+"_BUCKET",deploymentId,request.targetProfileId()))
+                && java.util.Objects.equals(readerUrl,secretService.resolveSecretForDeployment(key+"_READER_URL",deploymentId,request.targetProfileId()))
+                && secretService.resolveSecretForDeployment(key+"_READER_TOKEN",deploymentId,request.targetProfileId())!=null){
+                retirementGates.requireAvailableForMutation(deploymentId,request.targetProfileId());
+                offerBoundary.require(deployment,request.targetProfileId(),null,Operation.BINDING_REPLACE,operationKey,Map.of(),"document-storage",null,null);
+                return summary(handle);
+            }
+        }
+        return upsert(deploymentId,request,operationKey,"document-storage",null,new AwsRoleBinding(connectionId,readerUrl,readerToken,accountId));
+    }
+
+    private record AwsRoleBinding(String connectionId,String readerUrl,String readerToken,String accountId) { }
+    private DocumentStorageBindingSummary upsert(String deploymentId, UpsertDocumentStorageBindingRequest request,
+                                               String operationKey, String bindingSlotId, String selectedProfileId,AwsRoleBinding aws) {
         DeploymentEntity deployment = requireDeployment(deploymentId, true);
         if (request == null) {
             throw badRequest("Document storage binding request is required.");
@@ -138,7 +172,10 @@ public class DeploymentDocumentStorageBindingService {
         if (!S3_CONNECTOR.equals(connectorType) && !MOUNTED_CONNECTOR.equals(connectorType)) {
             throw badRequest("Unsupported document storage connector type.");
         }
-        if (MOUNTED_CONNECTOR.equals(connectorType)
+        boolean localInstallation = installation.selfHosted()
+            && com.ai.fabric.platform.backend.selfhosted.SelfHostedCoolifyRegistration.CREDENTIAL.equals(profile.getCredentialRefId())
+            && java.util.Set.of("dtp-self-hosted-staging", "dtp-self-hosted-production").contains(profile.getId());
+        if (MOUNTED_CONNECTOR.equals(connectorType) && !localInstallation
             && ("production".equalsIgnoreCase(deployment.getEnvironmentName())
                 || "production".equalsIgnoreCase(profile.getEnvironmentName()))) {
             throw badRequest("Mounted document storage is limited to non-production demos and small-data canaries.");
@@ -171,16 +208,21 @@ public class DeploymentDocumentStorageBindingService {
             }
             String prefix = normalizePrefix(request.prefix());
             String region = StringUtils.hasText(request.region()) ? request.region().trim() : "us-east-1";
-            String accessKey = required(request.accessKey(), "accessKey");
-            String secretKey = required(request.secretKey(), "secretKey");
-
             putManagedSecret(key, "ENDPOINT", endpoint.toString(), deployment, profile.getId());
             putManagedSecret(key, "REGION", region, deployment, profile.getId());
             putManagedSecret(key, "BUCKET", bucket, deployment, profile.getId());
             putManagedSecret(key, "PREFIX", prefix, deployment, profile.getId());
-            putManagedSecret(key, "ACCESS_KEY", accessKey, deployment, profile.getId());
-            putManagedSecret(key, "SECRET_KEY", secretKey, deployment, profile.getId());
-            putManagedSecret(key, "SESSION_TOKEN", request.sessionToken(), deployment, profile.getId());
+            if(aws==null){
+                putManagedSecret(key, "ACCESS_KEY", required(request.accessKey(),"accessKey"), deployment, profile.getId());
+                putManagedSecret(key, "SECRET_KEY", required(request.secretKey(),"secretKey"), deployment, profile.getId());
+                putManagedSecret(key, "SESSION_TOKEN", request.sessionToken(), deployment, profile.getId());
+                clearManagedSecret(key,"READER_URL",deployment);clearManagedSecret(key,"READER_TOKEN",deployment);
+            }else{
+                putManagedSecret(key,"READER_URL",aws.readerUrl(),deployment,profile.getId());
+                putManagedSecret(key,"READER_TOKEN",aws.readerToken(),deployment,profile.getId());
+                clearManagedSecret(key,"ACCESS_KEY",deployment);clearManagedSecret(key,"SECRET_KEY",deployment);clearManagedSecret(key,"SESSION_TOKEN",deployment);
+                safe.put("credentialsMode","AWS_ROLE_BROKER");safe.put("storageConnectionId",aws.connectionId());safe.put("awsAccountId",aws.accountId());
+            }
             clearManagedSecret(key, "MOUNTED_ROOT", deployment);
 
             safe.put("endpointHost", endpoint.getHost());
@@ -204,6 +246,7 @@ public class DeploymentDocumentStorageBindingService {
             clearManagedSecret(key, "ACCESS_KEY", deployment);
             clearManagedSecret(key, "SECRET_KEY", deployment);
             clearManagedSecret(key, "SESSION_TOKEN", deployment);
+            clearManagedSecret(key,"READER_URL",deployment);clearManagedSecret(key,"READER_TOKEN",deployment);
             safe.put("demoOrSmallDataOnly", true);
             safe.put("mountedRootDigest", sha256(mountedRoot));
         }
@@ -255,7 +298,7 @@ public class DeploymentDocumentStorageBindingService {
         retirementGates.requireAvailableForMutation(deployment.getId(), handle.getTargetProfileId());
         String key = secretKey(deployment.getId(), handle.getTargetProfileId());
         for (String suffix : List.of(
-            "ENDPOINT", "REGION", "BUCKET", "PREFIX", "ACCESS_KEY", "SECRET_KEY", "SESSION_TOKEN", "MOUNTED_ROOT"
+            "ENDPOINT", "REGION", "BUCKET", "PREFIX", "ACCESS_KEY", "SECRET_KEY", "SESSION_TOKEN", "MOUNTED_ROOT", "READER_URL", "READER_TOKEN"
         )) {
             clearManagedSecret(key, suffix, deployment);
         }
@@ -280,7 +323,7 @@ public class DeploymentDocumentStorageBindingService {
         for (DeploymentProviderResourceHandleEntity binding : bindings) {
             String key = secretKey(deployment.getId(), binding.getTargetProfileId());
             for (String suffix : List.of(
-                "ENDPOINT", "REGION", "BUCKET", "PREFIX", "ACCESS_KEY", "SECRET_KEY", "SESSION_TOKEN", "MOUNTED_ROOT"
+                "ENDPOINT", "REGION", "BUCKET", "PREFIX", "ACCESS_KEY", "SECRET_KEY", "SESSION_TOKEN", "MOUNTED_ROOT", "READER_URL", "READER_TOKEN"
             )) {
                 clearManagedSecret(key, suffix, deployment);
             }
@@ -325,8 +368,9 @@ public class DeploymentDocumentStorageBindingService {
             ? secretService.isSecretPresent(key + "_MOUNTED_ROOT")
             : secretService.isSecretPresent(key + "_ENDPOINT")
                 && secretService.isSecretPresent(key + "_BUCKET")
-                && secretService.isSecretPresent(key + "_ACCESS_KEY")
-                && secretService.isSecretPresent(key + "_SECRET_KEY");
+                && ("AWS_ROLE_BROKER".equals(metadata.path("credentialsMode").asText())
+                    ? secretService.isSecretPresent(key+"_READER_URL") && secretService.isSecretPresent(key+"_READER_TOKEN")
+                    : secretService.isSecretPresent(key + "_ACCESS_KEY") && secretService.isSecretPresent(key + "_SECRET_KEY"));
         return new DocumentStorageBindingSummary(
             handle.getId(),
             handle.getDeploymentId(),

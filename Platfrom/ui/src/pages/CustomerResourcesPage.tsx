@@ -13,9 +13,10 @@ import { CustomerBrainManageRedirect } from '../components/customer/CustomerBrai
 import { AIWorkspacesPage } from './AIWorkspacesPage'
 import { EngageReturnNavigation } from '../components/customer/EngageReturnNavigation'
 import { closeEngageToolRoute, normalizeLegacyEngageRoute } from '../components/customer/engagePresentation'
+import { SelfHostedBrainCreate } from '../components/customer/SelfHostedBrainCreate'
 
 export function CustomerResourcesPage({ mode }: { mode: 'home' | 'deployments' | 'apps' }) {
-  const { session } = usePlatformAuth()
+  const { session, installation } = usePlatformAuth()
   const location = useLocation()
   if (!isCustomerSession(session)) {
     return <Alert severity="error">A customer administrator session is required.</Alert>
@@ -24,6 +25,9 @@ export function CustomerResourcesPage({ mode }: { mode: 'home' | 'deployments' |
   const params = new URLSearchParams(location.search)
   const setupStep = params.get('step')
   const setupBrainId = params.get('deploymentId')
+  if (installation?.mode === 'SELF_HOSTED' && mode !== 'apps' && view === 'setup' && !setupBrainId) {
+    return <SelfHostedBrainCreate key={`${session.customerId}:${session.actorId}`} />
+  }
   const engageRoute = mode === 'apps' ? normalizeLegacyEngageRoute(params) : null
   if (engageRoute) return <Navigate to={{ pathname: location.pathname, search: engageRoute.toString() }} replace state={location.state} />
   if (mode !== 'apps' && view === 'manage') {
@@ -40,12 +44,14 @@ export function CustomerResourcesPage({ mode }: { mode: 'home' | 'deployments' |
 }
 
 function CustomerResourceReads({ mode, session }: { mode: 'home' | 'deployments' | 'apps'; session: PlatformAuthSessionSummary }) {
+  const { installation } = usePlatformAuth()
+  const offersEnabled = mode !== 'apps' || installation?.mode !== 'SELF_HOSTED'
   const customerId = session.customerId!
   const location = useLocation()
   const navigate = useNavigate()
   const params = new URLSearchParams(location.search)
   const portfolio = useQuery({ queryKey: ['customer-deployment-portfolio', customerId], queryFn: fetchCustomerDeploymentPortfolio })
-  const offers = useQuery({ queryKey: ['customer-self-service-catalogue', customerId], queryFn: fetchCustomerSelfServiceCatalogue })
+  const offers = useQuery({ queryKey: ['customer-self-service-catalogue', customerId], queryFn: fetchCustomerSelfServiceCatalogue, enabled: offersEnabled })
   const installations = useQuery({ queryKey: ['ai-workspace-installations', customerId], queryFn: () => fetchAIWorkspaceInstallations(customerId) })
   const customers = useQuery({ queryKey: ['platform-customers'], queryFn: fetchPlatformCustomers, enabled: mode === 'apps' })
   const apps = (installations.data ?? []).filter(app => app.customerId === customerId)
@@ -56,7 +62,7 @@ function CustomerResourceReads({ mode, session }: { mode: 'home' | 'deployments'
   const releases = useQuery({
     queryKey: ['deployment-releases', deploymentId], queryFn: () => fetchDeploymentReleases(deploymentId!), enabled: Boolean(deploymentId),
   })
-  const errors = [portfolio, offers, installations].flatMap(query => query.isError ? [query.error instanceof Error ? query.error.message : 'Resource data could not be loaded.'] : [])
+  const errors = [portfolio, ...(offersEnabled ? [offers] : []), installations].flatMap(query => query.isError ? [query.error instanceof Error ? query.error.message : 'Resource data could not be loaded.'] : [])
   if (mode === 'apps' && customers.isError) errors.push('App connection details could not be loaded. Environment information is unavailable.')
   const selectedApp = resourceKind === 'app' ? apps.find(app => app.installationId === resourceId) : null
   const configurationRequested = params.get('editor') === 'configuration'
@@ -99,10 +105,10 @@ function CustomerResourceReads({ mode, session }: { mode: 'home' | 'deployments'
   return <CustomerResourceSurface mode={mode} deployments={portfolio.data ?? []} apps={apps}
     appConnections={customers.data?.find(customer => customer.id === customerId)?.consumers}
     appConnectionEvidence={customers.isError ? 'error' : customers.data ? 'ready' : mode === 'apps' && customers.isPending ? 'loading' : 'unavailable'}
-    offers={(offers.data ?? []).filter(offer => offer.entitlement.customerId === customerId)}
+    offers={offersEnabled ? (offers.data ?? []).filter(offer => offer.entitlement.customerId === customerId) : []}
     releases={releases.data ?? []} releaseLoading={Boolean(deploymentId) && releases.isPending}
     releaseError={releases.isError ? (releases.error instanceof Error ? releases.error.message : 'Release read failed.') : null}
-    loading={portfolio.isPending || offers.isPending || installations.isPending} errors={errors}
+    loading={portfolio.isPending || (offersEnabled && offers.isPending) || installations.isPending} errors={errors}
     configuration={configuration} tools={tools}
     dataObservedAt={Math.min(portfolio.dataUpdatedAt || Infinity, offers.dataUpdatedAt || Infinity, installations.dataUpdatedAt || Infinity) === Infinity ? null : Math.min(portfolio.dataUpdatedAt || Infinity, offers.dataUpdatedAt || Infinity, installations.dataUpdatedAt || Infinity)} />
 }

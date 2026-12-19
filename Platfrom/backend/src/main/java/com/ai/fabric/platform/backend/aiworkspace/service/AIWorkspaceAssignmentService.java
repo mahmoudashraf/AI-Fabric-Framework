@@ -7,6 +7,7 @@ import com.ai.fabric.platform.backend.deployment.repository.DeploymentReleaseRep
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentRepository;
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentVersionRepository;
 import com.ai.fabric.platform.backend.deployment.service.DeploymentReleaseEndpointService;
+import com.ai.fabric.platform.backend.externalintegration.ReviewedStagingTransfer;
 import com.ai.fabric.platform.backend.tenant.entity.PlatformConsumerEntity;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,6 +27,8 @@ public class AIWorkspaceAssignmentService {
     private final DeploymentReleaseEndpointService endpoints;
     private final com.ai.fabric.platform.backend.deployment.repository.DeploymentTargetProfileRepository profiles;
     private com.ai.fabric.platform.backend.deployment.service.CustomerHostedRuntimeSecurityProjection customerHostedSecurity;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ReviewedStagingTransfer transfer;
 
     @org.springframework.beans.factory.annotation.Autowired
     public void setCustomerHostedSecurity(com.ai.fabric.platform.backend.deployment.service.CustomerHostedRuntimeSecurityProjection projection) {
@@ -99,10 +102,14 @@ public class AIWorkspaceAssignmentService {
             throw new IllegalStateException("Assigned customer-hosted target belongs to another Brain.");
         DeploymentEntity targetProjection = new DeploymentEntity();
         org.springframework.beans.BeanUtils.copyProperties(deployment, targetProjection);
-        targetProjection.setEnvironmentName(target.getEnvironmentName());
         targetProjection.setRuntimeBaseUrl(runtimeBaseUrl);
         targetProjection.setConnectorBaseUrl(endpoints.connectorBaseUrl(release));
         targetProjection.setActiveVersionId(version.getId());
+        if (transfer != null) {
+            runtimeBaseUrl = transfer.workspaceOrigin(targetProjection, target, version.getId(), release.getId(),
+                consumer.getConsumerId());
+        }
+        targetProjection.setEnvironmentName(target.getEnvironmentName());
         JsonNode securityConfig = readJson(version.getSecurityConfigJson());
         if (com.ai.fabric.platform.backend.deployment.service.CustomerHostedTargetOwnership.isCustomerHosted(target)) {
             if (customerHostedSecurity == null) throw new IllegalStateException("Customer-hosted target security is unavailable.");

@@ -2,6 +2,7 @@ package com.ai.fabric.platform.backend.deployment.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -626,8 +627,9 @@ class CoolifyApiClientTest {
         }
     }
 
-    @Test
-    void reconcilesTheExactPersistentDirectoryStorageIdempotently() throws Exception {
+    @ParameterizedTest
+    @ValueSource(strings = {"4.0.0", "4.7.8", "4.7.10"})
+    void reconcilesTheExactPersistentDirectoryStorageIdempotently(String version) throws Exception {
         AtomicReference<String> observedBody = new AtomicReference<>();
         AtomicInteger getRequests = new AtomicInteger();
         AtomicInteger postRequests = new AtomicInteger();
@@ -636,14 +638,14 @@ class CoolifyApiClientTest {
             CoolifyApiClient client = new CoolifyApiClient(objectMapper);
 
             CoolifyApplicationStorageSummary created = client.reconcilePersistentDirectoryStorage(
-                connection(server),
+                connection(server, version),
                 "app-uuid",
                 "loomai-documents-dep-docs-profile-staging",
                 "/srv/loomai/document-sources/dep-docs/profile-staging",
                 "/app/document-sources"
             );
             CoolifyApplicationStorageSummary reused = client.reconcilePersistentDirectoryStorage(
-                connection(server),
+                connection(server, version),
                 "app-uuid",
                 "loomai-documents-dep-docs-profile-staging",
                 "/srv/loomai/document-sources/dep-docs/profile-staging",
@@ -666,7 +668,114 @@ class CoolifyApiClientTest {
     }
 
     @Test
-    void reconcilesTheExactPersistentVolumeStorageIdempotently() throws Exception {
+    void reconcilesPinned479DirectoryStorageUsingTheNativeFileContractIdempotently() throws Exception {
+        var observedBody = new AtomicReference<JsonNode>();
+        var postRequests = new AtomicInteger();
+        var inventory = new AtomicReference<JsonNode>(objectMapper.readTree("{\"persistent_storages\":[],\"file_storages\":[]}"));
+        HttpServer server = directoryStorageServer(inventory, observedBody, postRequests, directoryStorageInventory("file"), 201);
+        try {
+            var client = new CoolifyApiClient(objectMapper);
+            var connection = connection(server, "4.7.9");
+            var created = client.reconcilePersistentDirectoryStorage(connection, "app-uuid", "owned-directory",
+                "/srv/loomai/document-sources/dep-docs/profile-staging", "/app/document-sources");
+            var reused = client.reconcilePersistentDirectoryStorage(connection, "app-uuid", "owned-directory",
+                "/srv/loomai/document-sources/dep-docs/profile-staging", "/app/document-sources");
+
+            assertThat(created.uuid()).isEqualTo("directory-uuid");
+            assertThat(created.type()).isEqualTo("file");
+            assertThat(created.directory()).isTrue();
+            assertThat(created.hostPath()).isEqualTo("/srv/loomai/document-sources/dep-docs/profile-staging");
+            assertThat(reused).isEqualTo(created);
+            assertThat(postRequests).hasValue(1);
+            assertThat(observedBody.get()).isEqualTo(objectMapper.readTree("""
+                {"type":"file","is_directory":true,
+                 "fs_path":"/srv/loomai/document-sources/dep-docs/profile-staging","mount_path":"/app/document-sources"}
+                """));
+        } finally { server.stop(0); }
+    }
+
+    @ParameterizedTest
+    @CsvSource({"4.0.0,persistent", "4.7.9,persistent", "4.0.0,file", "4.7.9,file"})
+    void reusesExactLegacyOrModernDirectoryStorageWithoutChangingItsType(String version, String type) throws Exception {
+        var observedBody = new AtomicReference<JsonNode>();
+        var postRequests = new AtomicInteger();
+        var inventory = new AtomicReference<JsonNode>(directoryStorageInventory(type));
+        HttpServer server = directoryStorageServer(inventory, observedBody, postRequests, null, 201);
+        try {
+            var result = new CoolifyApiClient(objectMapper).reconcilePersistentDirectoryStorage(connection(server, version),
+                "app-uuid", "owned-directory", "/srv/loomai/document-sources/dep-docs/profile-staging", "/app/document-sources");
+            assertThat(result.uuid()).isEqualTo("directory-uuid");
+            assertThat(result.type()).isEqualTo(type);
+            assertThat(result.directory()).isEqualTo("file".equals(type));
+            assertThat(result.raw()).isEqualTo(inventory.get().path(type + "_storages").get(0));
+            assertThat(postRequests).hasValue(0);
+            assertThat(observedBody.get()).isNull();
+        } finally { server.stop(0); }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"different-directory", "regular-file", "host-file", "named-volume", "different-legacy-bind"})
+    void rejectsConflictingDirectoryMountsWithoutWriting(String conflict) throws Exception {
+        var observedBody = new AtomicReference<JsonNode>();
+        var postRequests = new AtomicInteger();
+        var existing = directoryStorageInventory(conflict.contains("legacy") || conflict.equals("named-volume") ? "persistent" : "file");
+        var rows = existing.path(conflict.contains("legacy") || conflict.equals("named-volume") ? "persistent_storages" : "file_storages");
+        var row = (ObjectNode) rows.get(0);
+        switch (conflict) {
+            case "different-directory" -> row.put("fs_path", "/srv/other-owner");
+            case "regular-file" -> row.put("is_directory", false);
+            case "host-file" -> row.put("is_host_file", true);
+            case "named-volume" -> row.remove("host_path");
+            case "different-legacy-bind" -> row.put("host_path", "/srv/other-owner");
+            default -> throw new AssertionError("Unknown directory conflict");
+        }
+        HttpServer server = directoryStorageServer(new AtomicReference<>(existing), observedBody, postRequests, null, 201);
+        try {
+            assertThatThrownBy(() -> new CoolifyApiClient(objectMapper).reconcilePersistentDirectoryStorage(connection(server, "4.7.9"),
+                "app-uuid", "owned-directory", "/srv/loomai/document-sources/dep-docs/profile-staging", "/app/document-sources"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("already has a different storage mapped");
+            assertThat(postRequests).hasValue(0);
+        } finally { server.stop(0); }
+    }
+
+    @Test
+    void directoryCreationRequiresExactDirectoryReadback() throws Exception {
+        var observedBody = new AtomicReference<JsonNode>();
+        var postRequests = new AtomicInteger();
+        var inventory = new AtomicReference<JsonNode>(objectMapper.readTree("{\"persistent_storages\":[],\"file_storages\":[]}"));
+        var wrongStorage = directoryStorageInventory("file");
+        ((ObjectNode) wrongStorage.path("file_storages").get(0)).put("is_directory", false);
+        HttpServer server = directoryStorageServer(inventory, observedBody, postRequests, wrongStorage, 201);
+        try {
+            assertThatThrownBy(() -> new CoolifyApiClient(objectMapper).reconcilePersistentDirectoryStorage(connection(server, "4.7.9"),
+                "app-uuid", "owned-directory", "/srv/loomai/document-sources/dep-docs/profile-staging", "/app/document-sources"))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("did not expose the reconciled document source storage mapping");
+            assertThat(postRequests).hasValue(1);
+        } finally { server.stop(0); }
+    }
+
+    @Test
+    void directoryCreationDoesNotRetryOrFallBackAfterOutsideHostPathPolicyDenial() throws Exception {
+        var observedBody = new AtomicReference<JsonNode>();
+        var postRequests = new AtomicInteger();
+        var inventory = new AtomicReference<JsonNode>(objectMapper.readTree("{\"persistent_storages\":[],\"file_storages\":[]}"));
+        HttpServer server = directoryStorageServer(inventory, observedBody, postRequests, null, 403);
+        try {
+            assertThatThrownBy(() -> new CoolifyApiClient(objectMapper).reconcilePersistentDirectoryStorage(connection(server, "4.7.9"),
+                "app-uuid", "owned-directory", "/srv/loomai/document-sources/dep-docs/profile-staging", "/app/document-sources"))
+                .isInstanceOfSatisfying(CoolifyApiException.class, failure -> {
+                    assertThat(failure.statusCode()).isEqualTo(403);
+                    assertThat(failure.path()).isEqualTo("/applications/app-uuid/storages");
+                });
+            assertThat(observedBody.get().path("fs_path").asText()).isEqualTo("/srv/loomai/document-sources/dep-docs/profile-staging");
+            assertThat(postRequests).hasValue(1);
+            assertThat(inventory.get().path("file_storages")).isEmpty();
+        } finally { server.stop(0); }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"4.0.0", "4.7.9"})
+    void reconcilesTheExactPersistentVolumeStorageIdempotently(String version) throws Exception {
         AtomicReference<String> observedBody = new AtomicReference<>();
         AtomicInteger getRequests = new AtomicInteger();
         AtomicInteger postRequests = new AtomicInteger();
@@ -675,13 +784,13 @@ class CoolifyApiClientTest {
             CoolifyApiClient client = new CoolifyApiClient(objectMapper);
 
             CoolifyApplicationStorageSummary created = client.reconcilePersistentVolumeStorage(
-                connection(server),
+                connection(server, version),
                 "app-uuid",
                 "loomai-runtime-data-dep-123-profile-staging",
                 "/app/data"
             );
             CoolifyApplicationStorageSummary reused = client.reconcilePersistentVolumeStorage(
-                connection(server),
+                connection(server, version),
                 "app-uuid",
                 "loomai-runtime-data-dep-123-profile-staging",
                 "/app/data"
@@ -1466,6 +1575,38 @@ class CoolifyApiClientTest {
         return server;
     }
 
+    private JsonNode directoryStorageInventory(String type) {
+        var inventory = objectMapper.createObjectNode();
+        var persistent = inventory.putArray("persistent_storages");
+        var files = inventory.putArray("file_storages");
+        var row = ("file".equals(type) ? files : persistent).addObject()
+            .put("uuid", "directory-uuid").put("mount_path", "/app/document-sources");
+        if ("file".equals(type)) row.put("fs_path", "/srv/loomai/document-sources/dep-docs/profile-staging").put("is_directory", true);
+        else row.put("host_path", "/srv/loomai/document-sources/dep-docs/profile-staging");
+        return inventory;
+    }
+
+    private HttpServer directoryStorageServer(AtomicReference<JsonNode> inventory, AtomicReference<JsonNode> observedBody,
+                                              AtomicInteger postRequests, JsonNode afterCreate, int createStatus) throws IOException {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/applications/app-uuid/storages", exchange -> {
+            if ("GET".equals(exchange.getRequestMethod())) {
+                sendJson(exchange, 200, inventory.get().toString());
+            } else if ("POST".equals(exchange.getRequestMethod())) {
+                postRequests.incrementAndGet();
+                observedBody.set(objectMapper.readTree(exchange.getRequestBody()));
+                if (afterCreate != null) inventory.set(afterCreate);
+                sendJson(exchange, createStatus, createStatus == 403
+                    ? "{\"message\":\"A mount outside the resource directory needs a token with the deploy permission.\"}" : "{}");
+            } else {
+                exchange.sendResponseHeaders(405, -1);
+                exchange.close();
+            }
+        });
+        server.start();
+        return server;
+    }
+
     private HttpServer storageServer(AtomicReference<String> observedBody,
                                      AtomicInteger getRequests,
                                      AtomicInteger postRequests) throws IOException {
@@ -1717,7 +1858,15 @@ class CoolifyApiClientTest {
         return connection("http://127.0.0.1:" + server.getAddress().getPort());
     }
 
+    private CoolifyConnection connection(HttpServer server, String version) {
+        return connection("http://127.0.0.1:" + server.getAddress().getPort(), version);
+    }
+
     private CoolifyConnection connection(String baseUrl) {
+        return connection(baseUrl, "4.0.0");
+    }
+
+    private CoolifyConnection connection(String baseUrl, String version) {
         return new CoolifyConnection(
             baseUrl,
             "test-token",
@@ -1729,7 +1878,7 @@ class CoolifyApiClientTest {
                 "server-uuid",
                 "destination-uuid",
                 "example.test",
-                "4.0.0",
+                version,
                 5,
                 600,
                 false,

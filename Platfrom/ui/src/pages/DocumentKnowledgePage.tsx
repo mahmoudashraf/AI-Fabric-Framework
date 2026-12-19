@@ -228,6 +228,8 @@ export function DocumentKnowledgePage({ initialReleaseId = '', initialSourceId =
     && ['VERIFYING', 'APPLIED_VERIFIED', 'APPLIED_VERIFICATION_FAILED'].includes(release.status))
   const selectedRelease = availableReleases.find((release) => release.id === selectedReleaseId)
   const customerHosted = selectedRelease?.providerType === 'CUSTOMER_HOSTED_COMPOSE'
+  const localDocumentUploads = auth.installation?.mode === 'SELF_HOSTED'
+    && ['dtp-self-hosted-staging', 'dtp-self-hosted-production'].includes(selectedRelease?.targetProfileId ?? '')
   const targetReference = {
     deploymentId: selectedDeploymentId,
     targetProfileId: selectedRelease?.targetProfileId ?? '',
@@ -672,7 +674,12 @@ export function DocumentKnowledgePage({ initialReleaseId = '', initialSourceId =
         </Alert>
       ) : null}
 
-      {(!workspaceView || workspaceView === 'storage') && (customerHosted
+      {(!workspaceView || workspaceView === 'storage') && (auth.installation?.mode === 'SELF_HOSTED' && !selectedRelease
+        ? <Alert severity={bindingsQuery.isError ? 'error' : 'info'}>{bindingsQuery.isError ? 'Local document storage status could not be loaded.'
+          : (bindingsQuery.data ?? []).filter(binding => binding.connectorType === 'MOUNTED_FOLDER' && binding.status === 'CONFIGURED' && binding.credentialsPresent).length === 2
+            ? 'Local document storage is configured for staging and production. No running release yet.'
+            : 'Local document storage is not configured. An instance administrator must register local hosting before this Brain can use documents.'}</Alert>
+        : customerHosted || localDocumentUploads
         ? <CustomerHostedDocumentUpload key={`${selectedDeploymentId}:${selectedReleaseId}`} target={targetReference} datasetId={datasetId} canManage={canAdmin}
             discoveryHref={brainWorkspace?.href('knowledge/discover')} onBusyChange={onUploadBusyChange} />
         : <HostedDocumentStorageSetup deploymentId={selectedDeploymentId} targetProfiles={matchingProfiles} key={storageEditorKey}

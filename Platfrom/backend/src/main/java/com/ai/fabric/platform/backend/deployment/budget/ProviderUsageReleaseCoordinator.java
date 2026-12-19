@@ -36,7 +36,7 @@ public class ProviderUsageReleaseCoordinator {
     public void prepare(DeploymentEntity deployment, DeploymentReleaseEntity release) {
         exactRelease(deployment, release);
         if (existingAssistant(deployment) != null) { existingAssistant(deployment).requireInstalled(deployment, release); return; }
-        if (funded(deployment, release)) {
+        if (budgeted(deployment, release)) {
             artifactGate.require(release);
             supported(allowances.prepareForAuthorizedRelease(release.getId()));
         }
@@ -52,7 +52,7 @@ public class ProviderUsageReleaseCoordinator {
         if (existingAssistant(deployment) != null) { existingAssistant(deployment).requireInstalled(deployment, release); return Map.of("LOOMAI_PROVIDER_BUDGET_ENABLED", "true"); }
         var pinned = modes.forRelease(deployment, release);
         var environment = new java.util.LinkedHashMap<String, String>();
-        if (pinned.map(ProviderUsageModeResolver.Mode.FUNDED.name()::equals).orElseGet(() -> offers.existsById(deployment.getId()))) {
+        if (pinned.map(mode -> budgeted(mode, release)).orElseGet(() -> offers.existsById(deployment.getId()))) {
             artifactGate.require(release);
             var allocation = required(release);
             environment.putAll(Map.of("LOOMAI_PROVIDER_BUDGET_ENABLED", "true",
@@ -74,7 +74,7 @@ public class ProviderUsageReleaseCoordinator {
         exactRelease(deployment, release);
         if (existingAssistant(deployment) != null) { existingAssistant(deployment).verifyRuntime(deployment, version, release); return; }
         if (!version.getId().equals(release.getDeploymentVersionId()) || !deployment.getId().equals(version.getDeploymentId())) fail();
-        if (funded(deployment, release)) initializeAccount(deployment, version, release, ProviderUsagePurpose.GENERATION);
+        if (budgeted(deployment, release)) initializeAccount(deployment, version, release, ProviderUsagePurpose.GENERATION);
         if (allowances.rerankingEnabledForRelease(release.getId())) initializeAccount(deployment, version, release, ProviderUsagePurpose.RERANKING);
     }
 
@@ -126,7 +126,7 @@ public class ProviderUsageReleaseCoordinator {
         if (existingAssistant(deployment) != null) { existingAssistant(deployment).verifyRuntime(deployment, version, release); return; }
         if (!version.getId().equals(release.getDeploymentVersionId())
             || !deployment.getId().equals(version.getDeploymentId())) fail();
-        if (funded(deployment, release)) verifyAccount(deployment, release, ProviderUsagePurpose.GENERATION);
+        if (budgeted(deployment, release)) verifyAccount(deployment, release, ProviderUsagePurpose.GENERATION);
         if (allowances.rerankingEnabledForRelease(release.getId())) verifyAccount(deployment, release, ProviderUsagePurpose.RERANKING);
     }
 
@@ -166,9 +166,15 @@ public class ProviderUsageReleaseCoordinator {
         else artifactGate.requireReranking(release);
     }
 
-    private boolean funded(DeploymentEntity deployment, DeploymentReleaseEntity release) {
-        return modes.forRelease(deployment, release).map(ProviderUsageModeResolver.Mode.FUNDED.name()::equals)
+    private boolean budgeted(DeploymentEntity deployment, DeploymentReleaseEntity release) {
+        return modes.forRelease(deployment, release).map(mode -> budgeted(mode, release))
             .orElseGet(() -> offers.existsById(deployment.getId()));
+    }
+
+    private static boolean budgeted(String mode, DeploymentReleaseEntity release) {
+        return ProviderUsageModeResolver.Mode.FUNDED.name().equals(mode)
+            || (ProviderUsageModeResolver.Mode.CUSTOMER_KEY.name().equals(mode)
+                && release.getProviderType() == com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.COOLIFY);
     }
 
     private static SafeAllowanceProjection supported(SafeAllowanceProjection allowance) {

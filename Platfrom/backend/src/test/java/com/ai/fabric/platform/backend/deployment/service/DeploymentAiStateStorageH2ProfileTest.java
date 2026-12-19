@@ -1,6 +1,7 @@
 package com.ai.fabric.platform.backend.deployment.service;
 
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.MigrationVersion;
 import org.junit.jupiter.api.Test;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,9 +25,10 @@ class DeploymentAiStateStorageH2ProfileTest {
     @Autowired private DeploymentAiStateStorageBindingService binding;
 
     @Test void configuredProfileAppliesTheGenerationMirrorAndValidatesTheFullEntitySchema() {
-        assertThat(environment.getProperty("spring.flyway.target")).isEqualTo("120.36");
+        var target = MigrationVersion.fromVersion(environment.getRequiredProperty("spring.flyway.target"));
+        assertThat(target).isGreaterThanOrEqualTo(MigrationVersion.fromVersion("120.36.2"));
         assertThat(environment.getProperty("spring.jpa.hibernate.ddl-auto")).isEqualTo("validate");
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("120.36");
+        assertThat(flyway.info().current().getVersion()).isEqualTo(target);
         assertThat(jdbc.queryForObject("select count(*) from deployment_ai_state_storage_credential_generations", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("""
             select count(*) from information_schema.columns where table_name='platform_deployment_releases'

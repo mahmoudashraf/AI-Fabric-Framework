@@ -9,6 +9,13 @@ export type CustomerAuthConfig = {
   deskSignInUrl?: string | null
 }
 
+export type InstallationSummary = {
+  mode: 'SAAS' | 'SELF_HOSTED'
+  customerIdentityProvider: 'SUPABASE' | 'LOCAL'
+  setupRequired: boolean
+  engage?: { baseDomain: string }
+}
+
 export type DeploymentTemplateSummary = {
   id: string
   name: string
@@ -4737,6 +4744,10 @@ export function fetchCustomerAuthConfig() {
   return request<CustomerAuthConfig>('/api/platform/auth/customer-config', undefined, 'none')
 }
 
+export function fetchInstallation() {
+  return request<InstallationSummary>('/api/platform/installation', undefined, 'none')
+}
+
 export function linkCustomerSupabaseIdentity(accessToken: string) {
   return request<void>('/api/platform/auth/customer-link', { method: 'POST', body: JSON.stringify({ accessToken }) }, 'local')
 }
@@ -6924,6 +6935,22 @@ export function fetchDeploymentReleases(deploymentId: string) {
   return request<DeploymentReleaseSummary[]>(`/api/deployments/${deploymentId}/releases`)
 }
 
+export function brainRebuildApi(deploymentId: string, releaseId: string) {
+  const path = `/api/deployments/${encodeURIComponent(deploymentId)}/rebuild/${encodeURIComponent(releaseId)}`
+  return {
+    available: () => request<boolean>(path + '/available'),
+    preview: () => request<import('../brain/BrainRebuildAction').RebuildPlan>(path + '/preview'),
+    start: ({ operationId, expires, reviewId }: import('../brain/BrainRebuildAction').RebuildPlan) =>
+      request<import('../brain/BrainRebuildAction').RebuildJob>(path, {
+        method: 'POST', body: JSON.stringify({ operationId, expires, reviewId }),
+      }),
+    status: ({ operationId }: { operationId: string }) =>
+      request<import('../brain/BrainRebuildAction').RebuildJob>(path + '/advance', {
+        method: 'POST', headers: { 'Idempotency-Key': operationId },
+      }),
+  }
+}
+
 export function reconcileDeploymentRelease(deploymentId: string) {
   return request<DeploymentReleaseSummary>(`/api/deployments/${deploymentId}/releases/reconcile`, {
     method: 'POST',
@@ -7846,9 +7873,9 @@ export type CustomerDeploymentSummary = {
   environmentName: string
   status: string
   tenantId: string
-  offerId: string
+  offerId: string | null
   bootstrapTargetProfileId: string
-  offerFingerprint: string
+  offerFingerprint: string | null
   authorizationEntitlementRevision: number
   activeVersionId: string | null
   createdAt: string
@@ -8316,9 +8343,9 @@ export function fetchCustomerDeploymentPortfolio() {
 
 export type CustomerEnvironmentQuotaSummary = {
   customerId: string
-  limit: number
+  limit: number | null
   used: number
-  available: number
+  available: number | null
   environments: Array<{
     deploymentId: string
     deploymentName: string
@@ -8433,6 +8460,18 @@ export function fetchCustomerDeploymentGoLiveReadiness(
   return request<CustomerGoLiveReadinessSummary>(
     `${customerOfferDeploymentPath(offerId, deploymentId)}/go-live-readiness?${params.toString()}`,
   )
+}
+
+export function fetchSelfHostedUpdates(signal?: AbortSignal) {
+  return request<{
+    current: string
+    previous: string | null
+    candidate: string | null
+    checkedAt: string
+    operation: string
+    installedImages: Record<string, string>
+    candidateImages: Record<string, string>
+  }>('/api/self-hosted/updates', { signal })
 }
 
 export function fetchDeploymentOperationsStatus() {
@@ -8859,4 +8898,17 @@ export function composeDeploymentAiBehaviour(
   return request<AiBehaviourComposition>(`/api/deployments/${encodeURIComponent(deploymentId)}/ai-behaviour/compose`, {
     method: 'POST', body: stringifyExactJson(payload),
   }, 'default', parseExactJson)
+}
+
+export type SelfHostedCatalogue = {
+  templates: Array<{ code: string; pluginId: string | null; pluginVersion: string | null; templateId: string }>
+  targets: Array<{ id: string; environment: string; registered: boolean }>
+}
+
+export function fetchSelfHostedCatalogue() {
+  return request<SelfHostedCatalogue>('/api/self-hosted/catalogue')
+}
+
+export function createSelfHostedBrain(payload: { name: string; templateCode: string }) {
+  return request<DeploymentSummary>('/api/self-hosted/brains', { method: 'POST', body: JSON.stringify(payload) })
 }

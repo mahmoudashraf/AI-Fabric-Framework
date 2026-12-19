@@ -30,6 +30,7 @@ import { BrainLibraryInspector } from './BrainLibraryInspector'
 import { EngageLibrary } from './EngageLibrary'
 import { EngageInspector } from './EngageInspector'
 import { EngageReturnNavigation } from './EngageReturnNavigation'
+import { usePlatformAuth } from '../../auth/PlatformAuthProvider'
 import { type EngageFilter, type EngageConnectionEvidence, closeEngageToolRoute, engageStepPath, engageConnectionInfo } from './engagePresentation'
 
 function ResourceFacts({ facts }: { facts: Array<[string, string]> }) {
@@ -54,6 +55,7 @@ export type CustomerResourceSurfaceProps = {
 }
 
 export function CustomerResourceSurface(props: CustomerResourceSurfaceProps) {
+  const selfHosted = usePlatformAuth().installation?.mode === 'SELF_HOSTED'
   const { developer } = useDeveloperExperience()
   const location = useLocation()
   const navigate = useNavigate()
@@ -228,7 +230,7 @@ export function CustomerResourceSurface(props: CustomerResourceSurfaceProps) {
     <Box sx={{ p: { xs: 2, md: 3.5 }, flex: 1, minWidth: 0 }}>
       <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" spacing={2} sx={{ mb: 3 }}>
         <Box><Typography variant="h4" sx={brainLibrary || props.mode === 'apps' ? { fontSize: 32, fontWeight: 700 } : undefined}>{title}</Typography><Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>{props.mode === 'home' ? 'Your AI products and apps.' : props.mode === 'apps' ? 'Bring your AI to your website and branded customer app.' : 'Build AI that knows your business and helps your customers.'}</Typography></Box>
-        {props.mode !== 'home' ? <Button component={RouterLink} to={developer && props.mode === 'deployments' ? '/kits' : setupPath} variant="contained" startIcon={<AddRounded />} sx={{ alignSelf: 'flex-start', whiteSpace: 'nowrap' }}>{props.mode === 'apps' ? 'Create Engage app' : `Create ${deploymentTerm.lowercase}`}</Button> : null}
+        {props.mode !== 'home' ? <Button component={RouterLink} to={!selfHosted && developer && props.mode === 'deployments' ? '/kits' : setupPath} variant="contained" startIcon={<AddRounded />} sx={{ alignSelf: 'flex-start', whiteSpace: 'nowrap' }}>{props.mode === 'apps' ? 'Create Engage app' : `Create ${deploymentTerm.lowercase}`}</Button> : null}
       </Stack>
       {props.mode !== 'apps' ? <Box sx={{ mb: 2 }}><CustomerEnvironmentQuota compact={brainLibrary} /></Box> : null}
       <Stack spacing={1} sx={{ mb: 2 }}>{props.errors.map((error,index) => <Alert key={index} severity="error">{error}</Alert>)}{unresolved ? <Alert severity="error" action={<Button onClick={close}>Close</Button>}>The requested resource is not available in this account. No other resource was selected.</Alert> : null}</Stack>
@@ -236,7 +238,7 @@ export function CustomerResourceSurface(props: CustomerResourceSurfaceProps) {
       {props.loading ? <CircularProgress aria-label="Loading customer resources" /> : null}
       {props.mode === 'home' ? !props.loading ? <CustomerProductHome offers={props.offers} deployments={props.deployments} apps={props.apps} errors={props.errors} onInspect={open} /> : null : props.mode !== 'apps' && !props.loading && !props.deployments.length && !props.apps.length && !props.errors.length ? <Box>
         <Typography variant="h6" sx={{ mb: 2 }}>{developer ? 'Choose a developer starter' : 'Choose a starting template'}</Typography>
-        {developer ? <DeveloperCatalogue /> : <>
+        {selfHosted ? <Button component={RouterLink} to={setupPath} startIcon={<AddRounded />}>Create your first smart brain</Button> : developer ? <DeveloperCatalogue /> : <>
           <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' }, gap: 2 }}>{props.offers.map(item => <Card key={item.id}><CardContent><Typography fontWeight={600}>{item.name}</Typography><Typography color="text.secondary" variant="body2" sx={{ mt: 1 }}>{item.targets.length} reviewed targets</Typography><Button component={RouterLink} to={`/deployments?view=setup&step=template&offerId=${encodeURIComponent(item.id)}`} sx={{ mt: 2 }}>Open setup</Button></CardContent></Card>)}</Box>
           {!props.offers.length ? <Alert severity="info">No entitled template is currently available. Review your invitations in {deploymentTerm.lowercase} setup.</Alert> : null}
         </>}

@@ -21,6 +21,10 @@ public class CustomerDocumentStorageController {
     public CustomerDocumentStorageController(CustomerDocumentStorageService storage,DocumentStorageSelectionService selections) { this.storage=storage;this.selections=selections; }
     @GetMapping public Catalogue list(@PathVariable String deploymentId) { return storage.list(deploymentId); }
     @PostMapping public Connection create(@PathVariable String deploymentId,@Valid @RequestBody Create request) { return storage.create(deploymentId,request); }
+    @PostMapping("/aws") public Connection createAws(@PathVariable String deploymentId,@Valid @RequestBody CreateAws request) { return storage.createAws(deploymentId,request); }
+    @GetMapping("/{connectionId}/aws/instructions") public AwsInstructions instructions(@PathVariable String deploymentId,@PathVariable String connectionId) { return storage.awsInstructions(deploymentId,connectionId); }
+    @PostMapping("/{connectionId}/aws/authorize") public Connection authorizeAws(@PathVariable String deploymentId,@PathVariable String connectionId,@Valid @RequestBody AuthorizeAws request) { return storage.authorizeAws(deploymentId,connectionId,request); }
+    @PostMapping("/{connectionId}/aws/disconnect") public Connection disconnectAws(@PathVariable String deploymentId,@PathVariable String connectionId,@Valid @RequestBody Command request) { return storage.disconnectAws(deploymentId,connectionId); }
     @PostMapping("/{connectionId}/prepare") public Connection prepare(@PathVariable String deploymentId,@PathVariable String connectionId,@Valid @RequestBody Command request) { return storage.prepare(deploymentId,connectionId,request); }
     @PostMapping("/{connectionId}/bind") public Binding bind(@PathVariable String deploymentId,@PathVariable String connectionId,@Valid @RequestBody Bind request) { return storage.bind(deploymentId,connectionId,request); }
     @GetMapping("/{connectionId}/uploads") public List<Upload> uploads(@PathVariable String deploymentId,@PathVariable String connectionId) { return storage.uploads(deploymentId,connectionId); }

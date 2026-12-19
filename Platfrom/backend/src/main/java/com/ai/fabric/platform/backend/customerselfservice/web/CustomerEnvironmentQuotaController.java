@@ -2,6 +2,7 @@ package com.ai.fabric.platform.backend.customerselfservice.web;
 
 import com.ai.fabric.platform.backend.customerselfservice.service.CustomerOfferEntitlementService;
 import com.ai.fabric.platform.backend.deployment.service.CustomerEnvironmentQuotaService;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
@@ -36,5 +37,5 @@ public class CustomerEnvironmentQuotaController {
         return quotas.updateLimit(customerId, request.limit(), request.reason());
     }
 
-    public record Update(int limit, String reason) { }
+    public record Update(@JsonProperty(value = "limit", required = true) Integer limit, String reason) { }
 }

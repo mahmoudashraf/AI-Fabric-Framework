@@ -1,5 +1,6 @@
 package com.ai.fabric.platform.backend.customerselfservice;
 
+import com.ai.fabric.platform.backend.config.InstallationProperties;
 import com.ai.fabric.platform.backend.audit.service.PlatformAuditService;
 import com.ai.fabric.platform.backend.customerselfservice.entity.CustomerOfferEntity;
 import com.ai.fabric.platform.backend.customerselfservice.entity.CustomerPlacementEvidenceEntity;
@@ -16,6 +17,7 @@ import com.ai.fabric.platform.backend.tenant.entity.PlatformCustomerEntity;
 import com.ai.fabric.platform.backend.tenant.repository.PlatformCustomerRepository;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
@@ -32,6 +34,7 @@ import java.util.concurrent.*;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
+@EnableConfigurationProperties(InstallationProperties.class)
 @DataJpaTest(properties = {"spring.flyway.enabled=false", "spring.jpa.hibernate.ddl-auto=create-drop"}, showSql = false)
 @Import({CustomerOfferEntitlementService.class, PlatformCustomerAccessService.class, CustomerOfferCodec.class,
     com.ai.fabric.platform.backend.security.service.CustomerStaffAccessPolicy.class,
@@ -106,7 +109,8 @@ class CustomerOfferEntitlementConcurrencyIntegrationTest {
                 "stage-server", "46.224.145.148", "stage.internal"),
             TargetIntent.CUSTOMER_PRODUCTION, new CustomerSelfServiceProperties.TrustedServer(
                 "prod-server", "46.225.162.106", "prod.internal")), 60);
-        var target = new CustomerTargetPlacementService(properties, resolver, client, composition, codec, evidenceRepository);
+        var target = new CustomerTargetPlacementService(properties, resolver, client, composition, codec, evidenceRepository,
+            mock(com.ai.fabric.platform.backend.config.InstallationProperties.class));
         var factory = new org.springframework.aop.framework.ProxyFactory(target);
         factory.setProxyTargetClass(true);
         factory.addAdvice(new org.springframework.transaction.interceptor.TransactionInterceptor(transactionManager,

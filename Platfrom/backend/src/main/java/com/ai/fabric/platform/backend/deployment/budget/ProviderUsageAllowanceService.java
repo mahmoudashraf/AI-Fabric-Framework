@@ -58,14 +58,16 @@ public class ProviderUsageAllowanceService {
     private final DeploymentAccessService deploymentAccess;
     private final DeploymentProviderSecretResolutionService secrets;
     private final Clock clock;
+    private final SelfHostedProviderUsageAdmission selfHosted;
 
     @Autowired
     public ProviderUsageAllowanceService(DataSource source, PlatformTransactionManager manager, ObjectMapper mapper,
         DeploymentRepository deployments, DeploymentTargetProfileRepository targets, DeploymentVersionRepository versions,
         PlatformCustomerRepository customers, PlatformCustomerAccessService customerAccess, DeploymentAccessService deploymentAccess,
-        DeploymentProviderSecretResolutionService secrets, CoreReleaseAuthorizationStore coreAuthorizations) {
+        DeploymentProviderSecretResolutionService secrets, CoreReleaseAuthorizationStore coreAuthorizations,
+        SelfHostedProviderUsageAdmission selfHosted) {
         this(source, manager, mapper, deployments, targets, versions, customers, customerAccess, deploymentAccess, secrets,
-            Clock.systemUTC(), coreAuthorizations);
+            Clock.systemUTC(), coreAuthorizations, selfHosted);
     }
 
     ProviderUsageAllowanceService(DataSource source, PlatformTransactionManager manager, ObjectMapper mapper,
@@ -73,17 +75,19 @@ public class ProviderUsageAllowanceService {
         PlatformCustomerRepository customers, PlatformCustomerAccessService customerAccess, DeploymentAccessService deploymentAccess,
         DeploymentProviderSecretResolutionService secrets, Clock clock) {
         this(source, manager, mapper, deployments, targets, versions, customers, customerAccess, deploymentAccess, secrets,
-            clock, new CoreReleaseAuthorizationStore(new JdbcTemplate(source), mapper));
+            clock, new CoreReleaseAuthorizationStore(new JdbcTemplate(source), mapper), null);
     }
 
-    private ProviderUsageAllowanceService(DataSource source, PlatformTransactionManager manager, ObjectMapper mapper,
+    ProviderUsageAllowanceService(DataSource source, PlatformTransactionManager manager, ObjectMapper mapper,
         DeploymentRepository deployments, DeploymentTargetProfileRepository targets, DeploymentVersionRepository versions,
         PlatformCustomerRepository customers, PlatformCustomerAccessService customerAccess, DeploymentAccessService deploymentAccess,
-        DeploymentProviderSecretResolutionService secrets, Clock clock, CoreReleaseAuthorizationStore coreAuthorizations) {
+        DeploymentProviderSecretResolutionService secrets, Clock clock, CoreReleaseAuthorizationStore coreAuthorizations,
+        SelfHostedProviderUsageAdmission selfHosted) {
         this.jdbc = new JdbcTemplate(source); this.codec = new ProviderUsageAllowanceCodec(mapper);
         this.coreAuthorizations = coreAuthorizations;
         this.deployments = deployments; this.targets = targets; this.versions = versions; this.customers = customers;
         this.customerAccess = customerAccess; this.deploymentAccess = deploymentAccess; this.secrets = secrets; this.clock = clock;
+        this.selfHosted = selfHosted;
         this.transactions = new TransactionTemplate(manager);
         transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         transactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
@@ -366,10 +370,15 @@ public class ProviderUsageAllowanceService {
         var release = reader.release(releaseId, phase);
         var authorization = ProviderUsageAuthorizedReleaseReader.coreAuthorization(coreAuthorizations, releaseId)
             .orElseThrow(() -> conflict("PROVIDER_USAGE_CORE_AUTHORIZATION_REQUIRED"));
-        if (purpose == ProviderUsagePurpose.GENERATION
-            && ProviderUsageModeResolver.mode(authorization.providerUsageMode()) != ProviderUsageModeResolver.Mode.FUNDED)
+        var mode = ProviderUsageModeResolver.mode(authorization.providerUsageMode());
+        if (purpose == ProviderUsagePurpose.GENERATION && mode != ProviderUsageModeResolver.Mode.FUNDED
+            && mode != ProviderUsageModeResolver.Mode.CUSTOMER_KEY)
             throw conflict("PROVIDER_USAGE_FUNDED_MODE_REQUIRED");
         var deployment = ownedDeployment(authorization.deploymentId(), authorization.customerId());
+        if (mode == ProviderUsageModeResolver.Mode.CUSTOMER_KEY) {
+            if (selfHosted == null) throw conflict("PROVIDER_USAGE_CUSTOMER_KEY_NOT_SUPPORTED");
+            selfHosted.require(deployment, authorization.targetProfileId());
+        }
         var profile = targets.findById(authorization.targetProfileId())
             .orElseThrow(() -> missing("PROVIDER_USAGE_TARGET_NOT_FOUND"));
         profile = actualTarget(profile.getId(), profile.getEnvironmentName());
@@ -383,7 +392,7 @@ public class ProviderUsageAllowanceService {
         if (purpose == ProviderUsagePurpose.RERANKING && !RerankingUsageConfiguration.enabled(version.getProviderConfigJson(), codec)) {
             throw conflict("RERANKING_NOT_ENABLED_IN_AUTHORIZED_VERSION");
         }
-        return new AuthorizedRelease(authorization.context(), authorization.versionId(), deployment, profile, purpose);
+        return new AuthorizedRelease(authorization.context(), authorization.versionId(), deployment, profile, purpose, mode);
     }
 
     private GrantRow grantForRelease(AuthorizedRelease authorized) {
@@ -395,6 +404,14 @@ public class ProviderUsageAllowanceService {
         if (existing.size() > 1) throw conflict("PROVIDER_USAGE_ALLOCATION_AMBIGUOUS");
         if (existing.size() == 1) {
             var allocation = allocation(existing.getFirst(), false);
+            if (authorized.mode() == ProviderUsageModeResolver.Mode.CUSTOMER_KEY) {
+                var initial = allocation.terms().initialCoreRelease();
+                var initialAuthorization = initial == null ? Optional.<ProviderUsageAuthorizedReleaseReader.CoreAuthorization>empty()
+                    : ProviderUsageAuthorizedReleaseReader.coreAuthorization(coreAuthorizations, initial.releaseId());
+                if (initialAuthorization.isEmpty()
+                    || ProviderUsageModeResolver.mode(initialAuthorization.get().providerUsageMode()) != ProviderUsageModeResolver.Mode.CUSTOMER_KEY)
+                    throw conflict("PROVIDER_USAGE_CUSTOMER_KEY_EXISTING_CONTRACT_CONFLICT");
+            }
             var source = requireActiveGrant(allocation.terms().grantId());
             if (!source.grant().customerId().equals(authorized.deployment().getCustomerId())
                 || !source.grant().targetProfileId().equals(authorized.profile().getId())
@@ -641,5 +658,6 @@ public class ProviderUsageAllowanceService {
     private record AllocationRow(AllocationTerms terms, String fingerprint, InitializationState state, UUID storeUuid, String initializationFingerprint) { }
     private record AuditActor(String id, String role) { }
     private record AuthorizedRelease(CoreReleaseContext coreRelease, String versionId,
-                                     DeploymentEntity deployment, DeploymentTargetProfileEntity profile, ProviderUsagePurpose purpose) { }
+                                     DeploymentEntity deployment, DeploymentTargetProfileEntity profile, ProviderUsagePurpose purpose,
+                                     ProviderUsageModeResolver.Mode mode) { }
 }

@@ -10,4 +10,10 @@ public interface PlatformAuditEventRepository extends JpaRepository<PlatformAudi
     List<PlatformAuditEventEntity> findTop100ByOrderByCreatedAtDesc();
 
     List<PlatformAuditEventEntity> findTop500ByOrderByCreatedAtDesc();
+
+    java.util.Optional<PlatformAuditEventEntity> findFirstByTargetTypeAndTargetIdAndActionOrderByCreatedAtDesc(
+        String targetType, String targetId, String action);
+
+    List<PlatformAuditEventEntity> findByTargetTypeAndTargetIdAndActionIn(
+        String targetType, String targetId, java.util.Collection<String> actions);
 }

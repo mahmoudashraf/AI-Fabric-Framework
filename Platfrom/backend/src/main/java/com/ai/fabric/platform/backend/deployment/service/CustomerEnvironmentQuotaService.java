@@ -1,8 +1,10 @@
 package com.ai.fabric.platform.backend.deployment.service;
 
 import com.ai.fabric.platform.backend.audit.service.PlatformAuditService;
+import com.ai.fabric.platform.backend.config.InstallationProperties;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
 import com.ai.fabric.platform.backend.deployment.dependency.ManagedDependencyState;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -25,11 +27,14 @@ public class CustomerEnvironmentQuotaService {
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final PlatformAuditService audit;
+    private final InstallationProperties installation;
 
-    public CustomerEnvironmentQuotaService(JdbcTemplate jdbc, ObjectMapper mapper, PlatformAuditService audit) {
+    public CustomerEnvironmentQuotaService(JdbcTemplate jdbc, ObjectMapper mapper, PlatformAuditService audit,
+                                          InstallationProperties installation) {
         this.jdbc = jdbc;
         this.mapper = mapper;
         this.audit = audit;
+        this.installation = installation;
     }
 
     @Transactional(readOnly = true)
@@ -44,7 +49,7 @@ public class CustomerEnvironmentQuotaService {
         var summary = summarize(deployment.getCustomerId(), limit(deployment.getCustomerId(), true));
         if (summary.environments().stream().anyMatch(item -> deployment.getId().equals(item.deploymentId())
             && targetProfileId.equals(item.targetProfileId()))) return;
-        if (summary.used() >= summary.limit()) {
+        if (summary.limit() != null && summary.used() >= summary.limit()) {
             throw new ResponseStatusException(CONFLICT, "CUSTOMER_ENVIRONMENT_LIMIT_REACHED: This workspace uses "
                 + summary.used() + " of " + summary.limit() + " infrastructure environments. Update an existing environment"
                 + " or remove its owned infrastructure before starting another. Drafts and shared Engage apps do not count.");
@@ -62,25 +67,38 @@ public class CustomerEnvironmentQuotaService {
     }
 
     @Transactional
-    public Summary updateLimit(String customerId, int requested, String reason) {
-        if (requested < 0 || requested > 1000 || reason == null || reason.isBlank() || reason.length() > 1000) {
-            throw new ResponseStatusException(BAD_REQUEST, "A limit between 0 and 1000 and an audit reason are required.");
+    public Summary updateLimit(String customerId, Integer requested, String reason) {
+        if (requested == null && !installation.selfHosted()
+            || requested != null && (requested < 0 || !installation.selfHosted() && requested > 1000)
+            || reason == null || reason.isBlank() || reason.length() > 1000) {
+            throw new ResponseStatusException(BAD_REQUEST, installation.selfHosted()
+                ? "A nonnegative limit (or null for unlimited) and an audit reason are required."
+                : "A limit between 0 and 1000 and an audit reason are required.");
         }
-        int previous = limit(customerId, true);
-        jdbc.update("UPDATE platform_customers SET infrastructure_environment_limit=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", requested, customerId);
+        Integer previous = limit(customerId, true);
+        jdbc.update("UPDATE platform_customers SET " + limitColumn() + "=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", requested, customerId);
+        var details = new LinkedHashMap<String, Object>();
+        details.put("previousLimit", previous);
+        details.put("limit", requested);
+        details.put("reason", reason.trim());
+        details.put("installationMode", installation.selfHosted() ? "SELF_HOSTED" : "SAAS");
         audit.record("CUSTOMER_ENVIRONMENT_LIMIT_CHANGED", "PLATFORM_CUSTOMER", customerId,
-            Map.of("previousLimit", previous, "limit", requested, "reason", reason.trim()));
+            details);
         return summarize(customerId, requested);
     }
 
-    private int limit(String customerId, boolean lock) {
-        var rows = jdbc.queryForList("SELECT infrastructure_environment_limit FROM platform_customers WHERE id=?"
+    private String limitColumn() {
+        return installation.selfHosted() ? "self_hosted_environment_limit" : "infrastructure_environment_limit";
+    }
+
+    private Integer limit(String customerId, boolean lock) {
+        var rows = jdbc.queryForList("SELECT " + limitColumn() + " FROM platform_customers WHERE id=?"
             + (lock ? " FOR UPDATE" : ""), Integer.class, customerId);
         if (rows.isEmpty()) throw new ResponseStatusException(NOT_FOUND, "Customer workspace is unavailable.");
         return rows.getFirst();
     }
 
-    private Summary summarize(String customerId, int limit) {
+    private Summary summarize(String customerId, Integer limit) {
         var occupied = new LinkedHashMap<EnvironmentKey, Environment>();
         // One statement keeps queued-release and owned-resource observations in one database snapshot.
         jdbc.query("""
@@ -120,7 +138,7 @@ public class CustomerEnvironmentQuotaService {
                 }
             }, customerId, customerId, customerId);
         var environments = List.copyOf(occupied.values());
-        return new Summary(customerId, limit, environments.size(), Math.max(0, limit-environments.size()), environments);
+        return new Summary(customerId, limit, environments.size(), limit == null ? null : Math.max(0, limit-environments.size()), environments);
     }
 
     private boolean ownsDependencyResources(String json) {
@@ -144,6 +162,8 @@ public class CustomerEnvironmentQuotaService {
 
     public record Environment(String deploymentId, String deploymentName, String targetProfileId,
                               String environment, boolean ownedResourcesPresent) { }
-    public record Summary(String customerId, int limit, int used, int available, List<Environment> environments) { }
+    /** Null limit/available means unbounded; zero is a finite allowance with no new slots. */
+    @JsonInclude(JsonInclude.Include.ALWAYS)
+    public record Summary(String customerId, Integer limit, int used, Integer available, List<Environment> environments) { }
     private record EnvironmentKey(String deploymentId, String targetProfileId) { }
 }

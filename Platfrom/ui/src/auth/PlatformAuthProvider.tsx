@@ -7,7 +7,7 @@ import { isSameAuthenticatedSubject } from './customerSession'
 import {
   clearStoredPlatformApiKey, fetchPlatformAuthSession, fetchCustomerAuthConfig, getStoredPlatformApiKey,
   linkCustomerSupabaseIdentity, loginToPlatform, logoutFromPlatform, logoutCustomerFromPlatform, setStoredPlatformApiKey,
-  recoverCustomerAccount,
+  recoverCustomerAccount, fetchInstallation, type InstallationSummary,
   setPlatformAccessTokenProvider, type CustomerAuthConfig, type PlatformAuthSessionSummary,
 } from '../api/platformApi'
 
@@ -17,6 +17,7 @@ type PlatformAuthContextValue = {
   isLoading: boolean
   error: Error | null
   customerConfig: CustomerAuthConfig | null
+  installation: InstallationSummary | null
   supabase: SupabaseClient | null
   supabaseSession: Session | null
   customerAuthLoading: boolean
@@ -46,13 +47,16 @@ export function PlatformAuthProvider({ children }: { children: ReactNode }) {
   const authGeneration = useRef(0)
   const acceptedSupabaseSubject = useRef<string | null>(null)
   const { apiKey, generation } = identity
-  const config = useQuery({ queryKey: ['customer-auth-config'], queryFn: fetchCustomerAuthConfig, retry: false, staleTime: Infinity })
+  const installation = useQuery({ queryKey: ['platform-installation'], queryFn: fetchInstallation, retry: false, staleTime: Infinity })
+  const config = useQuery({ queryKey: ['customer-auth-config'], queryFn: fetchCustomerAuthConfig, retry: false, staleTime: Infinity,
+    enabled: installation.isSuccess && installation.data.customerIdentityProvider !== 'LOCAL' })
   const customerConfig = useRef<CustomerAuthConfig | null>(null)
   if (config.data) customerConfig.current = config.data
 
   const replacePrincipal = (key: string, session: PlatformAuthSessionSummary | null) => {
     const nextGeneration = ++authGeneration.current
     queryClient.clear()
+    if (installation.data) queryClient.setQueryData(['platform-installation'], installation.data)
     if (customerConfig.current) queryClient.setQueryData(['customer-auth-config'], customerConfig.current)
     if (session) queryClient.setQueryData(['platform-auth-session', key, nextGeneration], session)
     // A new query identity reconnects the observer even when the API key remains empty.
@@ -60,6 +64,13 @@ export function PlatformAuthProvider({ children }: { children: ReactNode }) {
   }
 
   useEffect(() => {
+    if (installation.isError) { setConfigError(new Error('Installation sign-in configuration is unavailable.')); setCustomerAuthLoading(false); return }
+    if (!installation.data) return
+    if (installation.data.customerIdentityProvider === 'LOCAL') {
+      setPlatformAccessTokenProvider(null)
+      setCustomerAuthLoading(false)
+      return
+    }
     const configured = config.data
     if (config.isError) { setConfigError(new Error('Customer sign-in configuration is unavailable.')); setCustomerAuthLoading(false); return }
     if (!configured) return
@@ -108,7 +119,7 @@ export function PlatformAuthProvider({ children }: { children: ReactNode }) {
       if (event !== 'INITIAL_SESSION') accept(session)
     })
     return () => { active = false; data.subscription.unsubscribe(); client.auth.stopAutoRefresh() }
-  }, [config.data, config.isError])
+  }, [installation.data, installation.isError, config.data, config.isError])
 
   const sessionQuery = useQuery({
     queryKey: ['platform-auth-session', apiKey, generation],
@@ -122,7 +133,8 @@ export function PlatformAuthProvider({ children }: { children: ReactNode }) {
     session: sessionQuery.data ?? null,
     isLoading: customerAuthLoading || sessionQuery.isLoading,
     error: configError ?? (sessionQuery.error instanceof Error ? sessionQuery.error : null),
-    customerConfig: config.data ?? customerConfig.current, supabase, supabaseSession, customerAuthLoading, customerAuthError,
+    customerConfig: config.data ?? customerConfig.current, installation: installation.data ?? null,
+    supabase, supabaseSession, customerAuthLoading, customerAuthError,
     signInWithPassword: async (email, password) => {
       const command = ++transition.current
       sessionStorage.setItem(modeKey, 'staff')
@@ -133,6 +145,16 @@ export function PlatformAuthProvider({ children }: { children: ReactNode }) {
       replacePrincipal('', session)
     },
     signInCustomer: async (email, password) => {
+      if (installation.data?.customerIdentityProvider === 'LOCAL') {
+        const command = ++transition.current
+        sessionStorage.setItem(modeKey, 'customer')
+        setPlatformAccessTokenProvider(null)
+        const session = await loginToPlatform({ email, password })
+        if (command !== transition.current) return
+        clearStoredPlatformApiKey()
+        replacePrincipal('', session)
+        return
+      }
       if (!supabase) throw new Error('Customer authentication is not configured.')
       ++transition.current
       sessionStorage.setItem(modeKey, 'customer')

@@ -53,6 +53,31 @@ class DocumentStorageSelectionServiceTest {
         when(operations.index(eq(target),eq("source"),any())).thenReturn(response("{\"source\":{\"status\":\"INDEXING\"},\"manifest\":{\"work\":[{\"workId\":\"real-work\"}]}}"));
     }
 
+    @Test void recoveryStopsBeforeIndexForChangedContentEvenAtTheSameKey() throws Exception {
+        upload.setSizeBytes(300);
+        upload.setEtag("abc");
+        upload.setProviderVersionId("first");
+        var source=mapper.createObjectNode().put("visibility","tenant").put("contentLength",300)
+            .put("datasetId","documents").put("status","REGISTERED").put("sourceId","source")
+            .put("objectLocatorDigest",CustomerDocumentStorageService.sha256("upload/guide.txt"))
+            .put("etagDigest",CustomerDocumentStorageService.sha256("abc"))
+            .put("providerVersionDigest",CustomerDocumentStorageService.sha256("first"));
+        var detail=mapper.createObjectNode();
+        detail.set("source",source);
+        when(operations.detail(target,"source")).thenReturn(response(detail.toString()));
+        source.put("providerVersionDigest",CustomerDocumentStorageService.sha256("second"));
+        when(operations.preview(target,"source")).thenReturn(response(detail.toString()));
+        assertThatThrownBy(()->service.restore("dep","storage",request)).hasMessageContaining("approved document version");
+        verify(operations).preview(target,"source");
+        verify(operations,never()).index(any(),any(),any());
+    }
+
+    @Test void recoveryDoesNotReuseHistoricalActiveStatusWithoutVersionEvidence() throws Exception {
+        when(operations.detail(target,"source")).thenReturn(response("{\"source\":{\"status\":\"ACTIVE\"}}"));
+        assertThatThrownBy(()->service.restore("dep","storage",request)).hasMessageContaining("approved document version");
+        verify(operations,never()).index(any(),any(),any());
+    }
+
     @Test void registersOnlyExactSelectedRelativeObjectAndUsesExistingPreviewIndex() {
         var result=service.prepare("dep","storage",request);
         assertThat(result.complete()).isFalse();assertThat(result.items().getFirst().workId()).isEqualTo("real-work");

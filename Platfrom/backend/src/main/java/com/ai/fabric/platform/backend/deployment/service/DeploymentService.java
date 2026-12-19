@@ -1555,7 +1555,9 @@ public class DeploymentService {
         version.setStatus("PUBLISHED");
         version.setConfigHash(compiled.configHash());
         version.setReindexRequired(reindexRequired);
-        version.setActionsConfigJson(draft.getActionsConfigJson());
+        version.setActionsConfigJson(com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.ENTRY_POINT.equals(
+            readJson(compiled.behaviorConfigJson()).at("/workflowAssistance/entryPoint").textValue())
+            ? readJson(compiled.manifestJson()).path("actionsConfig").toString() : draft.getActionsConfigJson());
         version.setEntityConfigJson(draft.getEntityConfigJson());
         version.setEntityConfigContractVersion(draft.getEntityConfigContractVersion());
         version.setAiFabricFrameworkVersion(deploymentConfigCompiler.frameworkVersion());
@@ -1830,6 +1832,11 @@ public class DeploymentService {
             });
         environmentQuota.requireAvailable(deployment, targetProfile.getId());
         deploymentConfigCompiler.requireRuntimeArtifactCompatible(version);
+        requireExternalWorkerDrain(deployment, targetProfile.getId());
+        JsonNode workerBehavior = readJson(version.getBehaviorConfigJson());
+        if (com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(workerBehavior)) {
+            deploymentConfigCompiler.requireWorkerPublication(deployment, workerBehavior, readJson(version.getActionsConfigJson()), targetProfile.getId());
+        }
         if (targetMutations == null) throw new IllegalStateException("Core target mutation lock is required.");
         targetMutations.requireAvailableForMutation(deploymentId, targetProfile.getId());
         requireBehaviorReleaseSupport(deployment, version, sourceArtifactId, targetProfile);
@@ -1873,6 +1880,12 @@ public class DeploymentService {
         if (requiresDocumentKnowledge(version)) {
             if (documentBindingResolver == null) throw new IllegalStateException("Document binding resolver is required.");
             documentBindingResolver.freeze(deployment, version, release);
+            if("AWS_ROLE_BROKER".equals(readJson(release.getDocumentBindingSnapshotJson()).path("safeMetadata").path("credentialsMode").asText())) {
+                JsonNode storageManifest=sourceCapabilityManifestService.read(deploymentSourceArtifactService.require(sourceArtifactId).getCapabilityManifestJson());
+                if(!java.util.stream.StreamSupport.stream(storageManifest.path("capabilities").spliterator(),false)
+                    .anyMatch(value->"customer-aws-document-role-reader-v1".equals(value.asText())))
+                    throw new ResponseStatusException(CONFLICT,"Choose a runtime image with customer AWS role-based document storage support before applying this binding.");
+            }
         }
         boolean externalBindingsRequired = com.ai.fabric.platform.backend.externalintegration.ExternalIntegrationRequirement
             .required(readJson(version.getCompositionProvenanceJson()));
@@ -2251,6 +2264,24 @@ public class DeploymentService {
             && releaseRepository.findTopByDeploymentIdOrderByCreatedAtDesc(deploymentId)
                 .map(latest -> context.release().getId().equals(latest.getId())).orElse(false);
         return rerunVerification(context.deployment(), context.version(), context.release(), updateDeploymentProjection);
+    }
+
+    private void requireExternalWorkerDrain(DeploymentEntity deployment, String targetId) {
+        // Check the release serving authenticated MCP calls, not the editable draft or a different target.
+        var current = releaseRepository.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc(deployment.getId(), targetId)
+            .stream().filter(row -> "ACTIVE".equals(row.getProvisioningStatus()) &&
+                ("VERIFYING".equals(row.getStatus()) || "APPLIED_VERIFIED".equals(row.getStatus())
+                    || "APPLIED_VERIFICATION_FAILED".equals(row.getStatus()))).findFirst().orElse(null);
+        if (current == null) return;
+        var prior = versionRepository.findById(current.getDeploymentVersionId())
+            .orElseThrow(() -> new ResponseStatusException(CONFLICT, "ACTIVE_VERSION_NOT_FOUND"));
+        var behavior = readJson(prior.getBehaviorConfigJson());
+        if (!com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(behavior)) return;
+        var context = deploymentTargetContexts.resolveOwnedRead(deployment.getId(), targetId, current.getId(),
+            deployment.getCustomerId(), deployment.getTenantId());
+        if (!deploymentReleaseVerificationService.workerDrained(context.deployment(), current, behavior))
+            throw new ResponseStatusException(CONFLICT, "WORKER_DRAIN_REQUIRED: Stop new reviews on the current release "
+                + "and wait for active reviews and their deliveries to finish before replacing it.");
     }
 
     private DeploymentVerificationRunSummary rerunVerification(DeploymentEntity deployment,

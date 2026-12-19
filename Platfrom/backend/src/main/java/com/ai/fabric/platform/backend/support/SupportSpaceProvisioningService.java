@@ -7,6 +7,8 @@ import com.ai.fabric.platform.backend.aiworkspace.entity.AIWorkspaceInstallation
 import com.ai.fabric.platform.backend.aiworkspace.service.AIWorkspaceSupportReadinessAdapter;
 import com.ai.fabric.platform.backend.aiworkspace.service.AIWorkspaceConnectionProfileRegistry;
 import com.ai.fabric.platform.backend.desk.DeskServiceClient;
+import com.ai.fabric.platform.backend.deployment.repository.DeploymentTargetProfileRepository;
+import com.ai.fabric.platform.backend.externalintegration.ReviewedStagingTransfer;
 import com.ai.fabric.platform.backend.tenant.repository.PlatformConsumerRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -27,6 +29,14 @@ public class SupportSpaceProvisioningService implements AIWorkspaceSupportReadin
     private final AIWorkspaceAssignmentService assignments;
     private final Environment environment;
     private final ObjectMapper mapper;
+    private ReviewedStagingTransfer transfer;
+    private DeploymentTargetProfileRepository targets;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void reviewedTransfer(ReviewedStagingTransfer transfer, DeploymentTargetProfileRepository targets) {
+        this.transfer = transfer;
+        this.targets = targets;
+    }
     public SupportSpaceProvisioningService(SupportSettings settings, SupportRequesterAssertionService assertions,
         SupportTicketClient tickets, DeskServiceClient desk, AIWorkspaceInstallationRepository installations,
         PlatformConsumerRepository consumers, AIWorkspaceAssignmentService assignments, Environment environment,
@@ -41,16 +51,39 @@ public class SupportSpaceProvisioningService implements AIWorkspaceSupportReadin
             .filter(i -> b.customerId().equals(i.getCustomerId()) && i.getConnectionMode() == AIWorkspaceConnectionMode.BACKEND_MEDIATED_PRIVATE_RUNTIME)
             .orElseThrow(SupportPolicy::unavailable);
         var consumer = consumers.findById(installation.getConsumerEntityId()).orElseThrow(SupportPolicy::unavailable);
-        var assignment = assignments.resolveCurrent(consumer);
+        // An active app cannot move until its next Desk space exists. Only prepare
+        // the reviewed destination; this does not change the consumer assignment.
+        String replacement = null;
+        if (transfer != null && !b.targetProfileId().equals(consumer.getBoundTargetProfileId())) {
+            if (!supports(installation) || !b.deploymentId().equals(consumer.getBoundDeploymentId())
+                || !b.customerId().equals(consumer.getCustomerId()) || consumer.getBoundTargetProfileId() == null
+                || targets.findById(consumer.getBoundTargetProfileId())
+                    .filter(t -> !t.isActive() && "staging".equals(t.getEnvironmentName())).isEmpty()) {
+                throw SupportPolicy.unavailable();
+            }
+            replacement = transfer.replacement(b.deploymentId(), b.customerId(), consumer.getConsumerId(),
+                consumer.getBoundTargetProfileId(), b.targetProfileId());
+            if (replacement == null) throw SupportPolicy.unavailable();
+        }
+        var assignment = replacement == null ? assignments.resolveCurrent(consumer)
+            : assignments.resolveTarget(consumer, b.deploymentId(), replacement);
+        if (replacement != null && (!replacement.equals(assignment.release().getId())
+            || !ReviewedStagingTransfer.SUPPORT_TLS.equals(assignment.runtimeBaseUrl()))) throw SupportPolicy.unavailable();
         if (!b.deploymentId().equals(assignment.deployment().getId()) || !b.targetProfileId().equals(assignment.release().getTargetProfileId()))
             throw SupportPolicy.unavailable();
+        String deskOrigin = assignment.runtimeBaseUrl();
+        if (transfer != null) {
+            var target = targets.findById(b.targetProfileId()).orElseThrow(SupportPolicy::unavailable);
+            deskOrigin = transfer.ticketOrigin(assignment.deployment(), target, assignment.version().getId(),
+                assignment.deployment().getRuntimeBaseUrl());
+        }
         assertions.prepare();
         var path = "/api/desk/admin/v1/bindings/" + settings.deskBindingId() + "/support-space";
         var connection = tickets.connection();
         var previous = desk.getOptional(connection, path).orElse(null);
         var body = mapper.createObjectNode().put("spaceId", settings.deskBindingId()).put("name", "LoomAI support")
             .put("enabled", true).put("humanHandoverEnabled", true).put("providerId", "desk")
-            .put("providerBindingId", settings.deskBindingId()).put("runtimeBaseUrl", assignment.runtimeBaseUrl())
+            .put("providerBindingId", settings.deskBindingId()).put("runtimeBaseUrl", deskOrigin)
             .put("runtimeTrustedKeyHeader", com.ai.fabric.platform.backend.security.RuntimePrivateAccessSupport.TRUSTED_BACKEND_API_KEY_HEADER)
             .put("connectorKey", assertions.connectorKey()).put("closedRetentionDays", 30);
         body.putObject("conversation").put("mode", "executor");

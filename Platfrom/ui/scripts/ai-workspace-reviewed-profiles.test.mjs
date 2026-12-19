@@ -8,7 +8,7 @@ const source = await readFile(new URL('../src/pages/aiWorkspaceReviewedProfiles.
 const compiled = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 }).outputText
-const { resolveReviewedWorkspaceProfiles, reviewedWorkspaceRequest } = await import(
+const { resolveReviewedWorkspaceProfiles, resolveSelfHostedWorkspaceProfiles, reviewedWorkspaceRequest } = await import(
   `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`,
 )
 
@@ -106,6 +106,114 @@ const input = {
   consumerId: 'support-customer', displayName: '  My support app  ', appSlug: 'support-app',
   customDomains: ['support.example.test'], allowedOrigins: [], rowVersion: 9,
 }
+
+function localCatalogue() {
+  return {
+    assetsReady: true, assetStatus: 'Ready',
+    experiencePacks: [{ code: 'generic-workspace', version: '1.0.0', enabled: true }],
+    connectionProfiles: [{ code: 'runtime-anonymous-direct', version: '1.0.0', mode: 'public-runtime-anonymous', handler: 'direct-public-runtime', enabled: true }],
+    authenticationProfiles: [{ code: 'none', version: '1.0.0', enabled: true }],
+  }
+}
+
+test('first self-hosted app resolves a real generic catalogue choice without an offer or existing app', async () => {
+  const catalog = localCatalogue(), before = structuredClone(catalog)
+  const [profile] = await resolveSelfHostedWorkspaceProfiles(catalog, 'customer-one', [])
+  assert.equal(profile.id, 'self-hosted:knowledge')
+  assert.equal(profile.label, 'Answer questions')
+  const request = reviewedWorkspaceRequest(null, profile, { ...input, rowVersion: undefined })
+  assert.equal(request.experiencePackCode, 'generic-workspace')
+  assert.equal(request.experiencePackVersion, '1.0.0')
+  assert.equal(request.connectionMode, 'public-runtime-anonymous')
+  assert.equal(request.connectionProfileCode, 'runtime-anonymous-direct')
+  assert.equal(request.connectionProfileVersion, '1.0.0')
+  assert.equal(request.interactionPolicy, 'public')
+  assert.equal(request.authProfileCode, 'none')
+  assert.equal(request.authProfileVersion, '1.0.0')
+  assert.deepEqual(request.authConfiguration, {})
+  assert.deepEqual(request.connectionConfiguration, {})
+  assert.deepEqual(request.configuration, { app: { assistantLabel: 'Company knowledge' }, capabilities: { currentPage: false, handover: false } })
+  assert.equal(request.consumerId, input.consumerId)
+  assert.equal(request.deliveryMode, 'standalone')
+  assert.equal(request.appSlug, input.appSlug)
+  assert.equal('rowVersion' in request, false)
+  assert.deepEqual(catalog, before)
+  assert.deepEqual(await resolveReviewedWorkspaceProfiles(null, 'customer-one', []), [], 'SaaS gains no invented starter')
+})
+
+test('local creation never invents missing, disabled, unsupported or wrong-mode catalogue entries', async () => {
+  assert.deepEqual(await resolveSelfHostedWorkspaceProfiles(null, 'customer-one', []), [])
+  for (const mutate of [catalog => { catalog.assetsReady = false },
+    ...['experiencePacks', 'connectionProfiles', 'authenticationProfiles'].flatMap(key => [
+      catalog => { catalog[key] = [] }, catalog => { catalog[key][0].enabled = false },
+      catalog => { catalog[key][0].version = '99.0.0' },
+    ]),
+    catalog => { catalog.connectionProfiles[0].mode = 'backend-mediated-private-runtime' },
+    catalog => { catalog.connectionProfiles[0].handler = 'private-backend-adapter' },
+    catalog => { catalog.authenticationProfiles[0].code = 'supabase' }]) {
+    const catalog = localCatalogue(); mutate(catalog)
+    assert.deepEqual(await resolveSelfHostedWorkspaceProfiles(catalog, 'customer-one', []), [])
+  }
+})
+
+test('local catalogue changes do not replace existing owned app configurations or include foreign apps', async () => {
+  const owned = installation(), foreign = { ...installation(), customerId: 'foreign', installationId: 'foreign-app' }
+  for (const catalog of [null, localCatalogue(), { ...localCatalogue(), assetsReady: false }]) {
+    const profiles = await resolveSelfHostedWorkspaceProfiles(catalog, 'customer-one', [owned, foreign])
+    const saved = profiles.find(profile => profile.id === owned.installationId)
+    assert.ok(saved)
+    assert.deepEqual(saved.configuration.configuration, owned.configuration)
+    assert.deepEqual(saved.configuration.authConfiguration, owned.authConfiguration)
+    assert.equal(saved.configuration.experiencePackVersion, owned.experiencePackVersion)
+    assert.equal(profiles.some(profile => profile.id === foreign.installationId), false)
+  }
+})
+
+test('the local generic choice uses the normal independent standalone and website delivery requests', async () => {
+  const [profile] = await resolveSelfHostedWorkspaceProfiles(localCatalogue(), 'customer-one', [])
+  const original = structuredClone(profile)
+  const standalone = reviewedWorkspaceRequest(null, profile, input)
+  const website = reviewedWorkspaceRequest(null, profile, { ...input, deliveryMode: 'embedded', allowedOrigins: ['https://company.test'] })
+  assert.equal(standalone.consumerId, website.consumerId)
+  assert.deepEqual(standalone.allowedOrigins, [])
+  assert.equal(website.appSlug, undefined)
+  assert.deepEqual(website.customDomains, [])
+  assert.deepEqual(website.allowedOrigins, ['https://company.test'])
+  assert.deepEqual(website.configuration, standalone.configuration)
+  website.configuration.app.assistantLabel = 'Website assistant'
+  assert.deepEqual(profile, original)
+  assert.equal(standalone.configuration.app.assistantLabel, 'Company knowledge')
+  assert.throws(() => reviewedWorkspaceRequest(null, profile, { ...input, appSlug: '' }), /address/)
+  assert.throws(() => reviewedWorkspaceRequest(null, profile, { ...input, deliveryMode: 'embedded' }), /HTTPS website origin/)
+})
+
+test('local UI entry reuses scoped saves and connection tools without requiring SaaS catalogue reads', async () => {
+  const page = await readFile(new URL('../src/pages/AIWorkspacesPage.tsx', import.meta.url), 'utf8')
+  const resources = await readFile(new URL('../src/pages/CustomerResourcesPage.tsx', import.meta.url), 'utf8')
+  assert.match(page, /const selfHosted = auth\.installation\?\.mode === 'SELF_HOSTED'/)
+  assert.match(page, /enabled: customerScopeLocked && !selfHosted && Boolean\(customerId\)/)
+  assert.match(page, /queryFn: \(\) => selfHosted \? resolveSelfHostedWorkspaceProfiles\(catalog \?\? null, customerId, installations\)/)
+  assert.match(page, /: resolveReviewedWorkspaceProfiles\(reviewedOffer \?\? null, customerId, installations\)/)
+  assert.match(page, /label=\{selfHosted && editing === 'new' \? 'App purpose' : 'Experience configuration'\}/)
+  assert.match(page, /Visitors can ask this Brain without signing in/)
+  assert.match(page, /await prepareCommand\(/)
+  assert.match(page, /<CustomerEngageConnectionPanel/)
+  assert.match(page, /createAIWorkspaceInstallation\(customerId, payload, operationKey\)/)
+  assert.match(resources, /const offersEnabled = mode !== 'apps' \|\| installation\?\.mode !== 'SELF_HOSTED'/)
+  assert.match(resources, /enabled: offersEnabled/)
+  assert.match(resources, /\(offersEnabled && offers\.isPending\)/)
+  assert.match(resources, /offers=\{offersEnabled \? .* : \[\]\}/)
+})
+
+test('slug guidance consumes actual installation domain without a vendor fallback or config edits', async () => {
+  const page = await readFile(new URL('../src/pages/AIWorkspacesPage.tsx', import.meta.url), 'utf8')
+  const controller = await readFile(new URL('../../backend/src/main/java/com/ai/fabric/platform/backend/selfhosted/InstallationController.java', import.meta.url), 'utf8')
+  assert.ok(!page.includes('apps.loomai.pro'))
+  assert.match(page, /Creates <slug>\.\$\{auth\.installation\.engage\.baseDomain\}/)
+  assert.match(controller, /new EngageConfiguration\(workspaces\.standaloneBaseDomain\(\)\)/)
+  assert.match(controller, /CacheControl\.noStore\(\)/)
+  assert.match(controller, /record EngageConfiguration\(String baseDomain\)/)
+})
 
 test('matches the server structured pins without replacing optional configuration or versions', async () => {
   const original = installation()

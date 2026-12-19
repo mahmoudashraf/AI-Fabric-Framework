@@ -1,5 +1,6 @@
 package com.ai.fabric.platform.backend.customerselfservice.service;
 
+import com.ai.fabric.platform.backend.config.InstallationProperties;
 import com.ai.fabric.platform.backend.customerselfservice.config.CustomerSelfServiceProperties;
 import com.ai.fabric.platform.backend.customerselfservice.model.CustomerOfferContracts.TargetIntent;
 import com.ai.fabric.platform.backend.customerselfservice.entity.CustomerPlacementEvidenceEntity;
@@ -26,17 +27,20 @@ public class CustomerTargetPlacementService {
     private final CustomerReviewedCompositionService composition;
     private final CustomerOfferCodec codec;
     private final CustomerPlacementEvidenceRepository evidenceRepository;
+    private final InstallationProperties installation;
 
     public CustomerTargetPlacementService(CustomerSelfServiceProperties properties,
                                          CoolifyTargetProfileResolver resolver, CoolifyApiClient client,
                                          CustomerReviewedCompositionService composition, CustomerOfferCodec codec,
-                                         CustomerPlacementEvidenceRepository evidenceRepository) {
+                                         CustomerPlacementEvidenceRepository evidenceRepository,
+                                         InstallationProperties installation) {
         this.properties = properties;
         this.resolver = resolver;
         this.client = client;
         this.composition = composition;
         this.codec = codec;
         this.evidenceRepository = evidenceRepository;
+        this.installation = installation;
     }
 
     /** Reject an ambient transaction; suspending one would still leave its locks held during HTTP. */
@@ -153,10 +157,11 @@ public class CustomerTargetPlacementService {
         var trusted = properties.trustedServers().get(intent);
         var other = properties.trustedServers().get(intent == TargetIntent.CUSTOMER_STAGING
             ? TargetIntent.CUSTOMER_PRODUCTION : TargetIntent.CUSTOMER_STAGING);
+        // Only installation policy may relax physical separation; both trusted identities and evidence remain mandatory.
         if (trusted == null || other == null || blank(trusted.uuid()) || blank(trusted.address())
             || blank(trusted.reportedAddress()) || blank(other.uuid()) || blank(other.address())
-            || blank(other.reportedAddress()) || trusted.uuid().equals(other.uuid())
-            || trusted.address().equals(other.address()) || properties.evidenceMaxAgeSeconds() <= 0) {
+            || blank(other.reportedAddress()) || !installation.selfHosted() && (trusted.uuid().equals(other.uuid())
+                || trusted.address().equals(other.address())) || properties.evidenceMaxAgeSeconds() <= 0) {
             throw conflict(TRUSTED_PLACEMENT_REQUIRED);
         }
         return trusted;

@@ -159,6 +159,51 @@ class CustomerDocumentStorageServiceTest {
         verify(provider,never()).createReader(any(),any(),any());
     }
 
+    private com.ai.fabric.platform.backend.documentstorage.provider.CustomerAwsDocumentStorageProvider aws(){
+        var aws=mock(com.ai.fabric.platform.backend.documentstorage.provider.CustomerAwsDocumentStorageProvider.class);
+        when(aws.enabled()).thenReturn(true);when(aws.principalArn()).thenReturn("arn:aws:iam::111111111111:user/loomai");when(aws.readerBaseUrl()).thenReturn("https://api.example.test");service.setCustomerAws(aws);return aws;
+    }
+    private void awsConnection(boolean uploadsAllowed){connection.setMode("CUSTOMER_AWS_S3");connection.setAwsConfigJson("{\"accountId\":\"123456789012\",\"externalId\":\"loomai-external\",\"uploadsEnabled\":"+uploadsAllowed+",\"readerRoleArn\":\"arn:aws:iam::123456789012:role/reader\",\"uploadRoleArn\":\"arn:aws:iam::123456789012:role/uploader\"}");}
+    @Test void awsConfigurationNeverCreatesBucketsOrKeysAndDerivesOwnership(){
+        aws();var result=service.createAws("dep-owned",new CreateAws("My AWS","123456789012","customer-documents","eu-north-1","knowledge/",true,null,"create-aws-123"));
+        assertThat(result.mode()).isEqualTo("CUSTOMER_AWS_S3");assertThat(result.status()).isEqualTo("AWAITING_AUTHORIZATION");assertThat(result.aws().externalId()).startsWith("loomai-");
+        var capture=ArgumentCaptor.forClass(DocumentStorageConnectionEntity.class);verify(connections).saveAndFlush(capture.capture());assertThat(capture.getValue().getCustomerId()).isEqualTo("customer");assertThat(capture.getValue().getTenantId()).isEqualTo("tenant");
+        verify(provider,never()).prepareBucket(any(),any(),any());verify(provider,never()).createReader(any(),any(),any());
+    }
+    @Test void customerAwsUploadUsesOnlyUploadRoleProviderAndStillNeverIndexes(){
+        var aws=aws();awsConnection(true);byte[] bytes=bytes("Approved customer policy");
+        when(aws.upload(eq(connection),any(),eq(bytes),any(),any())).thenReturn(new CustomerDocumentStorageProvider.StoredObject("etag",null,bytes.length));
+        var uploaded=service.upload("dep-owned","storage","policy.txt","staging/","upload-aws-123",bytes);
+        assertThat(uploaded.status()).isEqualTo("UPLOADED");assertThat(uploaded.objectKey()).startsWith("knowledge/staging/");
+        verify(provider,never()).putObject(any(),any(),any(),any(),any());verifyNoInteractions(bindings);
+    }
+    @Test void readOnlyAwsConnectionCannotBeUsedToUpload(){
+        var aws=aws();awsConnection(false);
+        assertThatThrownBy(()->service.upload("dep-owned","storage","policy.txt","staging/","upload-aws-123",bytes("Policy"))).hasMessageContaining("not authorized");verify(aws,never()).upload(any(),any(),any(),any(),any());
+    }
+    @Test void foreignAccountRolesAndUnconfirmedWritesAreRejectedBeforeAwsCalls(){
+        var aws=aws();awsConnection(true);connection.setStatus("AWAITING_AUTHORIZATION");
+        assertThatThrownBy(()->service.authorizeAws("dep-owned","storage",new AuthorizeAws("arn:aws:iam::999999999999:role/reader","arn:aws:iam::123456789012:role/uploader",true,"check-123"))).hasMessageContaining("must belong");
+        assertThatThrownBy(()->service.authorizeAws("dep-owned","storage",new AuthorizeAws("arn:aws:iam::123456789012:role/reader","arn:aws:iam::123456789012:role/uploader",false,"check-123"))).hasMessageContaining("Confirm");verify(aws,never()).verify(any(),any(),any(),anyBoolean(),any());
+    }
+    @Test void awsFailureCannotMarkReadyOrExposeProviderException(){
+        var aws=aws();awsConnection(true);connection.setStatus("AWAITING_AUTHORIZATION");
+        when(aws.verify(any(),any(),any(),anyBoolean(),any())).thenThrow(new IllegalStateException("secret-canary raw AWS error"));
+        assertThatThrownBy(()->service.authorizeAws("dep-owned","storage",new AuthorizeAws("arn:aws:iam::123456789012:role/reader","arn:aws:iam::123456789012:role/uploader",true,"check-123")))
+            .hasMessageContaining("could not be verified").hasMessageNotContaining("secret-canary");assertThat(connection.getStatus()).isEqualTo("FAILED");
+    }
+    @Test void awsBindingNeverInstallsUploadOrPlatformAwsKeysInRuntime(){
+        aws();awsConnection(true);service.bind("dep-owned","storage",new Bind("stage","policies/","bind-aws-123"));
+        var capture=ArgumentCaptor.forClass(UpsertDocumentStorageBindingRequest.class);
+        verify(bindings).upsertAwsConnection(eq("dep-owned"),capture.capture(),eq("storage"),eq("https://api.example.test/api/document-storage/runtime/readers/dep-owned/stage"),any(),eq("123456789012"),eq("bind-aws-123"));
+        assertThat(capture.getValue().accessKey()).isNull();assertThat(capture.getValue().secretKey()).isNull();assertThat(capture.getValue().prefix()).isEqualTo("knowledge/policies/");verify(provider,never()).createReader(any(),any(),any());
+    }
+    @Test void disconnectStopsUploadsWithoutDeletingCustomerSourceObjects(){
+        var aws=aws();awsConnection(true);assertThat(service.disconnectAws("dep-owned","storage").status()).isEqualTo("DISCONNECTED");
+        assertThatThrownBy(()->service.upload("dep-owned","storage","policy.txt","staging/","upload-aws-123",bytes("Policy"))).hasMessageContaining("Connect and verify AWS");verify(aws,never()).upload(any(),any(),any(),any(),any());
+        service.disconnectAws("dep-owned","storage");verify(audit,times(1)).record(eq("CUSTOMER_AWS_STORAGE_DISCONNECTED"),any(),any(),any());
+    }
+
     @Test void storageOperationLimitsStopNewPaidResourcesWithoutBreakingExistingReads() {
         org.springframework.test.util.ReflectionTestUtils.setField(service,"maxConnections",1);
         when(connections.findByCustomerIdAndTenantIdOrderByCreatedAtDesc("customer","tenant")).thenReturn(List.of(connection));

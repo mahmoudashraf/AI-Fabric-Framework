@@ -9,8 +9,12 @@ test('personal contact panel keeps booking lazy, dismissible, isolated and respo
   const root = fileURLToPath(new URL('..', import.meta.url))
   const server = await createServer({ root, configFile: false, envFile: false, logLevel: 'error', esbuild: { jsx: 'automatic' },
     cacheDir: `/private/tmp/loomai-booking-vite-${process.pid}`, server: { host: '127.0.0.1', port: 0 },
-    plugins: [{ name: 'booking-fixture', resolveId(id) { if (id === '/booking-fixture.jsx') return '\0booking-fixture' },
+    plugins: [{ name: 'booking-fixture', enforce: 'pre', resolveId(id) {
+      if (id === '/booking-fixture.jsx') return '\0booking-fixture'
+      if (id.endsWith('/auth/PlatformAuthProvider')) return '\0booking-auth'
+    },
       load(id) {
+        if (id === '\0booking-auth') return `export function usePlatformAuth(){return {installation:{mode:new URLSearchParams(location.search).get('installation')||'SAAS'}}}`
         if (id !== '\0booking-fixture') return
         return `import React from 'react';import{createRoot}from'react-dom/client';
           import{ThemeProvider,createTheme}from'@mui/material';import{IntegrationCallButton}from'/src/components/IntegrationCallButton.tsx';
@@ -100,5 +104,10 @@ test('personal contact panel keeps booking lazy, dismissible, isolated and respo
       assert.equal(await page.locator('iframe').count(), 0)
     }
   }
+  await page.goto(`${server.resolvedUrls.local[0]}booking-test?installation=SELF_HOSTED`)
+  await page.getByRole('textbox', { name: 'Unsubmitted draft' }).waitFor()
+  assert.equal(await page.getByRole('link', { name: 'Talk to Mo', exact: true }).count(), 0)
+  assert.equal(await page.getByRole('link', { name: 'Start a project', exact: true }).count(), 0)
+  assert.equal(await page.locator('iframe').count(), 0)
   assert.deepEqual(errors, [])
 })

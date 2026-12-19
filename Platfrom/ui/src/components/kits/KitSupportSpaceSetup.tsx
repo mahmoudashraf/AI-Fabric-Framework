@@ -7,6 +7,7 @@ import { Link } from 'react-router-dom'
 import { configureKitSupportSpace, experienceKitKeys, fetchKitSupportSpace, type ConfigureKitSupportSpaceRequest, type ExperienceKitSummary } from '../../api/experienceKitsApi'
 import { fetchDeploymentDesk, PlatformApiError, type AIWorkspaceInstallationSummary, type DeploymentReleaseSummary } from '../../api/platformApi'
 import { connectableRelease } from '../customer/customerEngageConnection'
+import { usePlatformAuth } from '../../auth/PlatformAuthProvider'
 
 function setupError(error: unknown) {
   if (error instanceof PlatformApiError) {
@@ -17,10 +18,19 @@ function setupError(error: unknown) {
   return 'Support setup could not be confirmed. Refresh its current state before trying again.'
 }
 
-export function KitSupportSpaceSetup({ customerId, kit, app, releases, onConfigured }: {
+type KitSupportSpaceSetupProps = {
   customerId: string; kit: ExperienceKitSummary; app: AIWorkspaceInstallationSummary; releases: DeploymentReleaseSummary[];
   onConfigured(): void
-}) {
+}
+
+export function KitSupportSpaceSetup(props: KitSupportSpaceSetupProps) {
+  const { installation } = usePlatformAuth()
+  return installation?.mode === 'SELF_HOSTED'
+    ? <Alert severity="info">LoomAI Desk is not available on this installation.</Alert>
+    : <HostedKitSupportSpaceSetup {...props} />
+}
+
+function HostedKitSupportSpaceSetup({ customerId, kit, app, releases, onConfigured }: KitSupportSpaceSetupProps) {
   const candidates = releases.filter(release => release.deploymentId === kit.deploymentId && release.targetProfileId && release.provisioningStatus === 'ACTIVE' && connectableRelease(release))
   const [selected, setSelected] = useState(app.releaseId ?? (candidates.length === 1 ? candidates[0].id : ''))
   const release = candidates.find(item => item.id === selected)

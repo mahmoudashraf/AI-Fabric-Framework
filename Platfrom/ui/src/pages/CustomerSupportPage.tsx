@@ -9,6 +9,7 @@ import { IntegrationCallButton } from '../components/IntegrationCallButton'
 export function CustomerSupportPage({ view = 'assistant' }: { view?: 'assistant' | 'requests' }) {
   const auth = usePlatformAuth()
   if (!isCustomerSession(auth.session)) return <Alert severity="error">Sign in to your customer account to request support.</Alert>
+  if (auth.installation?.mode === 'SELF_HOSTED') return <Alert severity="info">Support is not configured for this installation.</Alert>
   return <SupportRoute view={view} />
 }
 

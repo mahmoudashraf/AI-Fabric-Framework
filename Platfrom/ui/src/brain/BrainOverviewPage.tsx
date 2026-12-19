@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { Link as RouterLink } from 'react-router-dom'
 import { Alert, Box, Button, Chip, Divider, List, ListItemButton, ListItemIcon, ListItemText, Stack, Typography } from '@mui/material'
 import LayersOutlined from '@mui/icons-material/LayersOutlined'
@@ -8,7 +9,9 @@ import HeadsetMicOutlined from '@mui/icons-material/HeadsetMicOutlined'
 import ArrowForwardRounded from '@mui/icons-material/ArrowForwardRounded'
 import CheckCircleOutlineRounded from '@mui/icons-material/CheckCircleOutlineRounded'
 import { useQuery } from '@tanstack/react-query'
-import { fetchDeploymentReleases } from '../api/platformApi'
+import { brainRebuildApi, fetchDeploymentReleases } from '../api/platformApi'
+import { usePlatformAuth } from '../auth/PlatformAuthProvider'
+import { BrainRebuildAction } from './BrainRebuildAction'
 import { useDeploymentWorkspace } from '../workspace/DeploymentWorkspaceContext'
 import { useBrainWorkspace } from './BrainWorkspaceContext'
 import { BrainPageHeader, brainPaneSx } from './BrainPageLayout'
@@ -19,6 +22,12 @@ export function BrainOverviewPage() {
   const { workspace, workspaceLoading, selectedDeploymentSummary } = useDeploymentWorkspace()
   const { brainId, release, targetProfile, href } = useBrainWorkspace()
   const apps = useBrainApps()
+  const auth = usePlatformAuth()
+  const canRecover = auth.session?.role === 'PLATFORM_ADMIN' && workspace?.access?.canAdmin
+    && workspace.access.canOperate && targetProfile?.environmentName === 'staging' && !!release?.id
+  const recovery = useMemo(() => brainRebuildApi(brainId, release?.id ?? ''), [brainId, release?.id])
+  const availability = useQuery({ queryKey: ['brain-recovery', brainId, release?.id],
+    queryFn: recovery.available, enabled: Boolean(canRecover), retry: false })
   const releases = useQuery({ queryKey: ['deployment-releases', brainId], queryFn: () => fetchDeploymentReleases(brainId) })
   const latestRelease = (releases.data ?? []).filter(item => item.targetProfileId === targetProfile?.id)
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null
@@ -61,6 +70,9 @@ export function BrainOverviewPage() {
         <Stack gap={1} sx={{ mt: 1 }}><Typography variant="body2" sx={{ textTransform: 'capitalize' }}>{targetProfile?.environmentName ?? 'Choose an environment'}</Typography>
           <Chip label={releases.isError ? 'Status unavailable' : releases.isPending ? 'Checking release' : !targetProfile ? 'Choose environment' : state.verified ? 'Verified release' : release ? 'Verification required' : 'Not deployed'} color={state.verified && !releases.isError ? 'success' : 'default'} variant="outlined" sx={{ alignSelf: 'flex-start' }} />
           <Typography variant="body2" color="text.secondary">{release ? 'Draft edits do not change this release.' : 'No applied release is selected.'}</Typography></Stack>
+        {canRecover && availability.data === true && <Box sx={{ mt: 1.5 }}>
+          <BrainRebuildAction key={release?.id} api={recovery} name={selectedDeploymentSummary?.name ?? 'Smart Brain'} />
+        </Box>}
         <Divider sx={{ my: 1.5 }} /><Typography variant="subtitle2">Saved configuration</Typography>
         <Typography variant="body2" sx={{ mt: 1 }} color="text.secondary">{workspace?.draft ? `Revision ${workspace.draft.revisionNumber}. Shared across your environments.` : workspaceLoading ? 'Loading saved draft...' : 'Saved draft unavailable.'}</Typography>
         <Divider sx={{ my: 1.5 }} /><Typography variant="subtitle2">Customer access</Typography>

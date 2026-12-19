@@ -595,7 +595,12 @@ class ExternalIntegrationPostgresTest {
                 "com.ai.fabric.platform.backend.customerselfservice.entity.CustomerEntitlementCommandEntity",
                 "com.ai.fabric.platform.backend.customerselfservice.entity.CustomerOfferEntity",
                 "com.ai.fabric.platform.backend.customerselfservice.entity.CustomerOfferEntitlementEntity"));
+            // This standalone JPA factory needs the same constructor injection as the hosted Spring container.
+            var beans = new org.springframework.beans.factory.support.DefaultListableBeanFactory();
+            beans.registerSingleton("installation", new com.ai.fabric.platform.backend.config.InstallationProperties());
+            beans.registerSingleton("environment", new org.springframework.mock.env.MockEnvironment());
             factory.setJpaVendorAdapter(new HibernateJpaVendorAdapter()); factory.setJpaPropertyMap(Map.of("hibernate.hbm2ddl.auto", "none",
+                "hibernate.resource.beans.container", new org.springframework.orm.hibernate5.SpringBeanContainer(beans),
                 "hibernate.physical_naming_strategy", "org.hibernate.boot.model.naming.CamelCaseToUnderscoresNamingStrategy"));
             factory.afterPropertiesSet(); emf = factory.getObject();
             transactions = new JpaTransactionManager(emf); transactions.setDataSource(dataSource);

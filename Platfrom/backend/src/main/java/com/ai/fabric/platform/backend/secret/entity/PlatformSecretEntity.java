@@ -1,6 +1,7 @@
 package com.ai.fabric.platform.backend.secret.entity;
 
 import jakarta.persistence.Column;
+import jakarta.persistence.Convert;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
@@ -18,6 +19,7 @@ public class PlatformSecretEntity {
     private String name;
 
     @Column(name = "secret_value", nullable = false, columnDefinition = "TEXT")
+    @Convert(converter = PlatformSecretValueConverter.class)
     private String secretValue;
 
     @Column(name = "updated_at", nullable = false)

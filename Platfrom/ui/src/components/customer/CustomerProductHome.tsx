@@ -23,7 +23,9 @@ export function CustomerProductHome({ offers, deployments, apps, errors, onInspe
   errors: string[]
   onInspect: (resource: CustomerResource) => void
 }) {
-  const customerId = usePlatformAuth().session?.customerId ?? ''
+  const { session, installation } = usePlatformAuth()
+  const customerId = session?.customerId ?? ''
+  const selfHosted = installation?.mode === 'SELF_HOSTED'
   const { developer } = useDeveloperExperience()
   const kits = useQuery({ queryKey: experienceKitKeys.list(customerId), queryFn: ({ signal }) => fetchExperienceKits(signal), enabled: Boolean(customerId), retry: false })
   const products = customerProducts(offers, deployments, apps)
@@ -34,15 +36,17 @@ export function CustomerProductHome({ offers, deployments, apps, errors, onInspe
   const otherDeployments = deployments.filter(deployment => !coveredDeployments.has(deployment.deploymentId))
   const inactiveApps = apps.filter(app => app.status !== 'ACTIVE')
   return <Stack spacing={3}>
-    <Box component="section" aria-label="Your AI experiences">
+    {selfHosted ? <Box component="section" aria-label="Your Smart Brains"><Typography variant="h6">Your Smart Brains</Typography>
+      <Button component={RouterLink} to="/deployments?view=setup&step=template" variant="contained" startIcon={<AddRounded />} sx={{ mt: 2 }}>Create smart brain</Button>
+      <Button component={RouterLink} to="/deployments" sx={{ mt: 2, ml: 1 }}>All Smart Brains</Button></Box> : <Box component="section" aria-label="Your AI experiences">
       <Stack direction="row" justifyContent="space-between" gap={2} alignItems="center"><Typography variant="h6">{developer ? 'Your AI projects' : 'Your AI experiences'}</Typography><Button component={RouterLink} to="/kits">My kits</Button></Stack>
       {kits.isSuccess && kits.data.length ? <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mt: 1 }}>{kits.data.map(kit => <Button key={kit.id} component={RouterLink} to={`/kits/${encodeURIComponent(kit.id)}`} variant="outlined">{kit.name}</Button>)}</Stack>
         : <Typography variant="body2" color="text.secondary">Start with a connected kit, or configure the individual products below.</Typography>}
       {kits.isError && <Alert severity="warning">Your kits could not be loaded. Existing product resources remain available.<Button onClick={() => void kits.refetch()}>Retry</Button></Alert>}
       <Button component={RouterLink} to="/experiences" startIcon={<AddRounded />} sx={{ mt: 1 }}>Explore AI experiences</Button>
-    </Box>
+    </Box>}
     <ConsoleExperienceControl />
-    {developer && <Box component="section" aria-label="Developer starting points"><Typography variant="h6" sx={{ mb: 2 }}>Build your next smart app</Typography><DeveloperCatalogue /></Box>}
+    {!selfHosted && developer && <Box component="section" aria-label="Developer starting points"><Typography variant="h6" sx={{ mb: 2 }}>Build your next smart app</Typography><DeveloperCatalogue /></Box>}
     <Divider />
     {activeIssues.length > 0 ? <Stack spacing={1} aria-label="Active app issues">
       {activeIssues.map(({ app, issue }) => <Alert key={`${app.installationId}:${issue.code}`} severity={issue.severity}
@@ -89,7 +93,7 @@ export function CustomerProductHome({ offers, deployments, apps, errors, onInspe
           {activeApps.filter(app => !products.some(product => product.apps.some(item => item.installationId === app.installationId))).map(app => <Box key={app.installationId} sx={{ mt: 2 }}><Button onClick={() => onInspect(appResource(app))}>{app.displayName}</Button>{safeCustomerAppUrl(app.appUrl) ? <Button component="a" href={safeCustomerAppUrl(app.appUrl)!} target="_blank" rel="noopener noreferrer" startIcon={<OpenInNewRounded />}>Open app</Button> : null}</Box>)}
         </CardContent></Card>
       </Box>
-      {!developer && !products.length && !errors.length ? <Alert severity="info" sx={{ mt: 2 }}>No {deploymentTerm.lowercase} template is currently available. <Button component={RouterLink} to="/deployments?view=setup&step=template">Review invitations</Button></Alert> : null}
+      {!selfHosted && !developer && !products.length && !errors.length ? <Alert severity="info" sx={{ mt: 2 }}>No {deploymentTerm.lowercase} template is currently available. <Button component={RouterLink} to="/deployments?view=setup&step=template">Review invitations</Button></Alert> : null}
     </Box>
     <Divider />
     <Accordion expanded={historyOpen} onChange={(_, open) => setHistoryOpen(open)} disableGutters elevation={0} sx={{ bgcolor: 'transparent', '&:before': { display: 'none' } }}>

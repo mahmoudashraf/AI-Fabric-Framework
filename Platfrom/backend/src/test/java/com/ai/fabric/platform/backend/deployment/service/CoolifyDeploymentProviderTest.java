@@ -1,5 +1,6 @@
 package com.ai.fabric.platform.backend.deployment.service;
 
+import com.ai.fabric.platform.backend.config.InstallationProperties;
 import com.ai.fabric.platform.backend.customerselfservice.repository.CustomerOfferDeploymentRepository;
 import com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService;
 import com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthorityBinding;
@@ -477,6 +478,86 @@ class CoolifyDeploymentProviderTest {
             "loomai-runtime-data-dep-123-dtp-coolify-staging",
             "/app/data"
         );
+    }
+
+    @Test void selfHostedRegisteredTargetKeepsProductionDocumentsUploadsAndLuceneTargetScoped() {
+        var api = mock(CoolifyApiClient.class);
+        var provider = provider(api);
+        ReflectionTestUtils.setField(provider, "installation", new InstallationProperties(InstallationProperties.Mode.SELF_HOSTED));
+        var deployment = deployment();
+        var staging = profile(); staging.setId("dtp-self-hosted-staging"); staging.setCredentialRefId("self-hosted-coolify");
+        var production = profile(); production.setId("dtp-self-hosted-production");
+        production.setEnvironmentName("production"); production.setCredentialRefId("self-hosted-coolify");
+        var mounted = new RailwayServicePlanSummary("runtime", "/", "/Dockerfile", null,
+            List.of(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_CONNECTOR_TYPE", "MOUNTED_FOLDER")));
+        var connection = connection();
+        provider.reconcileMountedDocumentSourceStorage(connection, deployment, staging, application("stage-runtime", "running"), mounted);
+        provider.reconcileMountedDocumentSourceStorage(connection, deployment, production, application("prod-runtime", "running"), mounted);
+        provider.reconcileLocalLuceneRuntimeStorage(connection, deployment, staging, application("stage-runtime", "running"), runtimePlan("lucene"));
+        provider.reconcileLocalLuceneRuntimeStorage(connection, deployment, production, application("prod-runtime", "running"), runtimePlan("lucene"));
+        verify(api).reconcilePersistentDirectoryStorage(connection, "stage-runtime", "loomai-documents-dep-123-dtp-self-hosted-staging",
+            "/srv/loomai/document-sources/dep-123/dtp-self-hosted-staging", "/app/document-sources");
+        verify(api).reconcilePersistentDirectoryStorage(connection, "prod-runtime", "loomai-documents-dep-123-dtp-self-hosted-production",
+            "/srv/loomai/document-sources/dep-123/dtp-self-hosted-production", "/app/document-sources");
+        var volumes = ArgumentCaptor.forClass(String.class);
+        var mounts = ArgumentCaptor.forClass(String.class);
+        verify(api, times(4)).reconcilePersistentVolumeStorage(eq(connection), anyString(), volumes.capture(), mounts.capture());
+        assertThat(volumes.getAllValues()).doesNotHaveDuplicates();
+        assertThat(mounts.getAllValues()).containsExactly("/app/document-sources/_uploads", "/app/document-sources/_uploads", "/app/data", "/app/data");
+    }
+
+    @Test void mountedProductionStillRejectsSaasAndUnregisteredOrInactiveSelfHostedTargets() {
+        var api = mock(CoolifyApiClient.class);
+        var provider = provider(api);
+        var profile = profile(); profile.setId("dtp-self-hosted-production"); profile.setEnvironmentName("production"); profile.setCredentialRefId("self-hosted-coolify");
+        var plan = new RailwayServicePlanSummary("runtime", "/", "/Dockerfile", null,
+            List.of(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_CONNECTOR_TYPE", "MOUNTED_FOLDER")));
+        assertThatThrownBy(() -> provider.reconcileMountedDocumentSourceStorage(connection(), deployment(), profile, application("runtime", "running"), plan))
+            .hasMessageContaining("not supported for production");
+        ReflectionTestUtils.setField(provider, "installation", new InstallationProperties(InstallationProperties.Mode.SELF_HOSTED));
+        for (String ref : List.of("other-coolify", "self-hosted-coolify-suffix", "SELF-HOSTED-COOLIFY", "")) {
+            profile.setCredentialRefId(ref);
+            assertThatThrownBy(() -> provider.reconcileMountedDocumentSourceStorage(connection(), deployment(), profile, application("runtime", "running"), plan))
+                .hasMessageContaining("not supported for production");
+        }
+        profile.setCredentialRefId("self-hosted-coolify"); profile.setId("dtp-unregistered");
+        assertThatThrownBy(() -> provider.reconcileMountedDocumentSourceStorage(connection(), deployment(), profile, application("runtime", "running"), plan))
+            .hasMessageContaining("not supported for production");
+        profile.setId("dtp-self-hosted-production"); profile.setActive(false);
+        assertThatThrownBy(() -> provider.reconcileMountedDocumentSourceStorage(connection(), deployment(), profile, application("runtime", "running"), plan))
+            .hasMessageContaining("not supported for production");
+        profile.setActive(true); profile.setProviderType(DeploymentProviderType.RAILWAY_STUB);
+        assertThatThrownBy(() -> provider.reconcileMountedDocumentSourceStorage(connection(), deployment(), profile, application("runtime", "running"), plan))
+            .hasMessageContaining("not supported for production");
+        verifyNoInteractions(api);
+    }
+
+    @Test void selfHostedUploadEnvironmentChangesOnlyTheOptInFlagForTheExactMountedTarget() {
+        var provider = provider();
+        var target = profile(); target.setId("dtp-self-hosted-staging"); target.setCredentialRefId("self-hosted-coolify");
+        var env = new LinkedHashMap<String, CoolifyEnvVar>();
+        for (var item : Map.of("LOOMAI_DOCUMENTS_ENABLED", "true", "LOOMAI_DOCUMENTS_CONNECTOR_TYPE", "MOUNTED_FOLDER",
+            "LOOMAI_DOCUMENTS_MOUNTED_ROOT", "/app/document-sources", "LOOMAI_DOCUMENTS_ALLOWED_DATASET_IDS", "owned-dataset").entrySet()) {
+            env.put(item.getKey(), new CoolifyEnvVar(item.getKey(), item.getValue(), false, true, false, false));
+        }
+        var original = new LinkedHashMap<>(env);
+        provider.mergeSelfHostedDocumentUploadEnvironment(target, env);
+        assertThat(env).isEqualTo(original);
+        ReflectionTestUtils.setField(provider, "installation", new InstallationProperties(InstallationProperties.Mode.SELF_HOSTED));
+        target.setCredentialRefId("other-coolify");
+        provider.mergeSelfHostedDocumentUploadEnvironment(target, env);
+        assertThat(env).isEqualTo(original);
+        target.setCredentialRefId("self-hosted-coolify");
+        provider.mergeSelfHostedDocumentUploadEnvironment(target, env);
+        assertThat(env.get("LOOMAI_DOCUMENTS_UPLOAD_ENABLED").value()).isEqualTo("true");
+        env.remove("LOOMAI_DOCUMENTS_UPLOAD_ENABLED");
+        assertThat(env).isEqualTo(original);
+        env.put("LOOMAI_DOCUMENTS_MOUNTED_ROOT", new CoolifyEnvVar("LOOMAI_DOCUMENTS_MOUNTED_ROOT", "/unapproved", false, true, false, false));
+        provider.mergeSelfHostedDocumentUploadEnvironment(target, env);
+        assertThat(env).doesNotContainKey("LOOMAI_DOCUMENTS_UPLOAD_ENABLED");
+        env.put("LOOMAI_DOCUMENTS_CONNECTOR_TYPE", new CoolifyEnvVar("LOOMAI_DOCUMENTS_CONNECTOR_TYPE", "S3_COMPATIBLE_OBJECT_STORAGE", false, true, false, false));
+        provider.mergeSelfHostedDocumentUploadEnvironment(target, env);
+        assertThat(env).doesNotContainKey("LOOMAI_DOCUMENTS_UPLOAD_ENABLED");
     }
 
     @Test
@@ -1368,6 +1449,91 @@ class CoolifyDeploymentProviderTest {
     }
 
     @Test
+    void selfHostedHandoverUsesTargetScopedAliasesForPrivateCallbacks() throws Exception {
+        provisionConversationHandover(true, false, false, true);
+    }
+
+    @Test
+    void selfHostedAliasesRemainDistinctForTargetsAndBrainsEvenWithLongNormalizedIds() {
+        var provider = provider();
+        ReflectionTestUtils.setField(provider, "installation", new InstallationProperties(InstallationProperties.Mode.SELF_HOSTED));
+        var brain = deployment(); brain.setId("brain-" + "a".repeat(80));
+        var stage = profile(); stage.setId("target-" + "b".repeat(80) + "-staging");
+        var prod = profile(); prod.setId("target-" + "b".repeat(80) + "-production");
+        var otherBrain = deployment(); otherBrain.setId(brain.getId() + "-other");
+        String stageRuntime = ReflectionTestUtils.invokeMethod(provider, "integrationInternalName", brain, stage, "runtime");
+        String prodRuntime = ReflectionTestUtils.invokeMethod(provider, "integrationInternalName", brain, prod, "runtime");
+        String stageConnector = ReflectionTestUtils.invokeMethod(provider, "integrationInternalName", brain, stage, "connector");
+        String otherRuntime = ReflectionTestUtils.invokeMethod(provider, "integrationInternalName", otherBrain, stage, "runtime");
+        assertThat(Set.of(stageRuntime, prodRuntime, stageConnector, otherRuntime)).hasSize(4);
+        for (String name : List.of(stageRuntime, prodRuntime, stageConnector, otherRuntime)) {
+            assertThat(name).matches("[a-z0-9-]+").hasSizeLessThanOrEqualTo(63);
+        }
+        assertThat((String) ReflectionTestUtils.invokeMethod(provider, "integrationInternalName", brain, stage, "runtime"))
+            .isEqualTo(stageRuntime);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"runtime", "connector", "vectorization-runner"})
+    void selfHostedGeneratedDomainsUseExactTargetIdentityWithoutTruncatingTheDnsLabel(String role) {
+        var provider = provider();
+        ReflectionTestUtils.setField(provider, "installation", new InstallationProperties(InstallationProperties.Mode.SELF_HOSTED));
+        var brain = deployment(); brain.setId("brain-" + "a".repeat(80));
+        var staging = profile(); staging.setId("target-" + "b".repeat(80) + "-staging");
+        var production = profile(); production.setId("target-" + "b".repeat(80) + "-production");
+        production.setEnvironmentName("production");
+        var otherBrain = deployment(); otherBrain.setId(brain.getId() + "-other");
+        // Identical connection labels and suffixes still require different hosts for the exact targets.
+        var config = connection().config();
+        var defaults = objectMapper.createObjectNode();
+        String stageDomain = ReflectionTestUtils.invokeMethod(provider, "resolveDomain", brain, staging, defaults, config, false, role);
+        String prodDomain = ReflectionTestUtils.invokeMethod(provider, "resolveDomain", brain, production, defaults, config, false, role);
+        String otherDomain = ReflectionTestUtils.invokeMethod(provider, "resolveDomain", otherBrain, staging, defaults, config, false, role);
+        assertThat(Set.of(stageDomain, prodDomain, otherDomain)).hasSize(3);
+        for (String domain : List.of(stageDomain, prodDomain, otherDomain)) {
+            assertThat(domain).matches("http://loomai-" + role + "-[a-f0-9]{32}\\.runtime\\.example\\.test");
+            assertThat(java.net.URI.create(domain).getHost().split("\\.")[0]).hasSizeLessThanOrEqualTo(63);
+        }
+        staging.setName("Renamed display label");
+        assertThat((String) ReflectionTestUtils.invokeMethod(provider, "resolveDomain", brain, staging, defaults, config, false, role))
+            .isEqualTo(stageDomain);
+    }
+
+    @Test void saasGeneratedDomainsKeepExistingHostnamesForEveryRole() {
+        var provider = provider();
+        for (var role : Map.of("runtime", "dep-123", "connector", "dep-123-connector",
+            "vectorization-runner", "dep-123-vectorization-runner").entrySet()) {
+            assertThat((String) ReflectionTestUtils.invokeMethod(provider, "resolveDomain", deployment(), profile(),
+                objectMapper.createObjectNode(), connection().config(), false, role.getKey()))
+                .isEqualTo("http://" + role.getValue() + ".runtime.example.test");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void generatedDomainScopingPreservesExplicitDomainsHttpsAndProviderAutogeneration(boolean selfHosted) {
+        var provider = provider();
+        ReflectionTestUtils.setField(provider, "installation", new InstallationProperties(selfHosted
+            ? InstallationProperties.Mode.SELF_HOSTED : InstallationProperties.Mode.SAAS));
+        var config = mock(CoolifyTargetProfileConfig.class);
+        when(config.forceHttps()).thenReturn(true);
+        when(config.defaultPublicDomainSuffix()).thenReturn("runtime.example.test");
+        var defaults = objectMapper.createObjectNode().put("domain", "existing.example.test")
+            .put("connectorDomain", "https://existing-connector.example.test");
+        for (String role : List.of("runtime", "connector", "vectorization-runner")) {
+            assertThat((String) ReflectionTestUtils.invokeMethod(provider, "resolveDomain", deployment(), profile(), defaults, config, false, role))
+                .isEqualTo("connector".equals(role) ? "https://existing-connector.example.test" : "https://existing.example.test");
+            assertThat((String) ReflectionTestUtils.invokeMethod(provider, "resolveDomain", deployment(), profile(), defaults, config, true, role))
+                .isNull();
+        }
+        assertThat((String) ReflectionTestUtils.invokeMethod(provider, "resolveDomain", deployment(), profile(),
+            objectMapper.createObjectNode(), config, false, "runtime")).startsWith("https://");
+        when(config.defaultPublicDomainSuffix()).thenReturn(null);
+        assertThat((String) ReflectionTestUtils.invokeMethod(provider, "resolveDomain", deployment(), profile(),
+            objectMapper.createObjectNode(), config, false, "runtime")).isNull();
+    }
+
+    @Test
     void firstDeskPromotionPreparesTargetBeforePlanningAndRegistersPublicCallbackBeforeEnvironmentOrDeploy() throws Exception {
         provisionConversationHandover(true, false);
     }
@@ -1387,6 +1553,10 @@ class CoolifyDeploymentProviderTest {
     }
 
     private void provisionConversationHandover(boolean deskEnabled, boolean rejectRegistration, boolean ticketActions) throws Exception {
+        provisionConversationHandover(deskEnabled, rejectRegistration, ticketActions, false);
+    }
+
+    private void provisionConversationHandover(boolean deskEnabled, boolean rejectRegistration, boolean ticketActions, boolean selfHosted) throws Exception {
         DeploymentTargetProfileRepository targetProfileRepository = mock(DeploymentTargetProfileRepository.class);
         DeploymentProviderResourceHandleRepository resourceHandleRepository = mock(DeploymentProviderResourceHandleRepository.class);
         DeploymentSourceArtifactService sourceArtifactService = mock(DeploymentSourceArtifactService.class);
@@ -1535,6 +1705,8 @@ class CoolifyDeploymentProviderTest {
 
         var deskProvisioner = mock(com.ai.fabric.platform.backend.desk.DeskBindingProvisioner.class);
         ReflectionTestUtils.setField(provider, "deskBindingProvisioner", deskProvisioner);
+        ReflectionTestUtils.setField(provider, "installation", new InstallationProperties(selfHosted
+            ? InstallationProperties.Mode.SELF_HOSTED : InstallationProperties.Mode.SAAS));
         if (rejectRegistration) {
             org.mockito.Mockito.doThrow(new IllegalStateException("DESK_REGISTRATION_REJECTED"))
                 .when(deskProvisioner).registerCallback(any(), eq(profile), eq("https://dep-123-connector.runtime.example.test"));
@@ -1574,15 +1746,27 @@ class CoolifyDeploymentProviderTest {
         assertThat(result.detailsJson()).contains("connector-uuid", "db-uuid", "COOLIFY_POSTGRES");
         // The remaining shared fixture assertions concern the optional human-channel private network.
         if (ticketActions) return;
+        String runtimeAlias = selfHosted
+            ? ReflectionTestUtils.invokeMethod(provider, "integrationInternalName", deployment(), profile, "runtime")
+            : "loomai-runtime-dep-123";
+        String connectorAlias = selfHosted
+            ? ReflectionTestUtils.invokeMethod(provider, "integrationInternalName", deployment(), profile, "connector")
+            : "loomai-connector-dep-123";
+        if (selfHosted) {
+            var requests = ArgumentCaptor.forClass(CoolifyCreateDockerImageApplicationRequest.class);
+            verify(coolifyApiClient, times(2)).createDockerImageApplication(eq(connection), requests.capture());
+            assertThat(requests.getAllValues()).extracting(CoolifyCreateDockerImageApplicationRequest::domains)
+                .containsExactly("http://" + runtimeAlias + ".runtime.example.test", "http://" + connectorAlias + ".runtime.example.test");
+        }
         verify(coolifyApiClient).configurePrivateApplicationNetwork(
             connection,
             "runtime-uuid",
-            "loomai-runtime-dep-123"
+            runtimeAlias
         );
         verify(coolifyApiClient).configurePrivateApplicationNetwork(
             connection,
             "connector-uuid",
-            "loomai-connector-dep-123"
+            connectorAlias
         );
         ArgumentCaptor<List<CoolifyEnvVar>> runtimeEnvCaptor = ArgumentCaptor.forClass(List.class);
         ArgumentCaptor<List<CoolifyEnvVar>> connectorEnvCaptor = ArgumentCaptor.forClass(List.class);
@@ -1601,7 +1785,7 @@ class CoolifyDeploymentProviderTest {
         assertThat(runtimeEnv.get("AI_FABRIC_CONNECTOR_PUBLIC_BASE_URL").value())
             .isEqualTo("https://dep-123-connector.runtime.example.test");
         assertThat(connectorEnv.get("AI_FABRIC_RUNTIME_INTERNAL_BASE_URL").value())
-            .isEqualTo("http://loomai-runtime-dep-123:8097");
+            .isEqualTo("http://" + runtimeAlias + ":8097");
         assertThat(connectorEnv.get("REST_CONNECTOR_JDBC_URL").value())
             .isEqualTo("jdbc:postgresql://db-uuid:5432/runtime_chat");
         assertThat(connectorEnv.get("REST_CONNECTOR_JDBC_USERNAME").value()).isEqualTo("integration_dep_123");

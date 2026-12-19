@@ -78,7 +78,8 @@ class CustomerOperationalReadAuthorizationTest {
             profiles, mock(CustomerWorkspaceProfileValidator.class), mapper, mock(ManagedDependencyArtifactPolicy.class), mock(ExternalIntegrationPolicy.class)));
         doNothing().when(composition).validate(any());
         doNothing().when(composition).requireVersion(any(), any());
-        var placement = new CustomerTargetPlacementService(properties, resolver, client, composition, codec, evidence);
+        var placement = new CustomerTargetPlacementService(properties, resolver, client, composition, codec, evidence,
+            mock(com.ai.fabric.platform.backend.config.InstallationProperties.class));
         var staging = CustomerOfferTestFixtures.profile("staging-target", "stage-server");
         staging.setEnvironmentName("staging");
         var production = CustomerOfferTestFixtures.profile("production-target", "prod-server");

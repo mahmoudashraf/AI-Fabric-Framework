@@ -638,7 +638,8 @@ class AIWorkspaceRouteReconciliationPostgresTest {
             "standalone", slug, custom, "public", "none", "1.0.0", mapper.createObjectNode());
     }
     private AIWorkspaceDomainRouteService newWorker() {
-        return new AIWorkspaceDomainRouteService(store, managedServices, profiles, resolver, coolify, properties, mapper);
+        return new AIWorkspaceDomainRouteService(store, managedServices, profiles, resolver, coolify, properties, mapper,
+            org.mockito.Mockito.mock(SelfHostedEngageIngress.class), verifier);
     }
     private AIWorkspaceRouteStore.Binding binding() {
         return new AIWorkspaceRouteStore.Binding("shared-service", "profile-1", AIWorkspaceRouteStore.fingerprint(List.of(

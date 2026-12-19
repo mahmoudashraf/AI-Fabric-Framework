@@ -28,6 +28,7 @@ import { CustomerSupportAssistant } from '../components/customer/CustomerSupport
 import { SupportResourceDialog } from '../components/customer/SupportResourceDialog'
 import { IntegrationCallButton } from '../components/IntegrationCallButton'
 import { integrationTeam } from '../integrationTeam'
+import { usePlatformAuth } from '../auth/PlatformAuthProvider'
 
 const navigation = [
   { path: '/home', label: 'Home', icon: SpaceDashboardOutlined },
@@ -84,6 +85,7 @@ function CustomerShellContent({ session, onSignOut, children, buildWorkspacePath
   supportEnabled: boolean
 }) {
   const location = useLocation()
+  const selfHosted = usePlatformAuth().installation?.mode === 'SELF_HOSTED'
   const compact = useMediaQuery(useTheme().breakpoints.down('md'))
   const [menuOpen, setMenuOpen] = useState(false)
   const color = useCustomerColorPreference()
@@ -101,7 +103,8 @@ function CustomerShellContent({ session, onSignOut, children, buildWorkspacePath
         <Typography sx={{ fontSize: 10 }} color="text.secondary">Customer workspace</Typography></Box>
     </Stack>
     <List component="nav" aria-label="Customer navigation" disablePadding>
-      {navigation.filter(item => (expandedNavigation || ['/home', '/kits', '/deployments', '/ai-workspaces', '/account/team', '/support'].includes(item.path))).map(item => <ListItemButton key={item.path} component={Link}
+      {navigation.filter(item => (!selfHosted || item.path !== '/support')
+        && (expandedNavigation || ['/home', '/kits', '/deployments', '/ai-workspaces', '/account/team', '/support'].includes(item.path))).map(item => <ListItemButton key={item.path} component={Link}
         to={isDeploymentWorkspacePath(item.path) ? buildWorkspacePath(item.path) : item.path}
         selected={active?.path === item.path} onClick={() => setMenuOpen(false)}
         sx={{ borderRadius: 1, mb: 0.5, px: 1.25, py: 0.75, minHeight: 37,

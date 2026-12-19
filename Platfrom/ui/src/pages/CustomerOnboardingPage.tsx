@@ -8,14 +8,16 @@ import HubOutlined from '@mui/icons-material/HubOutlined'
 import { usePlatformAuth } from '../auth/PlatformAuthProvider'
 import { productStartPath, selectedProduct, selectedKit } from '../auth/customerAuthReturn'
 import { SupabaseIdentityForm } from '../auth/SupabaseIdentityForm'
+import { LocalIdentityForm } from '../auth/LocalIdentityForm'
 import { CustomerConsoleTheme } from '../theme/CustomerConsoleTheme'
 import { createCustomerWorkspace, enrollPublicCustomerTemplates, fetchCustomerDeploymentPortfolio, fetchCustomerOnboarding, fetchCustomerSelfServiceCatalogue } from '../api/platformApi'
 import { useDeveloperExperience } from '../developer/DeveloperExperienceProvider'
 
 export function CustomerEntryLayout({ children }: { children: ReactNode }) {
   const { developer } = useDeveloperExperience()
+  const auth = usePlatformAuth()
   return <CustomerConsoleTheme><Box sx={{ minHeight: '100vh', bgcolor: 'background.paper', px: { xs: 2.5, md: 7 }, py: 3 }}>
-    <Button component={Link} to={developer ? '/developers' : '/'} startIcon={<ArrowBack />} sx={{ mb: 5 }}>{developer ? 'Back to developers' : 'Back to products'}</Button>
+    {auth.installation?.mode !== 'SELF_HOSTED' && <Button component={Link} to={developer ? '/developers' : '/'} startIcon={<ArrowBack />} sx={{ mb: 5 }}>{developer ? 'Back to developers' : 'Back to products'}</Button>}
     <Stack spacing={3} sx={{ maxWidth: 470, mx: 'auto', pb: 6 }}>
       <HubOutlined color="primary" sx={{ fontSize: 34 }} />{children}
     </Stack>
@@ -28,10 +30,13 @@ export function CustomerSignInPage({ register = false }: { register?: boolean })
   const product = selectedProduct(location.search)
   const kit = selectedKit(location.search)
   const { developer } = useDeveloperExperience()
+  const localIdentity = auth.installation?.customerIdentityProvider === 'LOCAL'
   return <CustomerEntryLayout>
-    <Box><Typography variant="h4" component="h1">{register ? 'Create your LoomAI account' : 'Welcome to LoomAI'}</Typography>
-      <Typography color="text.secondary" sx={{ mt: 1 }}>{developer ? 'Use your existing account, or create one, to build a staging-only Smart Brain for your app.' : kit ? 'Continue setting up your AI experience.' : product ? `Continue with LoomAI ${product === 'platform' ? 'Platform' : product === 'engage' ? 'Engage' : 'Desk'}.` : 'One account for Console and LoomAI Desk.'}</Typography></Box>
-    {auth.customerConfig?.enabled ? <SupabaseIdentityForm key={register ? 'register' : 'login'} allowRegistration initialMode={register ? 'register' : 'login'} />
+    <Box><Typography variant="h4" component="h1">{register && !localIdentity ? 'Create your LoomAI account' : 'Welcome to LoomAI'}</Typography>
+      <Typography color="text.secondary" sx={{ mt: 1 }}>{localIdentity ? 'Sign in to your workspace.' : developer ? 'Use your existing account, or create one, to build a staging-only Smart Brain for your app.' : kit ? 'Continue setting up your AI experience.' : product ? `Continue with LoomAI ${product === 'platform' ? 'Platform' : product === 'engage' ? 'Engage' : 'Desk'}.` : 'One account for Console and LoomAI Desk.'}</Typography></Box>
+    {localIdentity ? auth.installation?.setupRequired
+      ? <Alert severity="info">Installation setup is not complete. Contact your installation administrator.</Alert> : <LocalIdentityForm />
+      : auth.customerConfig?.enabled ? <SupabaseIdentityForm key={register ? 'register' : 'login'} allowRegistration initialMode={register ? 'register' : 'login'} />
       : <Alert severity="warning">Customer sign-in is currently unavailable. Please try again later.</Alert>}
     {auth.error ? <Alert severity="error">{auth.error.message}</Alert> : null}
     <Button component={Link} to="/staff/sign-in" sx={{ alignSelf: 'flex-start' }}>Staff access</Button>

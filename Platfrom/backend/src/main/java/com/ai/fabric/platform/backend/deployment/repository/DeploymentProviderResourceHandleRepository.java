@@ -13,6 +13,13 @@ import java.util.Optional;
 
 public interface DeploymentProviderResourceHandleRepository extends JpaRepository<DeploymentProviderResourceHandleEntity, String> {
 
+    // A provider create intent can outlive an interrupted request even when no handle was saved.
+    @Query(value = """
+        SELECT COUNT(*) FROM platform_managed_resource_ownership
+        WHERE deployment_id = :deployment AND target_profile_id = :target
+        """, nativeQuery = true)
+    long ownershipRecordCount(@Param("deployment") String deploymentId, @Param("target") String targetProfileId);
+
     Optional<DeploymentProviderResourceHandleEntity> findTopByDeploymentIdOrderByUpdatedAtDesc(String deploymentId);
 
     List<DeploymentProviderResourceHandleEntity> findByDeploymentIdOrderByUpdatedAtDesc(String deploymentId);

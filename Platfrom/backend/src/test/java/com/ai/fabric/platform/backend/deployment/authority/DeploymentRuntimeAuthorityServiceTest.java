@@ -1,11 +1,13 @@
 package com.ai.fabric.platform.backend.deployment.authority;
 
 import com.ai.fabric.platform.backend.audit.service.PlatformAuditService;
+import com.ai.fabric.platform.backend.config.InstallationProperties;
 import com.ai.fabric.platform.backend.deployment.entity.*;
 import com.ai.fabric.platform.backend.deployment.repository.*;
 import com.ai.fabric.platform.backend.deployment.service.DeploymentAccessService;
 import com.ai.fabric.platform.backend.deployment.service.DeploymentExecutionSecretService;
 import com.ai.fabric.platform.backend.secret.entity.PlatformSecretEntity;
+import com.ai.fabric.platform.backend.secret.entity.PlatformSecretValueConverter;
 import com.ai.fabric.platform.backend.secret.repository.PlatformSecretRepository;
 import com.ai.fabric.platform.backend.secret.service.PlatformSecretService;
 import com.ai.fabric.platform.backend.security.RuntimePrivateAccessSupport;
@@ -15,15 +17,23 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.sql.DriverManager;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 
 import static com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthorityPurpose.*;
 import static org.assertj.core.api.Assertions.*;
@@ -359,6 +369,83 @@ class DeploymentRuntimeAuthorityServiceTest {
         assertThat(freeze("staging").binding().generation()).isEqualTo(2);
     }
 
+    @Test void freshEncryptedJdbcSecretsValidateWithoutChangingJpaRowsOrFrozenEvidence() throws Exception {
+        var frozen = release("staging", "release-encrypted-jdbc");
+        var originalValues = secretValues();
+        var converter = encryptedConverter((byte) 1);
+        withFreshJdbcSecrets(frozen, converter, converter::convertToDatabaseColumn, jdbc -> {
+            assertThat(jdbc.queryForList("select secret_value from platform_secrets", String.class))
+                .allSatisfy(value -> assertThat(value).startsWith("loomai-secret:v1:"));
+            assertThat(service.requireReleaseUnchangedForProvisioning(deployment, version,
+                releases.findById(frozen.releaseId()).orElseThrow())).isEqualTo(frozen);
+            assertThat(service.releaseEnvironmentPlanForProvisioning(deployment, version,
+                releases.findById(frozen.releaseId()).orElseThrow()).runtime()).isNotEmpty();
+            assertThat(secretValues()).isEqualTo(originalValues);
+            assertThat(jdbc.queryForList("select secret_value from platform_secrets", String.class))
+                .allSatisfy(value -> assertThat(value).startsWith("loomai-secret:v1:"));
+            verifyNoInteractions(secrets, audit);
+        });
+    }
+
+    @Test void freshEncryptedJdbcSecretsRejectTheWrongInstallationKeyWithoutFallback() throws Exception {
+        var frozen = release("staging", "release-wrong-jdbc-key");
+        withFreshJdbcSecrets(frozen, encryptedConverter((byte) 2),
+            encryptedConverter((byte) 1)::convertToDatabaseColumn, jdbc -> {
+                assertThatThrownBy(() -> service.requireReleaseUnchangedForProvisioning(deployment, version,
+                    releases.findById(frozen.releaseId()).orElseThrow()))
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("Unable to decrypt");
+                verifyNoInteractions(secrets, audit);
+            });
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"CIPHERTEXT", "VALUE", "REVISION", "OWNER"})
+    void freshEncryptedJdbcSecretsKeepTamperRevisionAndOwnershipGuards(String fault) throws Exception {
+        var frozen = release("staging", "release-tampered-jdbc");
+        var converter = encryptedConverter((byte) 1);
+        String reference = frozen.binding().secrets().get(PRIVATE_ASSERTION_SIGNING_KEY).reference();
+        withFreshJdbcSecrets(frozen, converter, converter::convertToDatabaseColumn, jdbc -> {
+            var persisted = releases.findById(frozen.releaseId()).orElseThrow();
+            assertThat(service.requireReleaseUnchangedForProvisioning(deployment, version, persisted)).isEqualTo(frozen);
+            switch (fault) {
+                case "CIPHERTEXT" -> {
+                    String stored = jdbc.queryForObject("select secret_value from platform_secrets where name=?", String.class, reference);
+                    String prefix = "loomai-secret:v1:";
+                    byte[] payload = Base64.getDecoder().decode(stored.substring(prefix.length()));
+                    payload[payload.length - 1] ^= 1;
+                    jdbc.update("update platform_secrets set secret_value=? where name=?", prefix + Base64.getEncoder().encodeToString(payload), reference);
+                }
+                case "VALUE" -> jdbc.update("update platform_secrets set secret_value=? where name=?",
+                    converter.convertToDatabaseColumn("changed-with-the-same-revision"), reference);
+                case "REVISION" -> jdbc.update("update platform_secrets set updated_at=? where name=?",
+                    Timestamp.from(secretRows.get(reference).getUpdatedAt().plusSeconds(1)), reference);
+                case "OWNER" -> jdbc.update("update platform_secrets set deployment_id=? where name=?", "foreign-deployment", reference);
+                default -> throw new AssertionError(fault);
+            }
+            var denied = assertThatThrownBy(() -> service.requireReleaseUnchangedForProvisioning(deployment, version, persisted));
+            if ("CIPHERTEXT".equals(fault)) denied.isInstanceOf(IllegalStateException.class).hasMessageContaining("Unable to decrypt");
+            else denied.isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("OWNER".equals(fault) ? "inconsistent managed ownership" : "secret changed");
+            verifyNoInteractions(secrets, audit);
+        });
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"SAAS", "SELF_HOSTED"})
+    void freshLegacyPlaintextJdbcSecretsRemainCompatibleWithoutJpaFallback(String mode) throws Exception {
+        var frozen = release("staging", "release-saas-jdbc");
+        var converter = "SAAS".equals(mode)
+            ? new PlatformSecretValueConverter(new InstallationProperties(), new MockEnvironment())
+            : encryptedConverter((byte) 1);
+        withFreshJdbcSecrets(frozen, converter, UnaryOperator.identity(), jdbc -> {
+            assertThat(service.requireReleaseUnchangedForProvisioning(deployment, version,
+                releases.findById(frozen.releaseId()).orElseThrow())).isEqualTo(frozen);
+            assertThat(jdbc.queryForList("select secret_value from platform_secrets", String.class))
+                .containsExactlyInAnyOrderElementsOf(secretValues());
+            verifyNoInteractions(secrets, audit);
+        });
+    }
+
     @Test void rotationRequiresNewReleaseAndDoesNotRotateOtherTargets() {
         var stage = release("staging", "release-stage");
         var prod = release("production", "release-prod");
@@ -653,6 +740,46 @@ class DeploymentRuntimeAuthorityServiceTest {
         assertThat(validHmac(signer.issueAssertionWithSigningKey(claims, "exact-target-key"), "exact-target-key")).isTrue();
         assertThatThrownBy(() -> signer.issueAssertionWithSigningKey(claims, null)).hasMessageContaining("not configured");
         verifyNoInteractions(store);
+    }
+
+    private PlatformSecretValueConverter encryptedConverter(byte fill) {
+        byte[] key = new byte[32]; Arrays.fill(key, fill);
+        return new PlatformSecretValueConverter(new InstallationProperties(InstallationProperties.Mode.SELF_HOSTED),
+            new MockEnvironment().withProperty("platform.installation.secret-encryption-key", Base64.getEncoder().encodeToString(key)));
+    }
+
+    private void withFreshJdbcSecrets(RuntimeAuthorityBinding.Snapshot frozen, PlatformSecretValueConverter converter,
+        UnaryOperator<String> storage, Consumer<JdbcTemplate> assertion) throws Exception {
+        try (var connection = DriverManager.getConnection("jdbc:h2:mem:authority-secrets-" + UUID.randomUUID())) {
+            var fresh = new JdbcTemplate(new SingleConnectionDataSource(connection, true));
+            fresh.execute("create table platform_secrets (name varchar primary key, secret_value text, updated_at timestamp with time zone, deployment_id varchar, scope_type varchar, owner_type varchar, managed_by_platform boolean)");
+            for (var row : secretRows.values()) fresh.update("insert into platform_secrets values (?,?,?,?,?,?,?)",
+                row.getName(), storage.apply(row.getSecretValue()), Timestamp.from(row.getUpdatedAt()), row.getDeploymentId(),
+                row.getScopeType().name(), row.getOwnerType().name(), row.isManagedByPlatform());
+            var worker = mock(JdbcTemplate.class);
+            // Only secret rows use real JDBC mapping; other worker identities retain this fixture's frozen evidence.
+            doAnswer(call -> {
+                String sql = call.getArgument(0);
+                RowMapper<?> rowMapper = call.getArgument(1);
+                Object[] parameters = (Object[]) call.getRawArguments()[2];
+                if (sql.contains("from platform_secrets")) return fresh.query(sql, rowMapper, parameters);
+                Object row = switch (sql) {
+                    case "select * from platform_deployments where id=?" -> deployment;
+                    case "select * from deployment_target_profiles where id=?" -> targets.findById((String) parameters[0]).orElseThrow();
+                    case "select * from platform_deployment_releases where id=?" -> releases.findById((String) parameters[0]).orElseThrow();
+                    case "select * from platform_deployment_versions where id=?" -> version;
+                    case "select * from platform_runtime_target_authorities where deployment_id=? and target_profile_id=?" -> authorityRows.values().stream()
+                        .filter(authority -> authority.getTargetProfileId().equals(frozen.binding().targetProfileId())).findFirst().orElseThrow();
+                    case "select * from platform_runtime_authority_snapshots where id=?" -> snapshotRows.get(parameters[0]);
+                    default -> throw new AssertionError(sql);
+                };
+                return List.of(row);
+            }).when(worker).query(anyString(), any(RowMapper.class), any(Object[].class));
+            ReflectionTestUtils.setField(service, "workerReadback", worker);
+            ReflectionTestUtils.setField(service, "secretValueConverter", converter);
+            clearInvocations(secrets, audit);
+            assertion.accept(fresh);
+        }
     }
 
     private DeploymentEntity deployment(String id, String customer, String tenant) {

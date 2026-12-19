@@ -42,6 +42,7 @@ import { brainPageAssistantScope } from '../assistant/scope'
 import { refreshBrainEditors } from '../assistant/refreshBrainEditors'
 import { CustomerSpecialistAssistance } from '../components/customer/CustomerSpecialistAssistance'
 import { CustomerEditorSections } from '../components/customer/CustomerDetailSections'
+import { usePlatformAuth } from '../auth/PlatformAuthProvider'
 
 const sectionIcons = { '': HomeOutlined, knowledge: LayersOutlined, capabilities: AutoAwesomeOutlined,
   responses: ChatBubbleOutlineRounded, models: PsychologyOutlined, channels: AccountTreeOutlined,
@@ -58,6 +59,7 @@ export function SmartBrainShell(props: Props) {
 
 function SmartBrainFrame({ session, onSignOut, children }: Props) {
   const location = useLocation()
+  const selfHosted = usePlatformAuth().installation?.mode === 'SELF_HOSTED'
   const navigate = useNavigate()
   const workspace = useDeploymentWorkspace()
   const queryClient = useQueryClient()
@@ -182,6 +184,7 @@ function SmartBrainFrame({ session, onSignOut, children }: Props) {
       <Typography sx={{ px: 2.5, py: 0.75, fontSize: 10, fontWeight: 650, textTransform: 'uppercase', color: 'text.secondary' }}>{group}</Typography>
       <List disablePadding>{brainSections.map(item => {
         if (item.group !== group) return null
+        if (selfHosted && item.path === 'human-support') return null
         const Icon = sectionIcons[item.path]
         return <ListItemButton key={item.path} component={RouterLink} to={href(item.path)} selected={section === item.path}
           aria-current={section === item.path ? 'page' : undefined} onClick={() => setMenuOpen(false)}
@@ -230,7 +233,7 @@ function SmartBrainFrame({ session, onSignOut, children }: Props) {
         {import.meta.env.VITE_SMART_BRAIN_REVIEW === 'true' && !compact && <Typography variant="caption" color="warning.main" sx={{ flexShrink: 0 }}>Local review · read-only</Typography>}
         <Tooltip title={`Switch to ${theme.palette.mode === 'dark' ? 'light' : 'dark'} mode`}><IconButton aria-label="Switch color theme" onClick={() => color.setPreference(theme.palette.mode === 'dark' ? 'light' : 'dark')}>
           {theme.palette.mode === 'dark' ? <LightModeOutlined fontSize="small" /> : <DarkModeOutlined fontSize="small" />}</IconButton></Tooltip>
-        {!compact && <Tooltip title="Help and integration support"><IconButton component={RouterLink} to={customer ? '/support' : '/customer-workspaces'} aria-label="Help and integration support"><HelpOutlineRounded fontSize="small" /></IconButton></Tooltip>}
+        {!compact && (!customer || !selfHosted) && <Tooltip title="Help and integration support"><IconButton component={RouterLink} to={customer ? '/support' : '/customer-workspaces'} aria-label="Help and integration support"><HelpOutlineRounded fontSize="small" /></IconButton></Tooltip>}
         {!compact && <Tooltip title={session?.displayName ?? 'Account'}><Avatar component={RouterLink} to={customer ? accountPath('team', new URLSearchParams({ fromBrain: brainId, targetProfileId: requestedTarget }).toString()) : '/users'} sx={{ width: 29, height: 29, fontSize: 12, bgcolor: 'action.selected', color: 'text.primary', textDecoration: 'none' }}>{session?.displayName?.[0] ?? 'A'}</Avatar></Tooltip>}
         <Tooltip title="Sign out"><IconButton aria-label="Sign out" onClick={() => { void onSignOut() }}><LogoutRounded sx={{ fontSize: 18 }} /></IconButton></Tooltip>
       </Stack>
@@ -267,14 +270,14 @@ function SmartBrainFrame({ session, onSignOut, children }: Props) {
           </Stack>}
           <Box component="main" id="brain-main" sx={{ flex: 1, minHeight: 0, overflow: { md: 'hidden' }, display: 'flex', flexDirection: 'column', p: { xs: 2, md: 3 } }}>
             {['human-support', 'action-reviews'].includes(section) && <Stack component="nav" aria-label="Human support tasks" direction="row" gap={1} flexWrap="wrap" sx={{ mb: 2 }}>
-              <Button component={RouterLink} to={href('human-support')} aria-current={section === 'human-support' && !specialistRoute ? 'page' : undefined}>Handover</Button>
+              {!selfHosted && <Button component={RouterLink} to={href('human-support')} aria-current={section === 'human-support' && !specialistRoute ? 'page' : undefined}>Handover</Button>}
               <Button component={RouterLink} to={href('action-reviews')} aria-current={section === 'action-reviews' ? 'page' : undefined}>Action reviews</Button>
-              <Button component={RouterLink} to={href('human-support/specialists')} aria-current={specialistRoute ? 'page' : undefined}>Specialists</Button>
+              {!selfHosted && <Button component={RouterLink} to={href('human-support/specialists')} aria-current={specialistRoute ? 'page' : undefined}>Specialists</Button>}
             </Stack>}
             {releaseHeld && <Alert severity="info" sx={{ mb: 2 }}>A newer release is available. Finish or discard your current task before switching its context. The header shows the latest applied state.</Alert>}
             {workspace.deploymentsLoading ? <CircularProgress size={26} aria-label={`Loading ${deploymentTerm.singular}`} /> : !valid ? <Alert severity="error">This {deploymentTerm.lowercase} is unavailable or you do not have access. <Link component={RouterLink} to="/deployments">Return to your {deploymentTerm.pluralLowercase}</Link></Alert> : <>
               {profiles.isError && <Alert severity="error">{profiles.error.message}</Alert>}
-              {!customerHostedSetup && requestedTarget && profiles.isSuccess && !targetProfile ? <Alert severity="error">The requested environment is not available. No alternative environment has been selected.</Alert> : !customerHostedSetup && requestedRelease && releases.isSuccess && !release ? <Alert severity="error">The requested release is not active in this environment. Choose a current environment before continuing.</Alert> : <Fragment key={revision}>{specialistRoute ? <Box sx={{ overflow: 'auto' }}><Typography component="h1" fontSize={20} fontWeight={650} sx={{ mb: 2 }}>Specialists</Typography><CustomerEditorSections scopeKey={JSON.stringify([session?.actorId, session?.customerId, session?.role, brainId])}><CustomerSpecialistAssistance deploymentId={brainId} /></CustomerEditorSections></Box> : children}</Fragment>}
+              {!customerHostedSetup && requestedTarget && profiles.isSuccess && !targetProfile ? <Alert severity="error">The requested environment is not available. No alternative environment has been selected.</Alert> : !customerHostedSetup && requestedRelease && releases.isSuccess && !release ? <Alert severity="error">The requested release is not active in this environment. Choose a current environment before continuing.</Alert> : selfHosted && section === 'human-support' ? <Alert severity="info">LoomAI Desk is not available on this installation.</Alert> : <Fragment key={revision}>{specialistRoute ? <Box sx={{ overflow: 'auto' }}><Typography component="h1" fontSize={20} fontWeight={650} sx={{ mb: 2 }}>Specialists</Typography><CustomerEditorSections scopeKey={JSON.stringify([session?.actorId, session?.customerId, session?.role, brainId])}><CustomerSpecialistAssistance deploymentId={brainId} /></CustomerEditorSections></Box> : children}</Fragment>}
             </>}
           </Box>
           {valid && <Box component="footer" ref={footerRef} aria-label="Workspace actions" sx={{ borderTop: 1, borderColor: 'divider', flexShrink: 0, px: { xs: 2, md: 3 }, py: 1.5, bgcolor: 'background.paper' }}>

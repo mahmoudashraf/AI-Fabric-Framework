@@ -65,7 +65,7 @@ import {
   verifyAIWorkspaceDomain,
 } from '../api/platformApi'
 import { usePlatformAuth } from '../auth/PlatformAuthProvider'
-import { resolveReviewedWorkspaceProfiles, reviewedWorkspaceRequest } from './aiWorkspaceReviewedProfiles'
+import { resolveReviewedWorkspaceProfiles, resolveSelfHostedWorkspaceProfiles, reviewedWorkspaceRequest } from './aiWorkspaceReviewedProfiles'
 import { CustomerAdvancedSection, CustomerEditorDepthSwitch, CustomerEditorNotices, useCustomerEditorSection } from '../components/customer/CustomerDetailSections'
 import { customerEngageSelection } from '../components/customer/customerEngageSelection'
 import { prepareCustomerEngageCommand, type CustomerEngageCommandContext } from '../components/customer/customerEngageCommands'
@@ -162,6 +162,7 @@ export function AIWorkspacesPage({ initialCustomerId, initialInstallationId, ini
   const auth = usePlatformAuth()
   const queryClient = useQueryClient()
   const customerScopeLocked = auth.session?.role === 'CUSTOMER_ADMIN'
+  const selfHosted = auth.installation?.mode === 'SELF_HOSTED'
   const detailSection = useCustomerEditorSection()
   const focused = Boolean(initialInstallationId && customerScopeLocked && detailSection)
   const [customerId, setCustomerId] = useState(() => customerScopeLocked ? (auth.session?.customerId ?? '') : initialCustomerId ?? '')
@@ -199,7 +200,7 @@ export function AIWorkspacesPage({ initialCustomerId, initialInstallationId, ini
   const offersQuery = useQuery({
     queryKey: ['customer-self-service-catalogue', customerId],
     queryFn: fetchCustomerSelfServiceCatalogue,
-    enabled: customerScopeLocked && Boolean(customerId),
+    enabled: customerScopeLocked && !selfHosted && Boolean(customerId),
   })
   const portfolioQuery = useQuery({
     queryKey: ['customer-deployment-portfolio', customerId],
@@ -245,10 +246,12 @@ export function AIWorkspacesPage({ initialCustomerId, initialInstallationId, ini
   const reviewedProfilesQuery = useQuery({
     queryKey: ['ai-workspace-reviewed-profiles', customerId, reviewedOffer?.id, reviewedOffer?.fingerprint,
       reviewedOffer?.settings, reviewedOffer?.workspaceProfiles,
+      selfHosted, selfHosted ? catalog : null,
       installations.map((item) => [item.installationId, item.rowVersion])],
-    queryFn: () => resolveReviewedWorkspaceProfiles(reviewedOffer ?? null, customerId, installations),
+    queryFn: () => selfHosted ? resolveSelfHostedWorkspaceProfiles(catalog ?? null, customerId, installations)
+      : resolveReviewedWorkspaceProfiles(reviewedOffer ?? null, customerId, installations),
     enabled: customerScopeLocked && editing != null && reviewedScopeReady
-      && installationsQuery.isSuccess,
+      && installationsQuery.isSuccess && (!selfHosted || !catalogQuery.isPending),
     retry: false,
   })
   const reviewedProfiles = reviewedScopeReady ? (reviewedProfilesQuery.data ?? []) : []
@@ -772,7 +775,7 @@ export function AIWorkspacesPage({ initialCustomerId, initialInstallationId, ini
             <Divider />
             {customerScopeLocked ? (
               <Stack spacing={1.5}>
-                <TextField select fullWidth label="Experience configuration" value={reviewedProfile?.id ?? ''}
+                <TextField select fullWidth label={selfHosted && editing === 'new' ? 'App purpose' : 'Experience configuration'} value={reviewedProfile?.id ?? ''}
                   disabled={reviewedProfilesQuery.isFetching || reviewedProfiles.length === 0}
                   onChange={(event) => { setReviewedProfileId(event.target.value); setConfigurationError(null) }}>
                   {reviewedProfiles.map((profile) => (
@@ -781,7 +784,7 @@ export function AIWorkspacesPage({ initialCustomerId, initialInstallationId, ini
                     </MenuItem>
                   ))}
                 </TextField>
-                {portfolioQuery.isFetching || reviewedProfilesQuery.isFetching ? (
+                {portfolioQuery.isFetching || reviewedProfilesQuery.isFetching || (selfHosted && catalogQuery.isPending) ? (
                   <Typography variant="body2" color="text.secondary">Loading experience configurations...</Typography>
                 ) : portfolioQuery.error || reviewedProfilesQuery.error || installationsQuery.error ? (
                   <Alert severity="error">{errorText(portfolioQuery.error || reviewedProfilesQuery.error || installationsQuery.error)}</Alert>
@@ -789,12 +792,17 @@ export function AIWorkspacesPage({ initialCustomerId, initialInstallationId, ini
                   <Alert severity="info" action={<Button onClick={() => setConnectionPanel({ fromEditor: true })}>Connect {deploymentTerm.lowercase}</Button>}>Connect one of your {deploymentTerm.pluralLowercase} to save this app. Appearance preview is available now.</Alert>
                 ) : reviewedProfiles.length === 0 ? (
                   <Alert severity="warning">
-                    No starter or existing app configuration is available for this {deploymentTerm.lowercase}.
+                    {selfHosted ? 'No supported local starter or existing app configuration is available. Check the Engage catalogue and workspace assets.'
+                      : `No starter or existing app configuration is available for this ${deploymentTerm.lowercase}.`}
                   </Alert>
                 ) : !reviewedProfile ? (
                   <Alert severity="warning">Select a starter or existing app configuration before saving.</Alert>
                 ) : null}
-                {offersQuery.isError ? <Alert severity="warning">Starter configurations could not be loaded. Your existing app configurations remain available.</Alert> : null}
+                {selfHosted && catalogQuery.isError ? <Alert severity="error" action={<Button startIcon={<RefreshRoundedIcon />} onClick={() => void catalogQuery.refetch()}>Retry</Button>}>{errorText(catalogQuery.error)}</Alert> : null}
+                {!selfHosted && offersQuery.isError ? <Alert severity="warning">Starter configurations could not be loaded. Your existing app configurations remain available.</Alert> : null}
+                {selfHosted && reviewedProfile?.id === 'self-hosted:knowledge' ? <Alert severity="info">
+                  Visitors can ask this Brain without signing in. Use only knowledge approved for public access. Activation requires passing launch checks.
+                </Alert> : null}
                 {reviewedProfile ? (
                   <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
                     <Tooltip title={reviewedProfile.interactionProfileId}><Chip label={reviewedProfile.configuration.experiencePackCode} variant="outlined" /></Tooltip>
@@ -827,7 +835,10 @@ export function AIWorkspacesPage({ initialCustomerId, initialInstallationId, ini
             </Stack>
             {effectiveDeliveryMode === 'standalone' && (
               <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
-                <TextField fullWidth label="App slug" helperText="Creates <slug>.apps.loomai.pro" value={form.appSlug} onChange={(e) => setForm({ ...form, appSlug: e.target.value.toLowerCase() })} />
+                <TextField fullWidth label="App slug" helperText={auth.installation?.engage?.baseDomain
+                  ? `Creates <slug>.${auth.installation.engage.baseDomain}` : 'The app domain is unavailable. Check installation configuration.'}
+                  FormHelperTextProps={{ sx: { overflowWrap: 'anywhere' } }}
+                  value={form.appSlug} onChange={(e) => setForm({ ...form, appSlug: e.target.value.toLowerCase() })} />
                 <TextField fullWidth multiline minRows={2} label="Custom domains" helperText="Optional exact hostnames, one per line" value={form.customDomains} onChange={(e) => setForm({ ...form, customDomains: e.target.value })} />
               </Stack>
             )}

@@ -81,8 +81,10 @@ public class DeploymentDocumentBindingResolver {
             ObjectNode revisions = mapper.createObjectNode();
             String key = DeploymentDocumentStorageBindingService.secretKey(deployment.getId(), targetProfileId);
             List<String> required = DeploymentDocumentStorageBindingService.S3_CONNECTOR.equals(connector)
-                ? List.of("ENDPOINT", "REGION", "BUCKET", "ACCESS_KEY", "SECRET_KEY") : List.of("MOUNTED_ROOT");
-            for (String suffix : List.of("ENDPOINT", "REGION", "BUCKET", "PREFIX", "ACCESS_KEY", "SECRET_KEY", "SESSION_TOKEN", "MOUNTED_ROOT")) {
+                ? "AWS_ROLE_BROKER".equals(metadata.path("credentialsMode").asText())
+                    ? List.of("ENDPOINT","REGION","BUCKET","READER_URL","READER_TOKEN")
+                    : List.of("ENDPOINT", "REGION", "BUCKET", "ACCESS_KEY", "SECRET_KEY") : List.of("MOUNTED_ROOT");
+            for (String suffix : List.of("ENDPOINT", "REGION", "BUCKET", "PREFIX", "ACCESS_KEY", "SECRET_KEY", "SESSION_TOKEN", "MOUNTED_ROOT","READER_URL","READER_TOKEN")) {
                 var secret = secrets.findById(key + "_" + suffix);
                 if (required.contains(suffix) && (secret.isEmpty() || !StringUtils.hasText(secret.get().getSecretValue()))) {
                     throw conflict("Document storage credentials are incomplete for the selected target.");

@@ -41,10 +41,10 @@ import {
   type MaxModePresentationResultReference,
 } from "@/actionPresentation";
 import type { ChatMessage, CustomerAccountConnectAction, Document } from "@/types";
-import { normalizeMessageContent } from "@/utils";
+import { normalizeMessageContent, formatFieldName } from "@/utils";
 import { ActionResultRenderer } from "../ActionResultRenderer";
 import { SourceEvidenceContent } from "../SourceEvidenceContent";
-import { sourceContentPreview, sourceScoreKind, sourceScoreLabel, sourceScoreValue } from "@/sourcePresentation";
+import { sourceContentPreview, sourceScoreKind, sourceScoreLabel, sourceScoreValue, sourceMetadataEntries } from "@/sourcePresentation";
 import { isConfirmationActionable } from "@/confirmationState";
 import { clarificationDisplayValue, clarificationParameters, clarificationValuePresent,
   type ClarificationEdits } from "@/clarificationForm";
@@ -923,18 +923,21 @@ export function MessageBubble({
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.92, y: 20 }}
               transition={{ type: "spring", damping: 25, stiffness: 300 }}
+              role="dialog"
+              aria-modal="true"
+              aria-label="Source details"
               className="fixed inset-4 md:inset-x-[15%] md:inset-y-[10%] bg-white dark:bg-gray-900 rounded-2xl shadow-2xl z-[101] overflow-hidden flex flex-col"
             >
               <div className="px-5 py-4 border-b border-gray-200 dark:border-gray-700 flex items-center justify-between bg-gradient-to-r from-purple-50 to-blue-50 dark:from-purple-900/20 dark:to-blue-900/20">
-                <div className="flex items-center gap-3">
-                  <div className="p-2 rounded-xl bg-purple-500/10">
+                <div className="flex min-w-0 items-start gap-3">
+                  <div className="p-2 rounded-xl bg-purple-500/10 flex-shrink-0">
                     <FileText className="h-5 w-5 text-purple-600 dark:text-purple-400" />
                   </div>
-                  <div>
-                    <h2 className="text-sm font-bold text-gray-800 dark:text-gray-200">
+                  <div className="min-w-0">
+                    <h2 className="text-sm font-bold text-gray-800 dark:text-gray-200 break-words">
                       {selectedDocument.title || `Document ${selectedDocument.id}`}
                     </h2>
-                    <div className="flex items-center gap-2 mt-0.5">
+                    <div className="flex flex-wrap items-center gap-2 mt-0.5 min-w-0">
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                         selectedDocument.type === "review"
                           ? "bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300"
@@ -944,7 +947,7 @@ export function MessageBubble({
                       }`}>
                         {selectedDocument.type}
                       </span>
-                      <span className="text-[10px] text-gray-400">ID: {selectedDocument.id}</span>
+                      <span className="text-[10px] text-gray-400 break-all">ID: {selectedDocument.id}</span>
                       {selectedDocument.score != null && (
                         <span className="text-[10px] font-bold text-purple-600 dark:text-purple-400">
                           {(selectedDocument.score * 100).toFixed(1)}% relevance
@@ -954,8 +957,9 @@ export function MessageBubble({
                   </div>
                 </div>
                 <button
+                  aria-label="Close source details"
                   onClick={() => setSelectedDocument(null)}
-                  className="p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
+                  className="p-2 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors flex-shrink-0"
                 >
                   <XCircle className="h-5 w-5 text-gray-400 hover:text-gray-600" />
                 </button>
@@ -972,21 +976,21 @@ export function MessageBubble({
                     </div>
                   </div>
 
-                  {selectedDocument.metadata && Object.keys(selectedDocument.metadata).length > 0 && (
+                  {selectedDocument.metadata && sourceMetadataEntries(selectedDocument.metadata).length > 0 && (
                     <div>
                       <h3 className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wide mb-2">
                         Metadata
                       </h3>
                       <div className="grid grid-cols-2 gap-2">
-                        {Object.entries(selectedDocument.metadata)
+                        {sourceMetadataEntries(selectedDocument.metadata)
                           .filter(([, v]) => v != null && v !== "")
                           .map(([key, value]) => (
                             <div
                               key={key}
-                              className="p-2.5 bg-gray-50 dark:bg-gray-800/50 rounded-lg border border-gray-200 dark:border-gray-700"
+                              className="min-w-0 p-2.5 bg-gray-50 dark:bg-gray-800/50 rounded-lg border border-gray-200 dark:border-gray-700"
                             >
-                              <div className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase">
-                                {key}
+                              <div className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase break-words">
+                                {formatFieldName(key)}
                               </div>
                               <div className="text-xs text-gray-700 dark:text-gray-300 mt-0.5 break-all">
                                 {String(value)}

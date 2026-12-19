@@ -123,17 +123,28 @@ async function fixture(browser, baseUrl, test, options = {}) {
     if (method === 'GET' && path === `${targetPath}/document-knowledge/connector`) return send({ ready: true, connectorType: 'S3_COMPATIBLE_OBJECT_STORAGE' })
     if (method === 'GET' && path === `${targetPath}/document-knowledge/sources`) return send([])
     if (method === 'GET' && path === `${targetPath}/document-knowledge/retention`) return send({ evidenceRetention: 'P30D', commandRetention: 'P30D', batchSize: 100 })
-    if (method === 'GET' && path.endsWith('/connections')) return send({ hostedAvailable: options.available !== false,
+    if (method === 'POST' && path.endsWith('/connections/aws')) {
+      const value = { id: 'connection-aws', name: body.name, mode: 'CUSTOMER_AWS_S3', bucket: body.bucket, region: body.region,
+        rootPrefix: body.rootPrefix, status: 'AWAITING_AUTHORIZATION', lastError: null,
+        aws: { accountId: body.accountId, externalId: 'loomai-test-external', uploadsEnabled: body.uploadsEnabled, readerRoleArn: null, uploadRoleArn: null } }
+      connections.push(value); return send(value)
+    }
+    if (method === 'GET' && path.endsWith('/aws/instructions')) return send({ principalArn: 'arn:aws:iam::111111111111:user/loomai', externalId: 'loomai-test-external', readerRoleName: 'LoomAI-Reader', uploadRoleName: 'LoomAI-Uploader', cloudFormationTemplate: { Resources: { DocumentReader: { Type: 'AWS::IAM::Role' } } } })
+    if (method === 'POST' && path.endsWith('/aws/authorize')) {
+      const value = connections.find(c => c.id === 'connection-aws'); value.status = 'READY'; value.aws.readerRoleArn = body.readerRoleArn; value.aws.uploadRoleArn = body.uploadRoleArn; return send(value)
+    }
+    if (method === 'POST' && path.endsWith('/aws/disconnect')) { const value = connections.find(c => c.id === 'connection-aws'); value.status = 'DISCONNECTED'; return send(value) }
+    if (method === 'GET' && path.endsWith('/connections')) return send({ hostedAvailable: options.available !== false, awsAvailable: options.awsAvailable !== false,
       maxUploadBytes: 1048576, supportedExtensions: ['txt', 'json'], connections: path.includes('/dep-b/') ? [] : connections })
     if (method === 'POST' && path.endsWith('/connections')) { connections = [connection('CONFIGURED')]; return send(connections[0]) }
     if (method === 'POST' && path.endsWith('/prepare')) { connections = [connection()]; return send(connections[0]) }
     if (method === 'GET' && path.endsWith('/uploads')) return send(uploads)
     if (method === 'GET' && path.endsWith('/selections')) return send(receipts.get(`${url.searchParams.get('targetProfileId')}/${url.searchParams.get('releaseId')}`) ?? [])
-    if (method === 'POST' && path.endsWith('/uploads')) { const receipt = upload(`upload-${uploads.length}`, url.searchParams.get('filename')); uploads.push(receipt); return send(receipt) }
+    if (method === 'POST' && path.endsWith('/uploads')) { const receipt = upload(`upload-${uploads.length}`, url.searchParams.get('filename')); receipt.connectionId = path.includes('connection-aws') ? 'connection-aws' : 'connection-a'; uploads.push(receipt); return send(receipt) }
     if (method === 'POST' && path.endsWith('/bind')) return send({ connection: connections[0], binding: {
       bindingRef: `binding-${body.targetProfileId}`, deploymentId: 'dep-a', targetProfileId: body.targetProfileId,
       credentialsPresent: true, connectorType: 'S3_COMPATIBLE_OBJECT_STORAGE', status: 'CONFIGURED',
-      safeMetadata: { storageConnectionId: 'connection-a', prefix: `knowledge/${body.prefix}` }, updatedAt: '2026-11-04T10:00:00Z',
+      safeMetadata: { storageConnectionId: path.includes('connection-aws') ? 'connection-aws' : 'connection-a', prefix: `knowledge/${body.prefix}` }, updatedAt: '2026-11-04T10:00:00Z',
     } })
     if (method === 'POST' && path.endsWith('/prepare-selection')) {
       selectionCalls++
@@ -329,5 +340,61 @@ try {
       assert.equal(await t.page.getByText('Configuration saved.', { exact: false }).count(), 0)
     }, { empty: true })
   }
+  const startAws = async t => {
+    await t.page.getByRole('button', { name: 'My AWS account', exact: true }).click()
+    for (const [label, value] of [['AWS account ID', '123456789012'], ['Existing S3 bucket', 'customer-owned-bucket']]) await t.page.getByLabel(label, { exact: false }).fill(value)
+    await t.page.getByRole('button', { name: 'Continue to AWS permissions', exact: true }).click()
+    await t.page.getByRole('button', { name: 'Download permission template', exact: true }).waitFor()
+  }
+  await run('AWS wizard requires explicit role grant, retains failed retry and reuses uploads without replacing managed storage', async t => {
+    await startAws(t)
+    const check = t.page.getByRole('button', { name: 'Check and connect AWS storage', exact: true })
+    assert.equal(await check.isDisabled(), true)
+    await t.page.getByLabel('Read-only role ARN', { exact: false }).fill('arn:aws:iam::123456789012:role/LoomAI-Reader')
+    await t.page.getByLabel('Console upload role ARN', { exact: false }).fill('arn:aws:iam::123456789012:role/LoomAI-Uploader')
+    assert.equal(await check.isDisabled(), true)
+    await t.page.getByRole('checkbox', { name: /I authorize one small connection-test/ }).check()
+    t.fail('POST', '/connection-aws/aws/authorize')
+    await check.click(); await t.page.getByText('Temporary storage failure', { exact: false }).waitFor()
+    await check.click(); await t.page.getByText('AWS storage connected.', { exact: false }).waitFor()
+    const checks = t.requests.filter(r => r.path.endsWith('/aws/authorize'))
+    assert.equal(checks.length, 2); assert.deepEqual(checks[0].body, checks[1].body)
+    assert.equal(checks[0].body.confirmTestWrite, true)
+    assert.equal(t.requests.some(r => r.path.endsWith('/prepare')), false)
+    await t.page.getByLabel('Document file', { exact: true }).setInputFiles({ name: 'aws-policy.txt', mimeType: 'text/plain', buffer: Buffer.from('Customer policy') })
+    await t.page.getByRole('button', { name: 'Upload file', exact: true }).click(); await t.page.getByText('aws-policy.txt', { exact: true }).waitFor()
+    assert.equal(t.requests.some(r => r.path.endsWith('/prepare-selection')), false)
+    await t.page.setViewportSize({ width: 390, height: 844 }); assert.equal(await t.page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
+    await t.page.screenshot({ path: join(screenshots, 'aws-connected-mobile.png'), fullPage: true })
+    await t.page.getByRole('button', { name: 'Disconnect AWS storage', exact: true }).click()
+    const dialog = t.page.getByRole('dialog'); await dialog.getByRole('button', { name: 'Disconnect', exact: true }).click()
+    await t.page.getByText('Disconnected.', { exact: false }).waitFor(); assert.equal(await t.page.getByRole('button', { name: 'Upload file', exact: true }).isDisabled(), true)
+    await t.page.getByRole('button', { name: 'Use LoomAI storage', exact: true }).click()
+    await t.page.getByRole('button', { name: 'Create connection', exact: true }).waitFor()
+  }, { empty: true })
+  await run('AWS read-only choice cannot create a hidden upload grant and remains disabled without edit permission', async t => {
+    await t.page.getByRole('button', { name: 'My AWS account', exact: true }).click()
+    await t.page.getByRole('switch', { name: 'Allow document uploads from Console', exact: true }).uncheck()
+    await t.page.getByLabel('AWS account ID', { exact: false }).fill('123456789012'); await t.page.getByLabel('Existing S3 bucket', { exact: false }).fill('customer-owned-bucket')
+    await t.page.getByRole('button', { name: 'Continue to AWS permissions', exact: true }).click()
+    await t.page.getByLabel('Read-only role ARN', { exact: false }).fill('arn:aws:iam::123456789012:role/LoomAI-Reader')
+    assert.equal(await t.page.getByLabel('Console upload role ARN', { exact: false }).count(), 0)
+    await t.page.getByRole('button', { name: 'Check and connect AWS storage', exact: true }).click(); await t.page.getByText('AWS storage connected.', { exact: false }).waitFor()
+    assert.equal(await t.page.getByRole('button', { name: 'Upload file', exact: true }).isDisabled(), true)
+    const check = t.requests.find(r => r.path.endsWith('/aws/authorize')); assert.equal(check.body.confirmTestWrite, false); assert.equal('uploadRoleArn' in check.body, false)
+    await t.scope({ canManage: false }); assert.equal(await t.page.getByRole('button', { name: 'Bind storage', exact: true }).isDisabled(), true)
+  }, { empty: true })
+  await run('a late AWS permission response cannot select storage in another actor or Brain scope', async t => {
+    await startAws(t)
+    const initialInvalidations = await t.page.evaluate(() => window.__invalidations)
+    await t.page.getByLabel('Read-only role ARN', { exact: false }).fill('arn:aws:iam::123456789012:role/LoomAI-Reader')
+    await t.page.getByLabel('Console upload role ARN', { exact: false }).fill('arn:aws:iam::123456789012:role/LoomAI-Uploader')
+    await t.page.getByRole('checkbox', { name: /I authorize one small connection-test/ }).check()
+    const gate = t.hold('POST', '/connection-aws/aws/authorize'); await t.page.getByRole('button', { name: 'Check and connect AWS storage', exact: true }).click(); await gate.started
+    await t.scope({ deploymentId: 'dep-b', actorId: 'another' }); gate.release()
+    await t.page.getByRole('button', { name: 'Create connection', exact: true }).waitFor()
+    assert.equal(await t.page.getByText('AWS storage connected.', { exact: false }).count(), 0)
+    assert.deepEqual(await t.page.evaluate(() => window.__invalidations), initialInvalidations)
+  }, { empty: true })
   console.log(`Hosted document storage browser: ${passed} scenarios passed. Local mocks only. Screenshots: ${screenshots}`)
 } finally { await browser.close(); await server.close(); await rm(cacheDir, { recursive: true, force: true }) }

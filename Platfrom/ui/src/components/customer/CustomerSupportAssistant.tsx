@@ -9,8 +9,17 @@ import ChatBubbleOutlineRounded from '@mui/icons-material/ChatBubbleOutlineRound
 import { useCustomerSupport } from './CustomerSupportContext'
 import { SupportWorkspace } from './SupportWorkspace'
 import { SupportConversationControls } from './SupportConversationControls'
+import { usePlatformAuth } from '../../auth/PlatformAuthProvider'
 
-export function CustomerSupportAssistant({ bottomOffset = 0, initiallyMinimized = false }: { bottomOffset?: number; initiallyMinimized?: boolean } = {}) {
+type Props = { bottomOffset?: number; initiallyMinimized?: boolean }
+
+export function CustomerSupportAssistant(props: Props = {}) {
+  const { installation } = usePlatformAuth()
+  // The local operator/requester bridge is not qualified yet; do not mount its Supabase-only host.
+  return installation?.mode === 'SELF_HOSTED' ? null : <HostedCustomerSupportAssistant {...props} />
+}
+
+function HostedCustomerSupportAssistant({ bottomOffset = 0, initiallyMinimized = false }: Props) {
   const support = useCustomerSupport()
   const location = useLocation()
   const inPage = location.pathname === '/support' || location.pathname.startsWith('/support/')

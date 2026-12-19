@@ -16,6 +16,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -55,6 +58,92 @@ class DeploymentDocumentStorageBindingServiceTest {
         verify(fixture.secretService(),never()).upsertTargetManagedSecret(any(),any(),any(),any(),anyMap());
         verify(fixture.secretService(),never()).upsertManagedSecret(any(),any(),anyMap());
         verify(fixture.handleRepository(),never()).save(any());
+    }
+
+    @Test
+    void awsRoleBindingStoresOnlyBrokerCredentialsAndClearsStaticKeys() {
+        Fixture fixture = fixture("staging", "staging");
+        String key = DeploymentDocumentStorageBindingService.secretKey("dep-docs", "profile-staging");
+        for (String suffix : List.of("ENDPOINT", "BUCKET", "READER_URL", "READER_TOKEN")) {
+            when(fixture.secretService().isSecretPresent(key + "_" + suffix)).thenReturn(true);
+        }
+
+        var result = fixture.service().upsertAwsConnection("dep-docs", awsRequest("approved/manuals/"),
+            "aws-connection", "https://console.example.test/readers/dep-docs/profile-staging",
+            "private-reader-token", "123456789012", "bind-aws");
+
+        assertThat(result.credentialsPresent()).isTrue();
+        assertThat(result.safeMetadata().path("storageOwnership").asText()).isEqualTo("CUSTOMER_MANAGED");
+        assertThat(result.safeMetadata().path("credentialsMode").asText()).isEqualTo("AWS_ROLE_BROKER");
+        assertThat(result.safeMetadata().path("storageConnectionId").asText()).isEqualTo("aws-connection");
+        assertThat(result.safeMetadata().path("bindingRevision").asLong()).isEqualTo(1);
+        assertThat(result.safeMetadata().toString()).doesNotContain(
+            "private-reader-token", "approved/manuals/", "https://console.example.test/readers/",
+            "accessKey", "secretKey", "sessionToken");
+
+        ArgumentCaptor<String> secretNames = ArgumentCaptor.forClass(String.class);
+        verify(fixture.secretService(), times(6)).upsertTargetManagedSecret(secretNames.capture(), any(),
+            eq("dep-docs"), eq("profile-staging"), anyMap());
+        assertThat(secretNames.getAllValues()).containsExactlyInAnyOrder(
+            key + "_ENDPOINT", key + "_REGION", key + "_BUCKET", key + "_PREFIX",
+            key + "_READER_URL", key + "_READER_TOKEN");
+        verify(fixture.secretService()).upsertTargetManagedSecret(eq(key + "_READER_TOKEN"),
+            eq("private-reader-token"), eq("dep-docs"), eq("profile-staging"), anyMap());
+        for (String suffix : List.of("ACCESS_KEY", "SECRET_KEY", "SESSION_TOKEN")) {
+            verify(fixture.secretService()).clearManagedSecret(eq(key + "_" + suffix), anyMap());
+        }
+        verify(fixture.secretService(), never()).upsertManagedSecret(any(), any(), anyMap());
+    }
+
+    @Test
+    void unchangedAwsRoleBindingKeepsStoredTokenRevisionAndFrozenTimestamp() {
+        Fixture fixture = fixture("staging", "staging");
+        var handle = existingAwsBinding(fixture);
+        String frozenMetadata = handle.getMetadataJson();
+        Instant frozenTime = handle.getUpdatedAt();
+
+        var result = fixture.service().upsertAwsConnection("dep-docs", awsRequest("approved/manuals/"),
+            "aws-connection", "https://console.example.test/readers/dep-docs/profile-staging",
+            "newly-generated-replay-token", "123456789012", "bind-aws-replay");
+
+        assertThat(result.bindingRef()).isEqualTo(handle.getId());
+        assertThat(result.credentialsPresent()).isTrue();
+        assertThat(result.updatedAt()).isEqualTo(frozenTime);
+        assertThat(result.safeMetadata().path("bindingRevision").asLong()).isEqualTo(3);
+        assertThat(handle.getMetadataJson()).isEqualTo(frozenMetadata);
+        verify(fixture.secretService(), never()).upsertTargetManagedSecret(any(), any(), any(), any(), anyMap());
+        verify(fixture.secretService(), never()).upsertManagedSecret(any(), any(), anyMap());
+        verify(fixture.secretService(), never()).clearManagedSecret(any(), anyMap());
+        verify(fixture.handleRepository(), never()).save(any());
+        verify(fixture.auditService(), never()).record(any(), any(), any(), anyMap());
+    }
+
+    @Test
+    void differentAwsRolePrefixRotatesReaderTokenAndAdvancesBindingRevision() {
+        Fixture fixture = fixture("staging", "staging");
+        var handle = existingAwsBinding(fixture);
+        Instant frozenTime = handle.getUpdatedAt();
+        String key = DeploymentDocumentStorageBindingService.secretKey("dep-docs", "profile-staging");
+
+        var result = fixture.service().upsertAwsConnection("dep-docs", awsRequest("approved/new-manuals/"),
+            "aws-connection", "https://console.example.test/readers/dep-docs/profile-staging",
+            "replacement-reader-token", "123456789012", "bind-aws-new-prefix");
+
+        assertThat(result.bindingRef()).isEqualTo(handle.getId());
+        assertThat(result.safeMetadata().path("bindingRevision").asLong()).isEqualTo(4);
+        assertThat(result.updatedAt()).isAfter(frozenTime);
+        assertThat(result.safeMetadata().toString()).doesNotContain(
+            "approved/new-manuals/", "replacement-reader-token");
+        verify(fixture.secretService()).upsertTargetManagedSecret(eq(key + "_PREFIX"),
+            eq("approved/new-manuals/"), eq("dep-docs"), eq("profile-staging"), anyMap());
+        verify(fixture.secretService()).upsertTargetManagedSecret(eq(key + "_READER_TOKEN"),
+            eq("replacement-reader-token"), eq("dep-docs"), eq("profile-staging"), anyMap());
+        for (String suffix : List.of("ACCESS_KEY", "SECRET_KEY", "SESSION_TOKEN")) {
+            verify(fixture.secretService()).clearManagedSecret(eq(key + "_" + suffix), anyMap());
+            verify(fixture.secretService(), never()).upsertTargetManagedSecret(eq(key + "_" + suffix),
+                any(), any(), any(), anyMap());
+        }
+        verify(fixture.handleRepository()).save(handle);
     }
 
     @Test
@@ -217,7 +306,10 @@ class DeploymentDocumentStorageBindingServiceTest {
         int removed = fixture.service().cleanupForDeletedDeployment(fixture.deployment());
 
         assertThat(removed).isEqualTo(1);
-        verify(fixture.secretService(), times(8)).clearManagedSecret(any(), anyMap());
+        verify(fixture.secretService(), times(10)).clearManagedSecret(any(), anyMap());
+        String key=DeploymentDocumentStorageBindingService.secretKey("dep-docs","profile-staging");
+        verify(fixture.secretService()).clearManagedSecret(eq(key+"_READER_URL"),anyMap());
+        verify(fixture.secretService()).clearManagedSecret(eq(key+"_READER_TOKEN"),anyMap());
         verify(fixture.handleRepository()).deleteAll(java.util.List.of(binding));
         verify(fixture.auditService()).record(
             eq("DOCUMENT_STORAGE_BINDINGS_CLEANED"),
@@ -225,6 +317,42 @@ class DeploymentDocumentStorageBindingServiceTest {
             eq("dep-docs"),
             anyMap()
         );
+    }
+
+    private DeploymentProviderResourceHandleEntity existingAwsBinding(Fixture fixture) {
+        var handle = new DeploymentProviderResourceHandleEntity();
+        handle.setId("aws-binding");
+        handle.setDeploymentId("dep-docs");
+        handle.setTargetProfileId("profile-staging");
+        handle.setResourceKind(DeploymentDocumentStorageBindingService.RESOURCE_KIND);
+        handle.setStatus("CONFIGURED");
+        handle.setMetadataJson("""
+            {"connectorType":"S3_COMPATIBLE_OBJECT_STORAGE","storageOwnership":"CUSTOMER_MANAGED",
+             "credentialsMode":"AWS_ROLE_BROKER","storageConnectionId":"aws-connection","bindingRevision":3}
+            """);
+        handle.setUpdatedAt(Instant.parse("2026-11-04T10:00:00Z"));
+        when(fixture.handleRepository().findFirstByDeploymentIdAndTargetProfileIdAndResourceKindOrderByUpdatedAtDesc(
+            "dep-docs", "profile-staging", DeploymentDocumentStorageBindingService.RESOURCE_KIND))
+            .thenReturn(Optional.of(handle));
+        String key = DeploymentDocumentStorageBindingService.secretKey("dep-docs", "profile-staging");
+        Map<String, String> stored = Map.of(
+            key + "_PREFIX", "approved/manuals/",
+            key + "_BUCKET", "customer-private-bucket",
+            key + "_READER_URL", "https://console.example.test/readers/dep-docs/profile-staging",
+            key + "_READER_TOKEN", "original-reader-token");
+        when(fixture.secretService().resolveSecretForDeployment(any(), eq("dep-docs"), eq("profile-staging")))
+            .thenAnswer(call -> stored.get(call.<String>getArgument(0)));
+        for (String suffix : List.of("ENDPOINT", "BUCKET", "READER_URL", "READER_TOKEN")) {
+            when(fixture.secretService().isSecretPresent(key + "_" + suffix)).thenReturn(true);
+        }
+        return handle;
+    }
+
+    private UpsertDocumentStorageBindingRequest awsRequest(String prefix) {
+        return new UpsertDocumentStorageBindingRequest(
+            "profile-staging", DeploymentDocumentStorageBindingService.S3_CONNECTOR,
+            "https://s3.eu-west-2.amazonaws.com", "eu-west-2", "customer-private-bucket", prefix,
+            null, null, null, false, true, false, null);
     }
 
     private Fixture fixture(String deploymentEnvironment, String profileEnvironment) {

@@ -11,6 +11,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static com.ai.fabric.platform.backend.deployment.budget.ProviderUsageAllowanceContracts.*;
 import static com.ai.fabric.platform.backend.deployment.budget.ProviderUsageRuntimeClient.*;
@@ -51,7 +53,11 @@ class ProviderUsageReleaseCoordinatorTest {
             .run(context -> assertThat(context).hasNotFailed().hasSingleBean(ProviderUsageRuntimeClient.class));
     }
 
-    @Test void commitsTheInitializedStoreBeforeActivationAndChecksFinalAccounting() {
+    @ParameterizedTest
+    @ValueSource(strings = {"FUNDED", "CUSTOMER_KEY"})
+    void commitsTheInitializedStoreBeforeActivationAndChecksFinalAccounting(String mode) {
+        release.setProviderType(com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.COOLIFY);
+        when(modes.forRelease(deployment, release)).thenReturn(Optional.of(mode));
         var initial = allocation(InitializationState.UNINITIALIZED, null);
         var initialized = allocation(InitializationState.INITIALIZED, store);
         when(allowances.findForAuthorizedRelease("rel-1")).thenReturn(Optional.of(initial));
@@ -215,6 +221,43 @@ class ProviderUsageReleaseCoordinatorTest {
         assertThat(coordinator.environment(deployment, release)).containsEntry("LOOMAI_PROVIDER_BUDGET_ENABLED", "true");
         verifyNoInteractions(offers, runtime, authority);
         verify(allowances).prepareForAuthorizedRelease("rel-1");
+    }
+
+    @Test void localCustomerKeyUsesRealPreparedLimitsNotAFalseDisabledBudgetOrAnOffer() {
+        release.setProviderType(com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.COOLIFY);
+        when(modes.forRelease(deployment, release)).thenReturn(Optional.of("CUSTOMER_KEY"));
+        var initial = allocation(InitializationState.UNINITIALIZED, null);
+        when(allowances.prepareForAuthorizedRelease("rel-1")).thenReturn(initial);
+        when(allowances.findForAuthorizedRelease("rel-1")).thenReturn(Optional.of(initial));
+        coordinator.prepare(deployment, release);
+        assertThat(coordinator.environment(deployment, release))
+            .containsEntry("LOOMAI_PROVIDER_BUDGET_ENABLED", "true")
+            .containsEntry("LOOMAI_PROVIDER_BUDGET_CREDENTIAL_IDENTITY", "sha256:" + initial.credentialSha256())
+            .hasSize(5);
+        verify(allowances).prepareForAuthorizedRelease("rel-1");
+        verifyNoInteractions(offers, runtime, authority);
+    }
+
+    @Test void localCustomerKeyCannotRunWithoutAnApprovedBudgetOrLoseItsGuardOnContinuation() {
+        release.setProviderType(com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.COOLIFY);
+        when(modes.forRelease(deployment, release)).thenReturn(Optional.of("CUSTOMER_KEY"));
+        when(allowances.findForAuthorizedRelease("rel-1")).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> coordinator.environment(deployment, release)).hasMessage("PROVIDER_USAGE_PREPARED_ALLOCATION_REQUIRED");
+        assertThatThrownBy(() -> coordinator.verifyActive(deployment, version, release)).hasMessage("PROVIDER_USAGE_PREPARED_ALLOCATION_REQUIRED");
+        verifyNoInteractions(offers, runtime, authority);
+    }
+
+    @Test void customerHostedExportRetainsItsSeparateUnfundedContract() {
+        release.setProviderType(com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.CUSTOMER_HOSTED_COMPOSE);
+        when(modes.forRelease(deployment, release)).thenReturn(Optional.of("CUSTOMER_KEY"));
+        coordinator.prepare(deployment, release);
+        coordinator.initializeAndActivate(deployment, version, release);
+        coordinator.verifyActive(deployment, version, release);
+        assertThat(coordinator.environment(deployment, release))
+            .containsExactlyEntriesOf(Map.of("LOOMAI_PROVIDER_BUDGET_ENABLED", "false"));
+        verify(allowances, times(4)).rerankingEnabledForRelease("rel-1");
+        verifyNoMoreInteractions(allowances);
+        verifyNoInteractions(offers, runtime, authority, artifacts);
     }
 
     @Test void missingFundingOnACoreFundedReleaseNeverBecomesTeamAuthorized() {

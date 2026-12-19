@@ -10,6 +10,7 @@ import com.ai.fabric.platform.backend.deployment.model.DraftValidationIssue;
 import com.ai.fabric.platform.backend.deployment.model.DraftValidationResponse;
 import com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistanceAuthorityService;
 import com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistanceCompiler;
+import com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler;
 import com.ai.fabric.platform.backend.marketplace.service.PlatformManagedInferenceEndpointService;
 import com.ai.fabric.platform.backend.marketplace.service.PlatformManagedInferenceServiceService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -194,7 +195,7 @@ public class DeploymentDraftValidationService {
                 marketplaceDatasetNode,
                 issues
             );
-            validateBehavior(behaviorNode, expectedBehaviorType, issues);
+            boolean behaviorValid = validateBehavior(behaviorNode, expectedBehaviorType, issues);
             if (SpecialistAssistanceCompiler.enabled(behaviorNode)) {
                 try {
                     behaviorNode = new SpecialistAssistanceCompiler(objectMapper).compileBehavior(behaviorNode,
@@ -209,6 +210,16 @@ public class DeploymentDraftValidationService {
                         specialistAuthority == null ? null : specialistAuthority.resolveTasks(draft.getDeploymentId(), actionsNode, knowledgeSourceNode));
                 } catch (org.springframework.web.server.ResponseStatusException ex) {
                     issues.add(error("behavior", "MANAGED_TASKS_INVALID", "$.behaviorConfig.managedTasks", ex.getReason()));
+                }
+            }
+            // Business chat uses installed action authority only, never the configuration assistant's native grants.
+            if (behaviorValid && WorkflowAssistanceCompiler.businessChat(behaviorNode)) {
+                try {
+                    var authority = specialistAuthority == null ? null
+                        : specialistAuthority.resolveTasks(draft.getDeploymentId(), actionsNode, knowledgeSourceNode);
+                    new WorkflowAssistanceCompiler(objectMapper).compileBehavior(behaviorNode, authority, providerNode, actionsNode);
+                } catch (org.springframework.web.server.ResponseStatusException ex) {
+                    issues.add(error("behavior", "WORKFLOW_ASSISTANCE_INVALID", "$.behaviorConfig.workflowAssistance", ex.getReason()));
                 }
             }
             validateMarketplaceRequirements(behaviorNode, issues);
@@ -276,9 +287,9 @@ public class DeploymentDraftValidationService {
         }
     }
 
-    private void validateBehavior(JsonNode behaviorNode,
-                                  String expectedBehaviorType,
-                                  List<DraftValidationIssue> issues) {
+    private boolean validateBehavior(JsonNode behaviorNode,
+                                     String expectedBehaviorType,
+                                     List<DraftValidationIssue> issues) {
         String behaviorType = expectedBehaviorType == null || expectedBehaviorType.isBlank()
             ? behaviorNode == null ? "" : behaviorNode.path("type").asText("")
             : expectedBehaviorType;
@@ -294,6 +305,7 @@ public class DeploymentDraftValidationService {
                 validation.message()
             ));
         }
+        return validation.valid();
     }
 
     private ActionValidationSummary validateActions(JsonNode actionsNode, List<DraftValidationIssue> issues) {

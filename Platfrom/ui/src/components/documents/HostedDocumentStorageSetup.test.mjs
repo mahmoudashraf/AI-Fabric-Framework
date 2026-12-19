@@ -20,6 +20,22 @@ const api = await load('../../api/documentStorageApi.ts', {
 })
 const models = await load('./HostedDocumentStorageSetup.tsx', {
   '../../auth/PlatformAuthProvider': {}, '../../api/documentStorageApi': api,
+  './CustomerAwsStorageSetup': { CustomerAwsStorageSetup: () => null },
+})
+
+test('AWS APIs retain owned scope, cancellation and explicit authorization without cloud secrets', async () => {
+  calls.length = 0
+  const signal = new AbortController().signal
+  const create = { name: 'My bucket', accountId: '123456789012', bucket: 'customer-bucket', region: 'eu-north-1', rootPrefix: 'knowledge/', uploadsEnabled: true, operationKey: 'create-aws' }
+  const authorize = { readerRoleArn: 'arn:aws:iam::123456789012:role/reader', uploadRoleArn: 'arn:aws:iam::123456789012:role/uploader', confirmTestWrite: true, operationKey: 'check-aws' }
+  await api.createAwsDocumentStorage('dep/a', create, signal)
+  await api.fetchAwsStorageInstructions('dep/a', 'conn/b', signal)
+  await api.authorizeAwsStorage('dep/a', 'conn/b', authorize, signal)
+  await api.disconnectAwsStorage('dep/a', 'conn/b', { operationKey: 'disconnect-aws' }, signal)
+  assert.deepEqual(calls.map(([path]) => path), ['/api/deployments/dep%2Fa/document-storage/connections/aws', '/api/deployments/dep%2Fa/document-storage/connections/conn%2Fb/aws/instructions', '/api/deployments/dep%2Fa/document-storage/connections/conn%2Fb/aws/authorize', '/api/deployments/dep%2Fa/document-storage/connections/conn%2Fb/aws/disconnect'])
+  assert.ok(calls.every(([, init]) => init.signal === signal))
+  assert.deepEqual(JSON.parse(calls[0][1].body), create); assert.deepEqual(JSON.parse(calls[2][1].body), authorize)
+  assert.equal(calls.some(([, init]) => /secretKey|accessKey|readerToken/.test(init.body ?? '')), false)
 })
 
 test('reads use deployment-scoped, encoded paths and preserve cancellation signals', async () => {

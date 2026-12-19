@@ -1,5 +1,6 @@
 package com.ai.fabric.platform.backend.customerselfservice;
 
+import com.ai.fabric.platform.backend.config.InstallationProperties;
 import com.ai.fabric.platform.backend.customerselfservice.config.CustomerSelfServiceProperties;
 import com.ai.fabric.platform.backend.customerselfservice.model.CustomerOfferContracts.TargetIntent;
 import com.ai.fabric.platform.backend.customerselfservice.model.CustomerSelfServiceException;
@@ -30,6 +31,7 @@ class CustomerTargetPlacementServiceTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private final CustomerReviewedCompositionService composition = mock(CustomerReviewedCompositionService.class);
     private final CustomerPlacementEvidenceRepository evidenceRepository = mock(CustomerPlacementEvidenceRepository.class);
+    private final InstallationProperties installation = mock(InstallationProperties.class);
     private CustomerTargetPlacementService service;
     private DeploymentTargetProfileEntity profile;
     private CoolifyTargetProfileConfig config;
@@ -44,7 +46,7 @@ class CustomerTargetPlacementServiceTest {
                 "stage-server", "46.224.145.148", "host.docker.internal"),
             TargetIntent.CUSTOMER_PRODUCTION, new CustomerSelfServiceProperties.TrustedServer(
                 "prod-server", "46.225.162.106", "host.docker.internal")), 60),
-            resolver, client, composition, CustomerOfferTestFixtures.codec(), evidenceRepository);
+            resolver, client, composition, CustomerOfferTestFixtures.codec(), evidenceRepository, installation);
         profile = CustomerOfferTestFixtures.profile("staging-target", "stage-server");
         config = mock(CoolifyTargetProfileConfig.class);
         when(config.serverUuid()).thenReturn("stage-server");
@@ -124,14 +126,79 @@ class CustomerTargetPlacementServiceTest {
     @Test
     void missingTrustedConfigurationAndSharedServerTrustDeny() {
         service = new CustomerTargetPlacementService(new CustomerSelfServiceProperties(null, 0), resolver, client, composition,
-            CustomerOfferTestFixtures.codec(), evidenceRepository);
+            CustomerOfferTestFixtures.codec(), evidenceRepository, installation);
         assertCode(TRUSTED_PLACEMENT_REQUIRED);
         var trusted = new CustomerSelfServiceProperties.TrustedServer(
             "prod-server", "46.225.162.106", "host.docker.internal");
         service = new CustomerTargetPlacementService(new CustomerSelfServiceProperties(Map.of(
             TargetIntent.CUSTOMER_STAGING, trusted, TargetIntent.CUSTOMER_PRODUCTION, trusted), 60), resolver, client, composition,
-            CustomerOfferTestFixtures.codec(), evidenceRepository);
+            CustomerOfferTestFixtures.codec(), evidenceRepository, installation);
         assertCode(TRUSTED_PLACEMENT_REQUIRED);
+    }
+
+    @Test void selfHostedProbesBothTargetsOnTheSameTrustedHostWithSeparateEvidence() {
+        sharedSelfHosted();
+        var staging = service.probeAndRecord(profile, TargetIntent.CUSTOMER_STAGING);
+        var production = CustomerOfferTestFixtures.profile("production-target", "stage-server");
+        production.setProviderConfigJson("{\"serverUuid\":\"stage-server\",\"destinationUuid\":\"prod-destination\"}");
+        var prodConfig = mock(CoolifyTargetProfileConfig.class);
+        when(prodConfig.serverUuid()).thenReturn("stage-server");
+        when(prodConfig.destinationUuid()).thenReturn("prod-destination");
+        var prodConnection = new CoolifyConnection("https://provider.test", "PRIVATE_TOKEN", prodConfig);
+        when(resolver.requireConnection(production)).thenReturn(prodConnection);
+        when(composition.profileFingerprint(production)).thenReturn("prod-profile-hash");
+        var prodDetails = details.deepCopy().put("destinationUuid", "prod-destination");
+        when(resolver.preflight(production)).thenReturn(new DeploymentProviderPreflightSummary(production.getId(), DeploymentProviderType.COOLIFY,
+            "PASSED", "not exposed", "https://provider.test", "4", List.of("destination_server_matches"), prodDetails, Instant.now().minusSeconds(1)));
+        when(client.getServer(prodConnection, "stage-server")).thenReturn(server);
+
+        service.requireConfiguredPlacement(profile, TargetIntent.CUSTOMER_STAGING);
+        service.requireConfiguredPlacement(production, TargetIntent.CUSTOMER_PRODUCTION);
+        var prod = service.probeAndRecord(production, TargetIntent.CUSTOMER_PRODUCTION);
+        assertThat(prod.getServerUuid()).isEqualTo(staging.getServerUuid());
+        assertThat(prod.getTargetProfileId()).isNotEqualTo(staging.getTargetProfileId());
+        assertThat(prod.getDestinationUuid()).isEqualTo("prod-destination");
+        assertThat(prod.getIntent()).isEqualTo(TargetIntent.CUSTOMER_PRODUCTION);
+        when(evidenceRepository.findById(staging.getId())).thenReturn(Optional.of(staging));
+        when(evidenceRepository.findById(prod.getId())).thenReturn(Optional.of(prod));
+        assertThat(service.requireEvidenceById(production, TargetIntent.CUSTOMER_PRODUCTION, prod.getId())).isEqualTo(prod);
+        assertThatThrownBy(() -> service.requireEvidenceById(production, TargetIntent.CUSTOMER_PRODUCTION, staging.getId()))
+            .isInstanceOfSatisfying(CustomerSelfServiceException.class, ex -> assertThat(ex.code()).isEqualTo(PLACEMENT_DENIED));
+        verify(client).getServer(connection, "stage-server");
+        verify(client).getServer(prodConnection, "stage-server");
+        verify(evidenceRepository, times(2)).saveAndFlush(any());
+    }
+
+    @Test void selfHostedNeverSkipsTrustedConfigurationPreflightOrEvidenceIdentity() {
+        sharedSelfHosted();
+        server.put("ip", "untrusted.internal");
+        assertCode(PLACEMENT_DENIED);
+        server.put("ip", "host.docker.internal");
+        details.put("destinationServerUuid", "untrusted-server");
+        assertCode(PREFLIGHT_REQUIRED);
+        details.put("destinationServerUuid", "stage-server");
+        preflight("PASSED", Instant.now().minusSeconds(120));
+        assertCode(PREFLIGHT_REQUIRED);
+        preflight("PASSED", Instant.now().minusSeconds(1));
+        cached(proof("profile-hash", "stage-server", "46.224.145.148", "destination", Instant.now().minusSeconds(120), Instant.now().minusSeconds(60)));
+        assertCachedCode(PLACEMENT_EVIDENCE_STALE);
+        cached(proof("profile-hash", "stage-server", "46.224.145.148", "foreign-destination", Instant.now().minusSeconds(1), Instant.now().plusSeconds(59)));
+        assertCachedCode(PLACEMENT_DENIED);
+        profile.setActive(false);
+        assertThatThrownBy(() -> service.requireConfiguredPlacement(profile, TargetIntent.CUSTOMER_STAGING))
+            .isInstanceOfSatisfying(CustomerSelfServiceException.class, ex -> assertThat(ex.code()).isEqualTo(PLACEMENT_DENIED));
+        profile.setActive(true);
+        service = new CustomerTargetPlacementService(new CustomerSelfServiceProperties(null, 60), resolver, client, composition,
+            CustomerOfferTestFixtures.codec(), evidenceRepository, installation);
+        assertCode(TRUSTED_PLACEMENT_REQUIRED);
+    }
+
+    private void sharedSelfHosted() {
+        when(installation.selfHosted()).thenReturn(true);
+        var trusted = new CustomerSelfServiceProperties.TrustedServer("stage-server", "46.224.145.148", "host.docker.internal");
+        service = new CustomerTargetPlacementService(new CustomerSelfServiceProperties(Map.of(
+            TargetIntent.CUSTOMER_STAGING, trusted, TargetIntent.CUSTOMER_PRODUCTION, trusted), 60), resolver, client, composition,
+            CustomerOfferTestFixtures.codec(), evidenceRepository, installation);
     }
 
     @Test void cachedAdmissionValidationHasNoProviderCallsAndMissingEvidenceDenies() {

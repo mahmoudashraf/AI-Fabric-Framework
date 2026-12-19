@@ -49,6 +49,7 @@ import { PromptsPage } from './pages/PromptsPage'
 import { RevisionsPage } from './pages/RevisionsPage'
 import { RuntimeArtifactsPage } from './pages/RuntimeArtifactsPage'
 import { InfrastructureMonitoringPage } from './pages/InfrastructureMonitoringPage'
+import { SelfHostedUpdatesPage } from './pages/SelfHostedUpdatesPage'
 import { SecurityPage } from './pages/SecurityPage'
 import { PlatformLoginPage } from './pages/PlatformLoginPage'
 import { PlatformDiagnosticsPage } from './pages/PlatformDiagnosticsPage'
@@ -256,6 +257,8 @@ export default function App() {
               <Route path="/revisions" element={<RevisionsPage />} />
               <Route path="/runtime-artifacts" element={<RuntimeArtifactsPage />} />
               <Route path="/infrastructure/monitoring" element={<InfrastructureMonitoringPage />} />
+              {auth.installation?.mode === 'SELF_HOSTED' && auth.session?.authenticated && auth.session.role === 'PLATFORM_ADMIN' && !auth.session.customerId &&
+                <Route path="/system/updates" element={<SelfHostedUpdatesPage />} />}
               <Route path="/diagnostics" element={<DiagnosticsPage />} />
               <Route path="/platform-diagnostics" element={<PlatformDiagnosticsPage />} />
               <Route path="/users" element={<UsersPage />} />

@@ -1,4 +1,15 @@
 /** Presentation only: the original source remains unchanged for evidence/attachments. */
+const sourceInfrastructureFields = new Set([
+  "deploymentid", "releaseid", "customerid", "tenantid", "targetprofileid", "datasetid",
+  "knowledgesourcehandleref", "knowledgesourceadaptertype", "knowledgesourceid", "knowledgesourcetype",
+  "queriedvectorspace", "vectorspace", "retrievalscores",
+]);
+
+export function sourceMetadataEntries(metadata: Record<string, unknown>): [string, unknown][] {
+  return Object.entries(metadata).filter(([key]) => !key.startsWith("_")
+    && !sourceInfrastructureFields.has(key.replace(/[-_]/g, "").toLowerCase()));
+}
+
 export function structuredSourceContent(content: string): object | null {
   try {
     const value: unknown = JSON.parse(content);

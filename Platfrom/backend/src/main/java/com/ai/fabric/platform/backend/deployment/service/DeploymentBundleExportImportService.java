@@ -1162,6 +1162,16 @@ public class DeploymentBundleExportImportService {
         if (importMode == ImportMode.SEALED_CLONE && !bundle.hasNonNull("secretEnvelope")) {
             blocking.add("BUNDLE_SEALED_SECRET_ENVELOPE_MISSING");
         }
+        if (importMode != ImportMode.RESTORE_IN_PLACE) {
+            if ("managed-configuration-assistant".equals(manifest.path("deployment").path("templateId").asText())) {
+                blocking.add("Build with AI cannot be cloned. Use the managed installation and restore its configuration in place.");
+            }
+            String strategy = text(manifest.path("activeDraft").path("configs").path("provider"), "vectorStrategy");
+            String mode = vectorProvisioningMode(bundle);
+            if (strategy != null && mode != null && !ManagedDeploymentProfileCatalog.supportsVectorProvisioningMode(strategy, mode)) {
+                blocking.add("The exported search provider does not support its configured provisioning mode.");
+            }
+        }
         if (importMode == ImportMode.RESTORE_IN_PLACE) {
             if (!StringUtils.hasText(targetDeploymentId)) {
                 blocking.add("IMPORT_RESTORE_TARGET_REQUIRED");
@@ -1355,7 +1365,7 @@ public class DeploymentBundleExportImportService {
             environment,
             deployment.path("templateId").asText(),
             curatedModuleId(bundle),
-            vectorProvisioningMode(bundle),
+            cloneTemplateMode(bundle),
             customerId,
             tenantId,
             deployment.path("behaviorType").asText()
@@ -2442,6 +2452,22 @@ public class DeploymentBundleExportImportService {
             bundle.path("manifest").path("activeDraft").path("configs").path("provider").path("curatedModuleId").asText(null),
             "default"
         );
+    }
+
+    private String cloneTemplateMode(JsonNode bundle) {
+        String mode = vectorProvisioningMode(bundle);
+        JsonNode manifest = bundle.path("manifest");
+        if (mode == null || text(manifest.path("activeDraft").path("configs").path("provider"), "vectorStrategy") == null) {
+            return mode;
+        }
+        // A Brain may have switched search providers since creation. Seed only the
+        // temporary template; copyConfigsFromBundle restores the validated provider unchanged.
+        String templateId = text(manifest.path("deployment"), "templateId");
+        return deploymentService.listTemplates().stream()
+            .filter(template -> template.id().equals(templateId))
+            .filter(template -> !ManagedDeploymentProfileCatalog.supportsVectorProvisioningMode(template.vectorStrategy(), mode))
+            .map(template -> ManagedDeploymentProfileCatalog.defaultVectorProvisioningMode(template.vectorStrategy(), false))
+            .findFirst().orElse(mode);
     }
 
     private String vectorProvisioningMode(JsonNode bundle) {

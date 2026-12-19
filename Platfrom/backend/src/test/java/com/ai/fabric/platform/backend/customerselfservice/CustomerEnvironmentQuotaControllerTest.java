@@ -67,6 +67,31 @@ class CustomerEnvironmentQuotaControllerTest {
         verify(access).requireStaffAdmin();
     }
 
+    @Test void unlimitedSummaryContainsExplicitNullsAndIgnoresClientMode() throws Exception {
+        when(quotas.summary("owner")).thenReturn(new CustomerEnvironmentQuotaService.Summary("owner",null,3,null,List.of()));
+        mvc.perform(get(MINE).param("installationMode","SAAS").with(user("owner").roles("CUSTOMER_ADMIN")))
+            .andExpect(status().isOk()).andExpect(content().json("{\"customerId\":\"owner\",\"limit\":null,\"used\":3,\"available\":null,\"environments\":[]}", true));
+        verify(quotas).summary("owner");
+    }
+
+    @Test void onlyStaffAdminCanExplicitlyRequestUnlimited() throws Exception {
+        when(quotas.updateLimit("owner",null,"Remove local ceiling")).thenReturn(new CustomerEnvironmentQuotaService.Summary("owner",null,0,null,List.of()));
+        mvc.perform(put(STAFF).with(user("owner").roles("CUSTOMER_ADMIN")).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"limit\":null,\"reason\":\"Remove local ceiling\"}")).andExpect(status().isForbidden());
+        verifyNoInteractions(quotas);
+        mvc.perform(put(STAFF).with(user("admin").roles("PLATFORM_ADMIN")).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"limit\":null,\"reason\":\"Remove local ceiling\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.limit").value(org.hamcrest.Matchers.nullValue()));
+        verify(access).requireStaffAdmin();
+        verify(quotas).updateLimit("owner",null,"Remove local ceiling");
+    }
+
+    @Test void omittedLimitNeverSilentlyRemovesAnAllowance() throws Exception {
+        mvc.perform(put(STAFF).with(user("admin").roles("PLATFORM_ADMIN")).contentType(MediaType.APPLICATION_JSON)
+            .content("{\"reason\":\"Missing limit\"}")).andExpect(status().isBadRequest());
+        verifyNoInteractions(quotas);
+    }
+
     @org.springframework.boot.test.context.TestConfiguration
     @EnableWebMvc @EnableWebSecurity @EnableMethodSecurity
     static class Config {

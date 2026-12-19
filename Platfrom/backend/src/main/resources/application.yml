@@ -58,6 +58,10 @@ platform:
   stage: bootstrap
   current-phase: phase-21-public-provisioning-api
   document-storage:
+    customer-aws:
+      enabled: ${LOOMAI_CUSTOMER_AWS_STORAGE_ENABLED:false}
+      principal-arn: ${LOOMAI_CUSTOMER_AWS_PRINCIPAL_ARN:}
+      reader-base-url: ${LOOMAI_CUSTOMER_AWS_READER_BASE_URL:}
     hosted:
       enabled: ${LOOMAI_DOCUMENT_STORAGE_ENABLED:false}
       region: ${LOOMAI_DOCUMENT_STORAGE_REGION:eu-north-1}
@@ -69,7 +73,7 @@ platform:
       reader-permissions-boundary-arn: ${LOOMAI_DOCUMENT_STORAGE_READER_PERMISSIONS_BOUNDARY_ARN:}
       max-object-bytes: 20971520
   ai-fabric:
-    framework-version: ${AI_FABRIC_FRAMEWORK_VERSION:0.8.72}
+    framework-version: ${AI_FABRIC_FRAMEWORK_VERSION:0.8.75}
     executor-rag-similarity-threshold: ${PLATFORM_EXECUTOR_RAG_SIMILARITY_THRESHOLD:0.5}
   bootstrap:
     sample-enabled: ${PLATFORM_BOOTSTRAP_SAMPLE_ENABLED:false}
@@ -193,6 +197,7 @@ platform:
     allow-insecure-http: ${PLATFORM_DEPLOYMENT_OPERATIONS_ALLOW_INSECURE_HTTP:false}
     provider-usage-mode: ${PLATFORM_DEPLOYMENT_PROVIDER_USAGE_MODE:FUNDED}
     team-authorized-targets: ${PLATFORM_DEPLOYMENT_TEAM_AUTHORIZED_TARGETS:}
+    funded-deployment-targets: ${PLATFORM_DEPLOYMENT_FUNDED_DEPLOYMENT_TARGETS:}
   customer-self-service:
     trusted-servers:
       CUSTOMER_STAGING:

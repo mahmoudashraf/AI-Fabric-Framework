@@ -19,7 +19,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 /** Real application graph, migration/validation and security chain; never calls an external MCP or model. */
 @SpringBootTest(properties = {
     "spring.datasource.url=jdbc:h2:mem:platform-mcp-application;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE",
-    "spring.flyway.target=120.35", "platform.bootstrap.sample-enabled=false", "platform.auth.bootstrap-admin-enabled=false",
+    "platform.bootstrap.sample-enabled=false", "platform.auth.bootstrap-admin-enabled=false",
     "platform.auth.enabled=true", "platform.mcp.encryption-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
     "platform.mcp.callback-url=https://api.loomai.example/api/mcp/oauth/callback",
     "platform.mcp.console-base-url=https://console.loomai.example",

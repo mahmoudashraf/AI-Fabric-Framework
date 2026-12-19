@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/ui/card";
 
 import type { Document } from "@/types";
 import { formatFieldName } from "@/utils";
-import { sourceContentPreview, sourceScoreLabel } from "@/sourcePresentation";
+import { sourceContentPreview, sourceScoreLabel, sourceMetadataEntries } from "@/sourcePresentation";
 import { getWidgetConfig } from "@/config";
 import { isEnhancedWorkspaceStyle } from "@/stylePresets";
 
@@ -203,7 +203,7 @@ export function DocumentsView({
                     {doc.metadata && (
                       <div className="mt-3 pt-3 border-t border-blue-200">
                         <div className="flex flex-wrap gap-1.5">
-                          {Object.entries(doc.metadata)
+                          {sourceMetadataEntries(doc.metadata)
                             .filter(
                               ([key]) =>
                                 !key.startsWith("_") &&

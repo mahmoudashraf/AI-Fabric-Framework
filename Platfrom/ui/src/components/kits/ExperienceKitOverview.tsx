@@ -50,6 +50,7 @@ function KitReadinessDetails({ checks }: { checks: AIWorkspaceReadinessCheck[] }
 }
 
 function KitOverviewData({ customerId, kit, refresh }: { customerId: string; kit: ExperienceKitSummary; refresh: () => Promise<unknown> }) {
+  const selfHosted = usePlatformAuth().installation?.mode === 'SELF_HOSTED'
   const [selected, setSelected] = useState<'deployment' | 'engage' | 'desk' | null>('engage')
   const [inspectorRequest, setInspectorRequest] = useState(0)
   const inspectorId = useId()
@@ -76,7 +77,7 @@ function KitOverviewData({ customerId, kit, refresh }: { customerId: string; kit
   const latestAttempt = kitLatestAttempt(kit, releases.data ?? [])
   const desk = useQuery({ queryKey: ['experience-kits', customerId, 'desk', kit.deploymentId, release?.targetProfileId, release?.id],
     queryFn: () => fetchDeploymentDesk({ deploymentId: kit.deploymentId, targetProfileId: release!.targetProfileId!, releaseId: release!.id }),
-    enabled: Boolean(release?.targetProfileId), retry: false })
+    enabled: !selfHosted && Boolean(release?.targetProfileId), retry: false })
   const primary = kit.workspace
   const supportExperience = kit.kitCode === 'ai-support-experience'
   const developer = stagingOnly(kit.deploymentPolicy)
@@ -94,10 +95,10 @@ function KitOverviewData({ customerId, kit, refresh }: { customerId: string; kit
   const knowledgePath = brainPath(kit.deploymentId, 'knowledge', release?.targetProfileId)
   const integrationPath = brainPath(kit.deploymentId, 'knowledge/connections', release?.targetProfileId)
   const revisionPath = brainPath(kit.deploymentId, 'updates', release?.targetProfileId)
-  const refreshAll = () => { void refresh(); void portfolio.refetch(); void releases.refetch(); if (release?.targetProfileId) void desk.refetch() }
+  const refreshAll = () => { void refresh(); void portfolio.refetch(); void releases.refetch(); if (!selfHosted && release?.targetProfileId) void desk.refetch() }
   const pending = portfolio.isFetching || releases.isFetching
   const activeUrl = primary?.status === 'ACTIVE' ? safeKitExternalUrl(primary.appUrl) : null
-  const deskPortal = desk.data?.status === 'ENABLED' ? safeKitExternalUrl(desk.data.portalUrl) : null
+  const deskPortal = !selfHosted && desk.data?.status === 'ENABLED' ? safeKitExternalUrl(desk.data.portalUrl) : null
   return <div className={`ek-overview${selected ? ' ek-overview-inspecting' : ''}`}>
     <div className="ek-overview-main"><Link to="/kits" className="ek-breadcrumb">My kits <span>/</span> {kit.name}</Link>
       <div className="ek-section-heading ek-overview-heading"><div><div className="ek-title-status"><h1>{kit.name}</h1><span className={`ek-badge${allReady ? ' ek-badge-mint' : ' ek-badge-amber'}`}>{missingChannel ? 'Setup needed' : allActive ? 'Live' : allReady ? 'Ready to go live' : 'Not live yet'}</span></div>
@@ -129,14 +130,15 @@ function KitOverviewData({ customerId, kit, refresh }: { customerId: string; kit
             {kit.installationId ? <Link to={kitEditorPath(kit)}>Configure workspace <ArrowForwardRounded /></Link>
               : <Link to="/ai-workspaces">Open Engage apps <ArrowForwardRounded /></Link>}</div>
         </article><ArrowForwardRounded className="ek-resource-arrow" />
-        <article className={`ek-product-resource${selected === 'desk' ? ' ek-resource-selected' : ''}`}><button type="button" onClick={event => inspectProduct('desk', event.currentTarget)} aria-label="Inspect human support" aria-controls={inspectorId} aria-expanded={selected === 'desk'}>
+        <article className={`ek-product-resource${selected === 'desk' ? ' ek-resource-selected' : ''}`}>
+          {selfHosted ? <div className="ek-resource-body"><h2>Human support</h2><p>LoomAI Desk is not available on this installation.</p></div> : <><button type="button" onClick={event => inspectProduct('desk', event.currentTarget)} aria-label="Inspect human support" aria-controls={inspectorId} aria-expanded={selected === 'desk'}>
           <KitMark product="desk" large /><div><h2>{supportExperience ? 'Request tracking & team' : 'Human support'}</h2><p>LoomAI Desk</p></div></button>
           <div className="ek-resource-body"><span className={`ek-inline-status${desk.data?.status === 'ENABLED' ? ' ek-mint' : ' ek-amber'}`}><i />
             {supportExperience ? kit.ticketingEnabled ? 'Request tracking requested' : kit.humanSupportEnabled ? 'Human support requested' : 'Optional'
               : desk.isError ? 'Status unavailable' : desk.data?.status === 'ENABLED' ? 'Desk connected' : kit.humanSupportEnabled ? 'Setup requested' : 'Optional'}</span>
             <p>{supportExperience ? `Request tracking ${kit.ticketingEnabled ? 'requested' : 'off'}. Human support is separate.` : 'A person when your customers need one'}</p>
             {supportExperience ? <button type="button" className="ek-text-button" onClick={event => inspectProduct('desk', event.currentTarget)} aria-controls={inspectorId} aria-expanded={selected === 'desk'}>Configure support <ArrowForwardRounded /></button>
-              : <Link to={deskPath}>Add your support team <ArrowForwardRounded /></Link>}</div>
+              : <Link to={deskPath}>Add your support team <ArrowForwardRounded /></Link>}</div></>}
         </article>
       </div>
       <div className="ek-resource-bands"><Link to={knowledgePath}><DescriptionOutlined /><span><strong>Your business information</strong><small>The approved documents your assistant can use</small></span><b>Manage documents</b><ArrowForwardRounded /></Link>
@@ -174,7 +176,7 @@ function KitOverviewData({ customerId, kit, refresh }: { customerId: string; kit
         </section>)}
         <section className="ek-inspector-section"><h3>Your AI assistant</h3><Link className="ek-connected-deployment" to={deploymentPath}><KitMark product="platform" /><div><strong>{deployment?.name ?? kit.deploymentId}</strong><small>{release ? 'Connected version' : 'Setup saved, not live yet'}</small></div><ArrowForwardRounded /></Link></section>
         {primary && appearance && <section className="ek-inspector-section"><h3>Customer preview</h3><KitWorkspacePreview compact packCode={primary.experiencePackCode} configuration={primary.configuration}
-          workspaceName={primary.displayName} brandColor={appearance.brandColor} humanSupportEnabled={kit.humanSupportEnabled} ticketingEnabled={kit.ticketingEnabled} />
+          workspaceName={primary.displayName} brandColor={appearance.brandColor} humanSupportEnabled={!selfHosted && kit.humanSupportEnabled} ticketingEnabled={!selfHosted && kit.ticketingEnabled} />
           <Button component={Link} to={kitEditorPath(kit, true)} endIcon={<OpenInNewRounded />}>See your customer experience</Button></section>}
         {activeUrl && <Button component="a" href={activeUrl} target="_blank" rel="noopener noreferrer" startIcon={<OpenInNewRounded />}>Open active app</Button>}
       </> : selected === 'deployment' ? <>
@@ -189,7 +191,7 @@ function KitOverviewData({ customerId, kit, refresh }: { customerId: string; kit
             {!developer && <Button component={Link} to={`/deployments?${new URLSearchParams({ view: 'setup', deploymentId: kit.deploymentId, step: 'production' })}`}>Review go-live</Button>}
             <Button component={Link} to={revisionPath}>Versions & updates</Button>
           </Stack></section>
-      </> : <>
+      </> : selfHosted ? <Alert severity="info">LoomAI Desk is not available on this installation.</Alert> : <>
         {supportExperience && channels.map(channel => channel.app && <KitSupportSpaceSetup key={`${channel.app.installationId}:${channel.app.rowVersion}:${channel.app.releaseId}`}
           customerId={customerId} kit={kit} app={channel.app} releases={releases.data ?? []} onConfigured={() => void refresh()} />)}
         <section className="ek-inspector-section"><h3>Your support team</h3><p>Human support setup is {kit.humanSupportEnabled ? 'requested' : 'not requested'} for this kit.</p>

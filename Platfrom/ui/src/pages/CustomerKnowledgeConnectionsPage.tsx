@@ -7,13 +7,23 @@ import OpenInNewOutlined from '@mui/icons-material/OpenInNewOutlined'
 import { fetchDeploymentDesk, enableDeploymentDesk, type DeploymentTargetReference } from '../api/platformApi'
 import { safeCustomerAppUrl } from '../components/customer/customerResourceModels'
 import { CustomerBrainTaskRedirect } from '../brain/CustomerBrainTaskRedirect'
+import { usePlatformAuth } from '../auth/PlatformAuthProvider'
 
 // Legacy entry points are navigation adapters, not a second set of editors.
 export function CustomerKnowledgeConnectionsPage({ mode: _mode }: { mode: 'knowledge' | 'connections' | 'human' }) {
   return <CustomerBrainTaskRedirect />
 }
 
-export function CustomerDeskActivation({ target, onReady, onBusyChange }: { target: DeploymentTargetReference; onReady: (releaseId: string) => void; onBusyChange?: (busy: boolean) => void }) {
+type CustomerDeskActivationProps = { target: DeploymentTargetReference; onReady: (releaseId: string) => void; onBusyChange?: (busy: boolean) => void }
+
+export function CustomerDeskActivation(props: CustomerDeskActivationProps) {
+  const { installation } = usePlatformAuth()
+  return installation?.mode === 'SELF_HOSTED'
+    ? <Alert severity="info">LoomAI Desk is not available on this installation.</Alert>
+    : <HostedCustomerDeskActivation {...props} />
+}
+
+function HostedCustomerDeskActivation({ target, onReady, onBusyChange }: CustomerDeskActivationProps) {
   const queryClient = useQueryClient()
   const [enableReviews, setEnableReviews] = useState(false)
   const key = ['deployment-desk', target.deploymentId, target.targetProfileId, target.releaseId]

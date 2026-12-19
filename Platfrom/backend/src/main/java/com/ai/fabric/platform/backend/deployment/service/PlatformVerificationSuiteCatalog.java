@@ -153,7 +153,7 @@ public class PlatformVerificationSuiteCatalog {
                     "SCRIPT_VERIFICATION",
                     PlatformVerificationSuiteScriptContextService.SCRIPT_COOLIFY_PROVIDER_VERIFICATION,
                     true,
-                    "Verify Coolify API tokens and live host health before Platform-managed product-service checks."
+                    "Verify staging Coolify access and host health before Platform-managed product-service checks."
                 ),
                 new PlatformVerificationSuiteStageDefinitionSummary(
                     "marketplace-install-flow",
@@ -387,7 +387,7 @@ public class PlatformVerificationSuiteCatalog {
         return new PlatformVerificationSuiteDefinitionSummary(
             COOLIFY_PROVIDER_VERIFICATION_SUITE_KEY,
             "Coolify provider verification",
-            "Standalone Coolify provider verification for staging and production API health plus optional disposable staging application lifecycle smoke.",
+            "Verify staging Coolify access and availability without production credentials.",
             false,
             List.of(
                 new PlatformVerificationSuiteStageDefinitionSummary(
@@ -396,7 +396,7 @@ public class PlatformVerificationSuiteCatalog {
                     "SCRIPT_VERIFICATION",
                     PlatformVerificationSuiteScriptContextService.SCRIPT_COOLIFY_PROVIDER_VERIFICATION,
                     true,
-                    "Verify Coolify API tokens, live host health/version, application listing, and optional staging create/start/log/delete flow."
+                    "Check the staging controller version and application inventory."
                 )
             )
         );

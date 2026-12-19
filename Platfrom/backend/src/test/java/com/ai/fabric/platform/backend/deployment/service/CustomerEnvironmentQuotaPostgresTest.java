@@ -28,5 +28,14 @@ class CustomerEnvironmentQuotaPostgresTest extends CustomerEnvironmentQuotaTest 
         assertThat(jdbc.queryForObject("SELECT infrastructure_environment_limit FROM quota_migration.platform_customers WHERE id='post-quota'", Integer.class)).isEqualTo(2);
         assertThatThrownBy(() -> jdbc.update("UPDATE quota_migration.platform_customers SET infrastructure_environment_limit=-1 WHERE id='post-quota'"))
             .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        config.target("251").load().migrate();
+        assertThat(jdbc.queryForObject("SELECT infrastructure_environment_limit FROM quota_migration.platform_customers WHERE id='pre-quota'", Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT self_hosted_environment_limit FROM quota_migration.platform_customers WHERE id='pre-quota'", Integer.class)).isNull();
+        jdbc.update("UPDATE quota_migration.platform_customers SET self_hosted_environment_limit=1001 WHERE id='pre-quota'");
+        assertThat(jdbc.queryForObject("SELECT self_hosted_environment_limit FROM quota_migration.platform_customers WHERE id='pre-quota'", Integer.class)).isEqualTo(1001);
+        assertThatThrownBy(() -> jdbc.update("UPDATE quota_migration.platform_customers SET self_hosted_environment_limit=-1 WHERE id='pre-quota'"))
+            .isInstanceOf(org.springframework.dao.DataIntegrityViolationException.class);
+        jdbc.update("UPDATE quota_migration.platform_customers SET self_hosted_environment_limit=null WHERE id='pre-quota'");
+        assertThat(jdbc.queryForObject("SELECT self_hosted_environment_limit FROM quota_migration.platform_customers WHERE id='pre-quota'", Integer.class)).isNull();
     }
 }

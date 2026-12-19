@@ -62,6 +62,126 @@ import static org.mockito.Mockito.when;
 
 class DeploymentReleaseVerificationServiceTest {
 
+    @Test
+    void publishedAuthoringWorkflowExpectsNativeToolsWithoutYamlProvenanceOrConnectorRoutes() throws Exception {
+        var service = releaseVerificationService(runtimePrivateSecrets(), mock(DeploymentArtifactService.class));
+        var version = runtimeOnlyImageVersion();
+        addPublishedAuthoringWorkflow(version, "configuration:author");
+        String publishedBehavior = version.getBehaviorConfigJson();
+        Object expected = ReflectionTestUtils.invokeMethod(service, "buildExpectations",
+            deployment("https://runtime.example", null), version, runtimeOnlyImageRelease(), artifactBundle(), null);
+        var nativeNames = new java.util.LinkedHashSet<>(com.ai.fabric.platform.backend.assistant.AuthoringNativeCapabilities.READS);
+        nativeNames.addAll(com.ai.fabric.platform.backend.assistant.AuthoringNativeCapabilities.WRITES);
+        assertThat((Set<?>) ReflectionTestUtils.invokeMethod(expected, "expectedActionNames")).isEqualTo(nativeNames);
+        for (String field : List.of("expectedRoutingActions", "expectedActionNamesWithProvenance", "expectedActionNamesWithPresentationHints",
+            "expectedActionNamesWithBuiltInModuleMappings", "expectedActionNamesWithBuiltInCardMappings"))
+            assertThat((Set<?>) ReflectionTestUtils.invokeMethod(expected, field)).as(field).isEmpty();
+        assertThat(version.getActionsArtifactYaml()).isEqualTo("actions: []");
+        assertThat(version.getBehaviorConfigJson()).isEqualTo(publishedBehavior);
+    }
+
+    @Test
+    void authoringNativeExpectationsRequireVerifiedPublishedBundleAndExplicitAuthoringScope() throws Exception {
+        var service = releaseVerificationService(runtimePrivateSecrets(), mock(DeploymentArtifactService.class));
+        var version = runtimeOnlyImageVersion();
+        addPublishedAuthoringWorkflow(version, "customer:read");
+        Object expected = ReflectionTestUtils.invokeMethod(service, "buildExpectations",
+            deployment("https://runtime.example", null), version, runtimeOnlyImageRelease(), artifactBundle(), null);
+        assertThat((Set<?>) ReflectionTestUtils.invokeMethod(expected, "expectedActionNames")).isEmpty();
+        addPublishedAuthoringWorkflow(version, "configuration:author");
+        var tampered = (ObjectNode) objectMapper.readTree(version.getBehaviorConfigJson());
+        ((ObjectNode) tampered.path("workflowAssistance")).put("contentHash", "sha256:invalid");
+        version.setBehaviorConfigJson(tampered.toString());
+        assertThatThrownBy(() -> ReflectionTestUtils.invokeMethod(service, "buildExpectations",
+            deployment("https://runtime.example", null), version, runtimeOnlyImageRelease(), artifactBundle(), null))
+            .hasMessageContaining("published workflow bundle is invalid");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"exact", "missing", "extra"})
+    void runtimeReadbackRequiresExactPublishedNativeAuthoringCatalogue(String variant) throws Exception {
+        var service = releaseVerificationService(runtimePrivateSecrets(), mock(DeploymentArtifactService.class));
+        var version = version();
+        addPublishedAuthoringWorkflow(version, "configuration:author");
+        var artifacts = artifactBundle();
+        Object expected = ReflectionTestUtils.invokeMethod(service, "buildExpectations",
+            deployment("https://runtime.example", null), version, release(), artifacts, null);
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        registerRuntimeHandlers(server, artifacts); server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            var headers = Map.of(RuntimePrivateAccessSupport.TRUSTED_BACKEND_API_KEY_HEADER, "trusted-backend-secret",
+                RuntimePrivateAccessSupport.PRIVATE_AUTHORIZATION_HEADER, "Bearer rpa1.fixture");
+            Object overviewProbe = ReflectionTestUtils.invokeMethod(service, "probeJson", base, "/api/admin/overview", headers);
+            Object actionsProbe = ReflectionTestUtils.invokeMethod(service, "probeJson", base, "/api/admin/actions/overview", headers);
+            ObjectNode overview = ReflectionTestUtils.invokeMethod(overviewProbe, "body");
+            ObjectNode actions = ReflectionTestUtils.invokeMethod(actionsProbe, "body");
+            overview.withObject("/runtimeMigrations").set("appliedMigrationIds",
+                objectMapper.valueToTree(ReflectionTestUtils.invokeMethod(expected, "expectedRuntimeMigrationIds")));
+            var names = new java.util.LinkedHashSet<>(com.ai.fabric.platform.backend.assistant.AuthoringNativeCapabilities.READS);
+            names.addAll(com.ai.fabric.platform.backend.assistant.AuthoringNativeCapabilities.WRITES);
+            if ("missing".equals(variant)) names.remove("authoring_update_draft");
+            if ("extra".equals(variant)) names.add("authoring_unpublished_extra");
+            names.forEach(name -> actions.withArray("actions").addObject().put("name", name));
+            int count = actions.path("actions").size();
+            overview.put("actionsCount", count); actions.put("count", count);
+            var checks = objectMapper.createArrayNode();
+            ReflectionTestUtils.invokeMethod(service, "validateRuntimeOverview", checks, overviewProbe, expected);
+            ReflectionTestUtils.invokeMethod(service, "validateRuntimeActions", checks, actionsProbe, expected);
+            for (String name : List.of("runtime_config_matches_expected", "runtime_actions_match_expected")) {
+                var check = StreamSupport.stream(checks.spliterator(), false).filter(item -> name.equals(item.path("name").asText())).findFirst().orElseThrow();
+                assertThat(check.path("status").asText()).as(name).isEqualTo("exact".equals(variant) ? "PASSED" : "FAILED");
+            }
+            var metadata = StreamSupport.stream(checks.spliterator(), false)
+                .filter(item -> "runtime_action_metadata_matches_expected".equals(item.path("name").asText())).findFirst().orElseThrow();
+            assertThat(metadata.path("status").asText()).isEqualTo("PASSED");
+        } finally { server.stop(0); }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void workflowOverviewRequiresIndexDiagnosticsOnlyForPublishedEntityTypes(boolean entitiesConfigured) throws Exception {
+        var service = releaseVerificationService(runtimePrivateSecrets(), mock(DeploymentArtifactService.class));
+        var version = version();
+        addPublishedAuthoringWorkflow(version, "configuration:author");
+        if (!entitiesConfigured) version.setEntityConfigJson("{\"ai-entities\":{}}");
+        var artifacts = artifactBundle();
+        Object expected = ReflectionTestUtils.invokeMethod(service, "buildExpectations",
+            deployment("https://runtime.example", null), version, release(), artifacts, null);
+        HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
+        registerRuntimeHandlers(server, artifacts); server.start();
+        try {
+            Object probe = ReflectionTestUtils.invokeMethod(service, "probeJson", "http://127.0.0.1:" + server.getAddress().getPort(),
+                "/api/admin/overview", Map.of(RuntimePrivateAccessSupport.TRUSTED_BACKEND_API_KEY_HEADER, "trusted-backend-secret",
+                    RuntimePrivateAccessSupport.PRIVATE_AUTHORIZATION_HEADER, "Bearer rpa1.fixture"));
+            ObjectNode overview = ReflectionTestUtils.invokeMethod(probe, "body");
+            overview.put("actionsCount", 8);
+            overview.set("supportedEntityTypes", objectMapper.valueToTree(ReflectionTestUtils.invokeMethod(expected, "expectedEntityTypes")));
+            overview.withObject("/runtimeMigrations").set("appliedMigrationIds",
+                objectMapper.valueToTree(ReflectionTestUtils.invokeMethod(expected, "expectedRuntimeMigrationIds")));
+            overview.withObject("/aifabricEntities").put("available", false).withObject("/queue").put("ready", false);
+            var checks = objectMapper.createArrayNode();
+            ReflectionTestUtils.invokeMethod(service, "validateRuntimeOverview", checks, probe, expected);
+            var config = StreamSupport.stream(checks.spliterator(), false)
+                .filter(item -> "runtime_config_matches_expected".equals(item.path("name").asText())).findFirst().orElseThrow();
+            assertThat(config.path("status").asText()).isEqualTo(entitiesConfigured ? "FAILED" : "PASSED");
+            assertThat(config.path("details").path("aiFabricEntityDiagnosticsAvailable").asBoolean()).isFalse();
+            assertThat(config.path("details").path("indexingQueueReady").asBoolean()).isFalse();
+        } finally { server.stop(0); }
+    }
+
+    private void addPublishedAuthoringWorkflow(DeploymentVersionEntity version, String scope) throws Exception {
+        var authority = new com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistanceCompiler.Authority(
+            com.ai.fabric.platform.backend.assistant.AuthoringNativeCapabilities.READS.stream().collect(Collectors.toMap(name -> name, name -> Set.of(scope))),
+            Set.of(), com.ai.fabric.platform.backend.assistant.AuthoringNativeCapabilities.WRITES.stream().collect(Collectors.toMap(name -> name, name -> Set.of(scope))));
+        var compiled = new com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler(objectMapper).compileBehavior(
+            new com.ai.fabric.platform.backend.assistant.ConfigurationAssistantTemplate(objectMapper).behavior(), authority);
+        var behavior = version.getBehaviorConfigJson() == null || version.getBehaviorConfigJson().isBlank()
+            ? objectMapper.createObjectNode() : (ObjectNode) objectMapper.readTree(version.getBehaviorConfigJson());
+        behavior.set("workflowAssistance", compiled.path("workflowAssistance"));
+        version.setBehaviorConfigJson(behavior.toString());
+    }
+
     @Test void autonomousRuntimeAddsOnlyTheNativeSearchToolToExpectedActions() throws Exception {
         var service = releaseVerificationService(runtimePrivateSecrets(), mock(DeploymentArtifactService.class));
         var version = version();

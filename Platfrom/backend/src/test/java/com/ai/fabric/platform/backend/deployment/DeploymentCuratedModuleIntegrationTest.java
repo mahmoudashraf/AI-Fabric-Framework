@@ -9,6 +9,7 @@ import com.ai.fabric.platform.backend.deployment.service.DeploymentService;
 import com.ai.fabric.platform.backend.security.PlatformTestSecurity;
 import com.ai.fabric.platform.backend.vectorization.repository.VectorizationPlanRepository;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.BooleanNode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -125,7 +126,9 @@ class DeploymentCuratedModuleIntegrationTest {
         assertThat(draft.promptConfig().path("ragMaxDocumentsUsedForContext").asInt()).isEqualTo(8);
         assertThat(draft.promptConfig().path("ragMaxContextChars").asInt()).isEqualTo(8000);
         assertThat(draft.promptConfig().has("ragSimilarityThreshold")).isFalse();
-        assertThat(draft.securityConfig().path("authzMode").asText()).isEqualTo("REMOTE_HTTP");
+        assertThat(draft.securityConfig().path("authzMode").asText()).isEqualTo("ALLOW_VERIFIED");
+        assertThat(draft.securityConfig().path("targetScopedAuthorityEnabled")).isEqualTo(BooleanNode.TRUE);
+        assertThat(draft.securityConfig().path("publicRuntimeBootstrapEnabled")).isEqualTo(BooleanNode.FALSE);
         assertThat(draft.securityConfig().path("connectorApiKeyEnabled").asBoolean()).isTrue();
         assertThat(providerConfig.path("embeddingProvider").asText()).isEqualTo("openai");
         assertThat(providerConfig.path("curatedModuleId").asText()).isEqualTo("default");

@@ -54,6 +54,18 @@ class AuthoringBrainBindingServiceTest {
         assertThatThrownBy(() -> service.resolve("ACTIONS")).hasMessageContaining("MANAGED_BRAIN_UNAVAILABLE");
         verifyNoInteractions(authority);
     }
+    @Test void localPublishedEndpointIsUnavailableUntilTheActualReleaseAndVerificationBothPass() {
+        when(endpoints.runtimeBaseUrl(release)).thenReturn("http://local-assistant-runtime:8097");
+        release.setStatus("PROVISIONING");
+        assertThatThrownBy(() -> service.resolve("ACTIONS")).hasMessageContaining("MANAGED_BRAIN_UNAVAILABLE");
+        release.setStatus("APPLIED_VERIFIED"); release.setVerificationStatus("PENDING");
+        assertThatThrownBy(() -> service.resolve("ACTIONS")).hasMessageContaining("MANAGED_BRAIN_UNAVAILABLE");
+        verifyNoInteractions(authority);
+        release.setVerificationStatus("PASSED");
+        assertThat(service.resolve("ACTIONS").runtimeUrl()).isEqualTo("http://local-assistant-runtime:8097");
+        assertThat(properties.getRuntimeUrl()).isEmpty();
+        verify(authority).requireReleaseUnchangedForProvisioning(brain, version, release);
+    }
     @Test void disabledUnpublishedOrChangedAuthorityCannotBeUsed() {
         properties.setConfiguredBrainEnabled(false);
         assertThatThrownBy(() -> service.resolve("ACTIONS")).hasMessageContaining("UNAVAILABLE");

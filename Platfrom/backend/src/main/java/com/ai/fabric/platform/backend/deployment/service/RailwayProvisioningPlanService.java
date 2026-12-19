@@ -406,6 +406,16 @@ public class RailwayProvisioningPlanService {
         boolean specialistAssistanceEnabled = SpecialistAssistanceCompiler.enabled(behaviorConfig);
         boolean managedTasksEnabled = com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler.enabled(behaviorConfig);
         boolean workflowsEnabled = com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.enabled(behaviorConfig);
+        boolean worker = com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(behaviorConfig);
+        if (worker && customerHosted) throw new IllegalStateException("External workers require managed target authority.");
+        if (worker) {
+            runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_ASYNC_REPOSITORY", "JDBC"));
+            runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_ASYNC_INITIALIZE_SCHEMA", "false"));
+        } else {
+            // Provider updates are upserts. Retiring a worker must clear both credential slots.
+            runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKER_EVENT_SECRET", ""));
+            runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKER_DELIVERY_SECRET", ""));
+        }
         boolean structuredBehavior = "AGENTIC_SPECIALIST_TEAM".equals(deploymentBehaviorType)
             || "SMART_BRAIN".equals(deploymentBehaviorType) || specialistAssistanceEnabled;
         runtimeEnv.add(new RailwayEnvVarSummary(
@@ -487,6 +497,7 @@ public class RailwayProvisioningPlanService {
                 profile.path("writeActions").forEach(value -> allowedActions.add(value.asText()));
             }
             runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_CAPABILITIES_REGISTERED_VECTOR_SPACES", String.join(",", spaces)));
+            if (worker) allowedActions.add(com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.PROPOSAL);
             runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_CAPABILITIES_ALLOWED_ACTIONS", String.join(",", allowedActions)));
         }
         boolean deploymentKnowledgeSpecialistEnabled = !"SMART_BRAIN".equals(deploymentBehaviorType);
@@ -746,7 +757,7 @@ public class RailwayProvisioningPlanService {
             runtimeEnv.add(new RailwayEnvVarSummary("AI_SERVICE_FEATURES_ENABLE_EMBEDDINGS", "true"));
             addOpenAiEnv(runtimeEnv, deployment, providerConfig, "openai", "openai",
                 resolveVectorDimensions(entityConfig, "openai", "lucene"), true);
-            addPurposeSpecificLlmEnv(runtimeEnv, providerConfig);
+            addPurposeSpecificLlmEnv(runtimeEnv, deployment, providerConfig, true);
         } else {
             addRuntimeProviderEnv(runtimeEnv, deployment, providerConfig, entityConfig);
         }
@@ -770,7 +781,8 @@ public class RailwayProvisioningPlanService {
         addRuntimeDecisionRecovery(runtimeEnv, providerConfig);
         DeploymentConversationalAutonomyConfig.environment(providerConfig)
             .forEach((key, value) -> runtimeEnv.add(new RailwayEnvVarSummary(key, value)));
-        addRuntimeReadActionResolutionEnv(runtimeEnv, actionsConfig, behaviorConfig);
+        addRuntimeReadActionResolutionEnv(runtimeEnv,
+            com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.runtimeCatalogue(behaviorConfig, actionsConfig), behaviorConfig);
         addRuntimeRetrievalVectorSpaceAllowlistEnv(
             runtimeEnv,
             providerConfig,
@@ -1170,7 +1182,7 @@ public class RailwayProvisioningPlanService {
         addAzureEnv(runtimeEnv, deployment, providerConfig, llmProvider, embeddingProvider);
         addCohereEnv(runtimeEnv, deployment, providerConfig, llmProvider, embeddingProvider);
         addGeminiEnv(runtimeEnv, deployment, providerConfig, llmProvider, embeddingProvider, vectorDimensions);
-        addPurposeSpecificLlmEnv(runtimeEnv, providerConfig);
+        addPurposeSpecificLlmEnv(runtimeEnv, deployment, providerConfig, false);
         addOnnxEnv(runtimeEnv, providerConfig, embeddingProvider);
         addVectorBackendEnv(runtimeEnv, deployment, providerConfig, vectorStrategy, vectorDimensions);
     }
@@ -1255,17 +1267,23 @@ public class RailwayProvisioningPlanService {
             requireDocumentSecret(secretKey + "_ENDPOINT");
             requireDocumentSecret(secretKey + "_REGION");
             requireDocumentSecret(secretKey + "_BUCKET");
-            requireDocumentSecret(secretKey + "_ACCESS_KEY");
-            requireDocumentSecret(secretKey + "_SECRET_KEY");
+            boolean roleReader="AWS_ROLE_BROKER".equals(safeBinding.path("credentialsMode").asText());
+            if(!roleReader){requireDocumentSecret(secretKey + "_ACCESS_KEY");requireDocumentSecret(secretKey + "_SECRET_KEY");}
             runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_ENDPOINT", "${secret:" + secretKey + "_ENDPOINT}"));
             runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_REGION", "${secret:" + secretKey + "_REGION}"));
             runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_BUCKET", "${secret:" + secretKey + "_BUCKET}"));
             if (platformSecretService.isSecretPresent(secretKey + "_PREFIX")) {
                 runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_PREFIX", "${secret:" + secretKey + "_PREFIX}"));
             }
-            runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_ACCESS_KEY", "${secret:" + secretKey + "_ACCESS_KEY}"));
-            runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_SECRET_KEY", "${secret:" + secretKey + "_SECRET_KEY}"));
-            if (platformSecretService.isSecretPresent(secretKey + "_SESSION_TOKEN")) {
+            if(roleReader){
+                requireDocumentSecret(secretKey+"_READER_URL");requireDocumentSecret(secretKey+"_READER_TOKEN");
+                runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_READER_URL","${secret:"+secretKey+"_READER_URL}"));
+                runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_READER_TOKEN","${secret:"+secretKey+"_READER_TOKEN}"));
+            }else{
+                runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_ACCESS_KEY", "${secret:" + secretKey + "_ACCESS_KEY}"));
+                runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_SECRET_KEY", "${secret:" + secretKey + "_SECRET_KEY}"));
+            }
+            if (!roleReader && platformSecretService.isSecretPresent(secretKey + "_SESSION_TOKEN")) {
                 runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_DOCUMENTS_S3_SESSION_TOKEN", "${secret:" + secretKey + "_SESSION_TOKEN}"));
             }
             runtimeEnv.add(new RailwayEnvVarSummary(
@@ -2030,7 +2048,8 @@ public class RailwayProvisioningPlanService {
         return trimmed.isEmpty() ? null : trimmed;
     }
 
-    private void addPurposeSpecificLlmEnv(List<RailwayEnvVarSummary> runtimeEnv, JsonNode providerConfig) {
+    private void addPurposeSpecificLlmEnv(List<RailwayEnvVarSummary> runtimeEnv, DeploymentEntity deployment,
+                                        JsonNode providerConfig, boolean customerHosted) {
         String orchestrationProvider = ManagedDeploymentProfileCatalog.orchestrationLlmProvider(providerConfig);
         addOptionalEnv(runtimeEnv, "AI_PROVIDERS_ORCHESTRATION_LLM_PROVIDER", orchestrationProvider);
         addOptionalEnv(runtimeEnv, "AI_PROVIDERS_ORCHESTRATION_MODEL", ManagedDeploymentProfileCatalog.orchestrationModel(providerConfig));
@@ -2044,9 +2063,11 @@ public class RailwayProvisioningPlanService {
         addOptionalEnv(runtimeEnv, "AI_PROVIDERS_ORCHESTRATION_API_VERSION", ManagedDeploymentProfileCatalog.orchestrationApiVersion(providerConfig));
         addPurposeScopedSecretEnv(
             runtimeEnv,
+            deployment,
             "AI_PROVIDERS_ORCHESTRATION_API_KEY",
             ManagedDeploymentProfileCatalog.orchestrationApiKeySecretRef(providerConfig),
-            ManagedDeploymentProfileCatalog.secretNameForLlmProvider(orchestrationProvider)
+            ManagedDeploymentProfileCatalog.secretNameForLlmProvider(orchestrationProvider),
+            customerHosted
         );
 
         String generationProvider = ManagedDeploymentProfileCatalog.generationLlmProvider(providerConfig);
@@ -2062,9 +2083,11 @@ public class RailwayProvisioningPlanService {
         addOptionalEnv(runtimeEnv, "AI_PROVIDERS_GENERATION_API_VERSION", ManagedDeploymentProfileCatalog.generationApiVersion(providerConfig));
         addPurposeScopedSecretEnv(
             runtimeEnv,
+            deployment,
             "AI_PROVIDERS_GENERATION_API_KEY",
             ManagedDeploymentProfileCatalog.generationApiKeySecretRef(providerConfig),
-            ManagedDeploymentProfileCatalog.secretNameForLlmProvider(generationProvider)
+            ManagedDeploymentProfileCatalog.secretNameForLlmProvider(generationProvider),
+            customerHosted
         );
         addOptionalEnv(runtimeEnv, "AI_PROVIDERS_EMBEDDING_ENDPOINT_PROFILE", ManagedDeploymentProfileCatalog.embeddingEndpointProfile(providerConfig));
         addOptionalEnv(runtimeEnv, "AI_PROVIDERS_EMBEDDING_MANAGED_SERVICE_REF", ManagedDeploymentProfileCatalog.embeddingManagedServiceRef(providerConfig));
@@ -2074,9 +2097,11 @@ public class RailwayProvisioningPlanService {
         addOptionalEnv(runtimeEnv, "AI_PROVIDERS_EMBEDDING_API_VERSION", ManagedDeploymentProfileCatalog.embeddingApiVersion(providerConfig));
         addPurposeScopedSecretEnv(
             runtimeEnv,
+            deployment,
             "AI_PROVIDERS_EMBEDDING_API_KEY",
             ManagedDeploymentProfileCatalog.embeddingApiKeySecretRef(providerConfig),
-            ManagedDeploymentProfileCatalog.secretNameForEmbeddingProvider(ManagedDeploymentProfileCatalog.resolveEmbeddingProvider(providerConfig))
+            ManagedDeploymentProfileCatalog.secretNameForEmbeddingProvider(ManagedDeploymentProfileCatalog.resolveEmbeddingProvider(providerConfig)),
+            customerHosted
         );
     }
 
@@ -2105,16 +2130,26 @@ public class RailwayProvisioningPlanService {
     }
 
     private void addPurposeScopedSecretEnv(List<RailwayEnvVarSummary> runtimeEnv,
+                                           DeploymentEntity deployment,
                                            String envName,
                                            String directSecretRef,
-                                           String fallbackSecretName) {
+                                           String fallbackSecretName,
+                                           boolean customerHosted) {
         String direct = trimToNull(directSecretRef);
         if (hasText(direct)) {
             runtimeEnv.add(new RailwayEnvVarSummary(envName, "${secret:" + direct + "}"));
             return;
         }
         if (hasText(fallbackSecretName)) {
-            runtimeEnv.add(new RailwayEnvVarSummary(envName, "${secret:" + fallbackSecretName + "}"));
+            String selectedName = fallbackSecretName;
+            if (!customerHosted) {
+                var resolved = deploymentProviderSecretResolutionService.resolve(deployment.getId(), fallbackSecretName, null);
+                if (resolved.resolved()) selectedName = resolved.primarySecretName();
+                else if (resolved.summary() != null && "REQUIRE_OVERRIDE".equals(resolved.summary().bindingMode()))
+                    throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED,
+                        "Required deployment provider credential is unavailable for " + fallbackSecretName + ".");
+            }
+            runtimeEnv.add(new RailwayEnvVarSummary(envName, "${secret:" + selectedName + "}"));
         }
     }
 

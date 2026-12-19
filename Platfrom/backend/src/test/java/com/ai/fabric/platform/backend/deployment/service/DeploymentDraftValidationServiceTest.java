@@ -1,12 +1,18 @@
 package com.ai.fabric.platform.backend.deployment.service;
 
+import com.ai.fabric.platform.backend.deployment.behavior.DeploymentBehaviorCatalogService;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentDraftEntity;
+import com.ai.fabric.platform.backend.deployment.entityconfig.EntityConfigContractService;
 import com.ai.fabric.platform.backend.deployment.model.DraftValidationResponse;
+import com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistanceAuthorityService;
 import com.ai.fabric.platform.backend.marketplace.entity.PlatformManagedInferenceEndpointEntity;
+import com.ai.fabric.platform.backend.marketplace.repository.DeploymentMarketplacePluginInstallRepository;
+import com.ai.fabric.platform.backend.marketplace.repository.MarketplacePluginVersionRepository;
 import com.ai.fabric.platform.backend.marketplace.service.PlatformManagedInferenceEndpointService;
 import com.ai.fabric.platform.backend.marketplace.service.PlatformManagedInferenceServiceService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -232,6 +238,66 @@ class DeploymentDraftValidationServiceTest {
         ((com.fasterxml.jackson.databind.node.ObjectNode) behavior.at("/managedTasks/tasks/0")).putArray("readActions").add("uninstalled_read");
         draft.setBehaviorConfigJson(behavior.toString());
         assertThat(service.validate(draft).issues()).extracting("code").contains("MANAGED_TASKS_INVALID");
+    }
+
+    @Test
+    void conversationTeamDraftRequiresDefaultAutonomyAndInstalledActionsWithoutChangingTheDraft() throws Exception {
+        var mapper = new ObjectMapper();
+        var authority = new SpecialistAssistanceAuthorityService(mock(DeploymentMarketplacePluginInstallRepository.class),
+            mock(MarketplacePluginVersionRepository.class), mapper);
+        var validator = new DeploymentDraftValidationService(mapper, null, null, new EntityConfigContractService(mapper),
+            new DeploymentBehaviorCatalogService(mapper), authority);
+        var draft = actionAccessModeDraft();
+        var behavior = (ObjectNode) mapper.readTree(draft.getBehaviorConfigJson());
+        behavior.set("workflowAssistance", mapper.readTree("""
+            {"enabled":true,"entryPoint":"BUSINESS_CHAT","managerMode":"DELEGATE_ONLY","defaultProfileId":"manager",
+             "taskBindings":[],"policy":{"maxActionSteps":8,"maxWriteSteps":2,"maxModelCalls":12,"maxCorrections":3,"deadlineSeconds":30},
+             "goal":{"enabled":true,"maxElapsedSeconds":120,"continuationDelaySeconds":0,"maxConsecutiveNoProgress":8,"maxConsecutivePlannerFailures":4},
+             "profiles":[
+               {"id":"manager","name":"Manager","purpose":"Delegate","instructions":"Delegate.","delegatedProfiles":["reader"],"readActions":[],"writeActions":[]},
+               {"id":"reader","name":"Reader","purpose":"Read","instructions":"Read.","readActions":["service_capability"],"writeActions":[]}]}
+            """));
+        draft.setBehaviorConfigJson(behavior.toString());
+        var provider = (ObjectNode) mapper.readTree(draft.getProviderConfigJson());
+        var autonomy = provider.putObject("conversationalAutonomy").put("enabled", true);
+        draft.setProviderConfigJson(provider.toString());
+        assertThat(validator.validate(draft).publishReady()).isTrue();
+        assertThat(draft.getBehaviorConfigJson()).isEqualTo(behavior.toString());
+
+        autonomy.put("defaultEnabled", false);
+        draft.setProviderConfigJson(provider.toString());
+        var invalid = validator.validate(draft);
+        assertThat(invalid.publishReady()).isFalse();
+        assertThat(invalid.issues()).anySatisfy(issue -> {
+            assertThat(issue.code()).isEqualTo("WORKFLOW_ASSISTANCE_INVALID");
+            assertThat(issue.path()).isEqualTo("$.behaviorConfig.workflowAssistance");
+            assertThat(issue.message()).contains("by default");
+        });
+        assertThat(draft.getProviderConfigJson()).isEqualTo(provider.toString());
+
+        autonomy.put("defaultEnabled", true);
+        draft.setProviderConfigJson(provider.toString());
+        ((ObjectNode) behavior.at("/workflowAssistance/profiles/1")).putArray("writeActions").add("uninstalled_write");
+        draft.setBehaviorConfigJson(behavior.toString());
+        assertThat(validator.validate(draft).issues()).anySatisfy(issue -> {
+            assertThat(issue.severity()).isEqualTo("ERROR");
+            assertThat(issue.code()).isEqualTo("WORKFLOW_ASSISTANCE_INVALID");
+            assertThat(issue.message()).contains("unconfigured WRITE");
+        });
+    }
+
+    @Test
+    void defaultOffRemainsValidWithoutAnEnabledConversationTeam() throws Exception {
+        var mapper = new ObjectMapper();
+        var draft = actionAccessModeDraft();
+        var provider = (ObjectNode) mapper.readTree(draft.getProviderConfigJson());
+        provider.putObject("conversationalAutonomy").put("enabled", true).put("defaultEnabled", false);
+        draft.setProviderConfigJson(provider.toString());
+        assertThat(service.validate(draft).publishReady()).isTrue();
+        var behavior = (ObjectNode) mapper.readTree(draft.getBehaviorConfigJson());
+        behavior.putObject("workflowAssistance").put("entryPoint", "BUSINESS_CHAT").put("enabled", false);
+        draft.setBehaviorConfigJson(behavior.toString());
+        assertThat(service.validate(draft).publishReady()).isTrue();
     }
 
     @Test
