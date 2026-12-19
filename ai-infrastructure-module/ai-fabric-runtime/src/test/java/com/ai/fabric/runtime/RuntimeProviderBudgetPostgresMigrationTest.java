@@ -52,7 +52,7 @@ class RuntimeProviderBudgetPostgresMigrationTest {
         var before = ledger.read(approval.id(), scope);
         var bindingBefore = service.readStore().binding();
         flyway.migrate();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("30");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("31");
         assertThat(ledger.read(approval.id(), scope)).isEqualTo(before);
         assertThat(service.readStore().binding()).isEqualTo(bindingBefore);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_budget_validity_extension", Long.class)).isZero();
@@ -107,7 +107,7 @@ class RuntimeProviderBudgetPostgresMigrationTest {
         var before = tables.stream().map(table -> jdbc.queryForList("SELECT * FROM " + table)).toList();
         var upgraded = Flyway.configure().dataSource(source).schemas(schema).defaultSchema(schema).locations("classpath:db/runtime-migration").load();
         upgraded.migrate(); upgraded.validate();
-        assertThat(upgraded.info().current().getVersion().getVersion()).isEqualTo("30");
+        assertThat(upgraded.info().current().getVersion().getVersion()).isEqualTo("31");
         // Compare every original column; migration adds only immutable original-limit copies and an empty receipt table.
         for (int i = 0; i < tables.size(); i++) {
             var after = jdbc.queryForList("SELECT * FROM " + tables.get(i));
@@ -153,7 +153,8 @@ class RuntimeProviderBudgetPostgresMigrationTest {
         var tables = java.util.List.of("provider_budget_approval", "provider_budget_attempt", "provider_budget_chat_ingress",
             "provider_budget_top_up", "provider_budget_validity_extension", "runtime_provider_budget_binding");
         var before = tables.stream().map(table -> jdbc.queryForList("SELECT * FROM " + table)).toList();
-        var upgraded = Flyway.configure().dataSource(source).schemas(schema).defaultSchema(schema).locations("classpath:db/runtime-migration").load();
+        var upgraded = Flyway.configure().dataSource(source).schemas(schema).defaultSchema(schema)
+            .locations("classpath:db/runtime-migration").target("30").load();
         assertThat(upgraded.migrate().migrationsExecuted).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM runtime_provider_budget_pricing_amendment", Integer.class)).isZero();
         var command = new RuntimeBudgetPricingAmendment.Command(1, "astra-owner-review", approval.id(), binding.storeUuid(), binding.runtimeFingerprint(),
@@ -163,5 +164,13 @@ class RuntimeProviderBudgetPostgresMigrationTest {
         var reloaded = new RuntimeBudgetBindingService(new RuntimeBudgetConfiguration(true, scope, "tenant"), ledger, source, clock);
         assertThat(reloaded.amendPricing(command)).isEqualTo(receipt);
         assertThat(reloaded.pricingAmendment()).contains(receipt); upgraded.validate();
+
+        var current = Flyway.configure().dataSource(source).schemas(schema).defaultSchema(schema)
+            .locations("classpath:db/runtime-migration").load();
+        assertThat(current.migrate().migrationsExecuted).isEqualTo(1);
+        current.validate();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM loomai_worker_run", Integer.class)).isZero();
+        assertThat(reloaded.pricingAmendment()).contains(receipt);
+        for (int i = 0; i < tables.size(); i++) assertThat(jdbc.queryForList("SELECT * FROM " + tables.get(i))).isEqualTo(before.get(i));
     }
 }
