@@ -236,6 +236,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
         var s = journal.edit(ref, row -> {
             live(row);
             identify(row, claim.invocationId());
+            row.remove("coverageResume");
             row.put("segmentWake", row.path("wake").asInt()).put("lease", claim.leaseOwner()).put("status", "RUNNING");
             return row;
         });
@@ -258,6 +259,17 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
             if (result.status() == AIExecutionStatus.SUCCEEDED && !complete(s)) throw new SecurityException("WORKER_INCOMPLETE");
             s.put("consumed", s.path("segmentWake").asInt());
             schedule(s);
+            // A signed completion overtook this decision. Replan under a fresh lease before
+            // exposing its question. The same terminal sequence cannot trigger a second resume.
+            if (result.status() == AIExecutionStatus.PAUSED && result.failure() == null
+                && result.diagnostics().get("workflow") instanceof Map<?,?> workflow
+                && "NEEDS_INPUT".equals(workflow.get("state")) && !s.has("inputRequestId")
+                && s.has("jobId") && !s.has("pending") && !s.has("gapUntil")
+                && "completed".equals(s.path("remoteState").asText())
+                && s.has("terminalSequence") && s.get("terminalSequence").equals(s.get("through"))
+                && s.get("terminalSequence").equals(s.get("wake")) && s.path("wake").asInt() > s.path("consumed").asInt()) {
+                s.put("coverageResume", true);
+            }
             if (result.status() != AIExecutionStatus.WAITING_EXTERNAL) return false;
             if (s.path("wake").asInt() > s.path("consumed").asInt()) return true;
             if (!needsManagerDecision(s,binding)) return false;
@@ -281,6 +293,10 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
             pinned(s);
             identify(s, handle.invocationId());
             if (s.has("outcome")) return null;
+            if (handle.status() == ExecutionHandleStatus.PAUSED && s.has("coverageResume")) {
+                schedule(s);
+                return null;
+            }
             s.put("status", handle.status().name());
             if (handle.status() == ExecutionHandleStatus.WAITING_FOR_INPUT || handle.status() == ExecutionHandleStatus.PAUSED) {
                 if (!s.has("inputRequestId") && snapshot.result() != null) {
@@ -449,15 +465,20 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
                     finally { if (cleanupAllowed(s)) cleanup(ref, now); }
                 }
                 else if (s.path("deadline").asLong() > System.currentTimeMillis()) {
-                    try { channel.authorize(s); }
+                    try {
+                        if (s.has("coverageResume")) reauthorize(s);
+                        else channel.authorize(s);
+                    }
                     catch (ResponseStatusException blocked) {
                         if (blocked.getStatusCode() == FORBIDDEN)
                             journal.edit(ref, row -> row.put("stop", "GRANT_REVOKED").put("due", 0));
                         throw blocked;
                     }
-                    if (s.path("resume").asBoolean() && gateway.controlGoal(run, GoalExecutionControl.RESUME, trusted(s)))
+                    if (s.has("coverageResume")) gateway.controlGoal(run, GoalExecutionControl.RESUME, trusted(s));
+                    else if (s.path("resume").asBoolean() && gateway.controlGoal(run, GoalExecutionControl.RESUME, trusted(s)))
                         journal.edit(ref, row -> row.remove("resume"));
-                    if (s.path("wake").asInt() > s.path("consumed").asInt() || s.has("gapUntil") && !s.has("gapRequested")) {
+                    if (!s.has("coverageResume") && (s.path("wake").asInt() > s.path("consumed").asInt()
+                        || s.has("gapUntil") && !s.has("gapRequested"))) {
                         if (gateway.wakeExternal(run, trusted(s)) && s.has("gapUntil"))
                             journal.edit(ref, row -> row.put("gapRequested", true));
                     }

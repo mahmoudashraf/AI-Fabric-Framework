@@ -446,6 +446,65 @@ class WorkerJourneyTest {
         });
     }
 
+    private void askDuringReview(int segment, Runnable arrival) {
+        var claim = new GoalExecutionClaim("run",goal.get().authorityReference(),"lease-" + segment,deadline,1,false,true);
+        when(record.status()).thenReturn(ExecutionHandleStatus.RUNNING);
+        when(record.leaseOwner()).thenReturn(claim.leaseOwner());
+        var result = runtime.executeSegment(claim,goal.get().request(),request -> {
+            arrival.run();
+            return new AIExecutionResult<>("run",specialist,AIExecutionStatus.PAUSED,null,List.of(),
+                Map.of("workflow",Map.of("state","NEEDS_INPUT","questions",List.of("Which scope?"))),
+                null,Instant.now(),Instant.now());
+        });
+        assertThat(runtime.beforeExternalCommit(claim,result)).isFalse();
+        when(record.status()).thenReturn(ExecutionHandleStatus.PAUSED);
+        runtime.executionUpdated(new ExecutionSnapshot(new ExecutionHandle("run",ExecutionDurability.values()[0],
+            ExecutionHandleStatus.PAUSED,deadline,deadline,null),result),claim.authorityReference());
+    }
+
+    @Test void completionDuringPlanningResumesOnceWithoutInventingAnOwnerReply() {
+        withStartedWorker(() -> {
+            remoteStart(true);
+            runtime.event(event(1,"observation"));
+            var terminal = event(2,"completed");
+            askDuringReview(2, () -> runtime.event(terminal));
+            assertThat(runtime.view("run",null).has("questions")).isFalse();
+            runtime.stop();
+            runtime = open();
+            when(gateway.controlGoal(eq("run"),eq(GoalExecutionControl.RESUME),any())).thenReturn(true);
+            tick();
+            var ref = goal.get().authorityReference();
+            assertThat(runtime.journal.read(ref).has("input")).isFalse();
+            // No new completion: even an identical question must now reach the owner.
+            askDuringReview(3, () -> runtime.event(terminal));
+            assertThat(runtime.view("run",null).at("/questions/0").asText()).isEqualTo("Which scope?");
+            tick();
+            verify(gateway).controlGoal(eq("run"),eq(GoalExecutionControl.RESUME),any());
+            verify(gateway).submitGoal(any());
+        });
+    }
+
+    @Test void terminalWithSequenceGapDoesNotOverrideAnOwnerQuestion() {
+        withStartedWorker(() -> {
+            remoteStart(true);
+            askDuringReview(2, () -> runtime.event(event(2,"completed")));
+            tick();
+            assertThat(runtime.view("run",null).has("inputRequestId")).isTrue();
+            verify(gateway,never()).controlGoal(any(),eq(GoalExecutionControl.RESUME),any());
+        });
+    }
+
+    @Test void cancellationFencesInternalCoverageResume() {
+        withStartedWorker(() -> {
+            remoteStart(true);
+            askDuringReview(2, () -> runtime.event(event(1,"completed")));
+            cancel();
+            tick();
+            verify(gateway,never()).controlGoal(any(),eq(GoalExecutionControl.RESUME),any());
+            verify(gateway).controlGoal(eq("run"),eq(GoalExecutionControl.CANCEL),any());
+        });
+    }
+
     @Test void finalReceiptIsReadOnceBeforePlanningWithoutAnotherModelDecision() {
         terminalReview(1,true,session -> {
             assertThat(session.directiveContext()).containsEntry("coverageReconciled",true);
