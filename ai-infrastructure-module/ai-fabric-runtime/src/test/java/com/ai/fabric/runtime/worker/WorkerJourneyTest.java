@@ -641,6 +641,65 @@ class WorkerJourneyTest {
         });
     }
 
+    @Test void duplicateWhileWorkerIsBusyCannotConsumeTheNextDecisionEvenAcrossRestart() {
+        withStartedWorker(() -> {
+            remoteStart(true);
+            runtime.event(decision(1,"run:step:1"));
+            var params = Map.<String,Object>of("instruction","Check details","evidenceRefs",List.of("e1"));
+            segment(2,false,AIExecutionStatus.WAITING_EXTERNAL,session -> {
+                assertThat(session.directiveContext()).containsEntry("managerDecisionRequired",true);
+                session.execute("steer",ActionAccessMode.WRITE_ONLY,params,action(2),(id,args) -> reply(args,"applied",2));
+                assertThat(session.directiveContext()).containsEntry("awaitingSteerResult",true).containsEntry("steers",1);
+                var duplicate = session.execute("steer",ActionAccessMode.WRITE_ONLY,params,action(3),
+                    (id,args) -> { throw new AssertionError("duplicate sent to worker"); });
+                assertThat(duplicate.getData().toMap()).containsEntry("committed",false);
+                assertThat(session.directiveContext()).containsEntry("steers",1);
+            });
+            runtime.stop();
+            runtime = open();
+            segment(3,true,AIExecutionStatus.WAITING_EXTERNAL,session -> {
+                assertThat(session.directiveContext()).containsEntry("awaitingSteerResult",true);
+                runtime.event(decision(2,"run:step:1"));
+                assertThat(session.directiveContext()).containsEntry("awaitingSteerResult",true);
+                runtime.event(decision(3,"run:step:2"));
+                var stale = session.execute("steer",ActionAccessMode.WRITE_ONLY,params,action(4),
+                    (id,args) -> { throw new AssertionError("answered an unseen decision"); });
+                assertThat(stale.isSuccess()).isFalse();
+            });
+            segment(4,false,AIExecutionStatus.WAITING_EXTERNAL,session -> {
+                assertThat(session.directiveContext()).containsEntry("managerDecisionRequired",true).containsEntry("steers",1);
+                session.execute("steer",ActionAccessMode.WRITE_ONLY,
+                    Map.of("instruction","Check the remaining topic","evidenceRefs",List.of("e1")),action(5),
+                    (id,args) -> reply(args,"applied",3));
+                assertThat(session.directiveContext()).containsEntry("appliedSteers",2);
+            });
+            assertThat(runtime.journal.read(goal.get().authorityReference()).path("receipts").size()).isEqualTo(3);
+        });
+    }
+
+    @Test void summaryAloneGetsOneReviewReminderNotAnAutomaticWrite() {
+        withStartedWorker(() -> {
+            remoteStart(true);
+            runtime.event(decision(1,"run:step:1"));
+            segment(2,false,AIExecutionStatus.WAITING_EXTERNAL,session -> {
+                session.directiveContext();
+                session.execute("steer",ActionAccessMode.WRITE_ONLY,Map.of("instruction","More detail","evidenceRefs",List.of("e1")),
+                    action(2),(id,args) -> reply(args,"applied",2));
+            });
+            runtime.event(event(2,"observation"));
+            runtime.event(event(3,"completed"));
+            segment(3,false,AIExecutionStatus.SUCCEEDED,session -> {
+                session.execute("status",ActionAccessMode.READ,Map.of(),action(3),(id,args) -> reply(args,"completed",2));
+                assertThat(session.directiveContext().get("instructions").toString()).contains("worker_record_proposal");
+                assertThat(session.validateCompletion(null).detail()).contains("worker_record_proposal");
+                assertThat(session.validateCompletion(null)).isNull();
+                assertThat(runtime.journal.read(goal.get().authorityReference()).path("proposals").isEmpty()).isTrue();
+                session.propose(Map.of("status","provisional","summary","Review the evidence","evidenceRefs",List.of("e1")),action(4));
+                assertThat(session.directiveContext()).doesNotContainKey("beforeCompletion");
+            });
+        });
+    }
+
     @Test void repeatedWaitStopsVisiblyRatherThanLoopingOrSpendingAnotherStart() {
         withStartedWorker(() -> {
             remoteStart(true);
