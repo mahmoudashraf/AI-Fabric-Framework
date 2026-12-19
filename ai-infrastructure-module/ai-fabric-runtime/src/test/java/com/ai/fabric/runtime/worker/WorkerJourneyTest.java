@@ -10,6 +10,8 @@ import ai.fabric.intent.orchestration.OrchestrationContextMetadataKeys;
 import ai.fabric.intent.orchestration.capability.EffectiveCapabilityProfile;
 import ai.fabric.intent.orchestration.pipeline.steps.OrchestrationPolicyResolutionStep;
 import ai.fabric.intent.orchestration.workflow.WorkflowExecution;
+import ai.fabric.intent.orchestration.workflow.WorkflowAllowance;
+import ai.fabric.intent.orchestration.workflow.WorkflowModelCallScope;
 import com.ai.fabric.budget.ProviderBudgetLedger.*;
 import com.ai.fabric.runtime.auth.*;
 import com.ai.fabric.runtime.budget.*;
@@ -409,6 +411,59 @@ class WorkerJourneyTest {
             assertThat(bound.checkpoints().externalGoal()).isTrue();
             assertThat(bound.authority().externalWaitingAllowed()).isFalse();
         }));
+    }
+
+    private void terminalReview(int revision, boolean allowed, Consumer<WorkerSession> check) {
+        withStartedWorker(() -> {
+            remoteStart(true);
+            runtime.event(event(1,"observation"));
+            runtime.event(event(2,"observation"));
+            runtime.event(event(3,"completed"));
+            var reads = new ArrayList<String>();
+            cleanupTools((action, args) -> {
+                reads.add(action);
+                assertThat(args).containsEntry("fromSequence",4);
+                return reply(args,"completed",revision);
+            });
+            segment(2,false,AIExecutionStatus.PAUSED,session -> {
+                var request = goal.get().request();
+                var definition = specialists.requireRegistered(specialist).definition();
+                when(definition.executionProfile().workflowPolicy().goalMode()).thenReturn(true);
+                when(definition.executionProfile().requestedCapabilities().requestableReadActions())
+                    .thenReturn(allowed ? Set.of("status") : Set.of());
+                when(record.invocationId()).thenReturn("run");
+                when(record.requestFingerprint()).thenReturn(runtime.security.canonicalHash(request.input()));
+                session.bind("run", definition, request, mock(OrchestrationContext.class));
+                var allowance = mock(WorkflowAllowance.class);
+                try (var ignored = WorkflowModelCallScope.open(allowance)) {
+                    check.accept(session);
+                }
+                verify(allowance, times(allowed ? 1 : 0)).action(false);
+                verify(allowance, never()).action(true);
+                assertThat(reads).isEqualTo(allowed ? List.of("status") : List.of());
+            });
+        });
+    }
+
+    @Test void finalReceiptIsReadOnceBeforePlanningWithoutAnotherModelDecision() {
+        terminalReview(1,true,session -> {
+            assertThat(session.directiveContext()).containsEntry("coverageReconciled",true);
+            assertThat(session.directiveContext()).doesNotContainKey("beforeCompletion");
+            assertThat(session.validateCompletion(null)).isNull();
+        });
+    }
+
+    @Test void staleReceiptCannotConfirmCoverageOrTriggerRepeatedAutomaticReads() {
+        terminalReview(0,true,session -> {
+            assertThat(session.directiveContext()).containsEntry("coverageReconciled",false);
+            assertThat(session.directiveContext()).containsKey("beforeCompletion");
+            assertThat(session.validateCompletion(null)).isNotNull();
+        });
+    }
+
+    @Test void missingReadPermissionPreventsAutomaticDispatch() {
+        terminalReview(1,false,session ->
+            assertThatThrownBy(session::directiveContext).isInstanceOf(SecurityException.class));
     }
 
     @Test void directiveIncludesMidSegmentDetailsWithoutConsumingTheirWake() {

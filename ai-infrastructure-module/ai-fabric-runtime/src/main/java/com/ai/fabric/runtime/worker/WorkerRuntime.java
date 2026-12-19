@@ -30,8 +30,8 @@ import static com.ai.fabric.runtime.worker.WorkerEvents.*;
 public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadiness {
     private static final ThreadLocal<WorkerSession> ACTIVE = new ThreadLocal<>();
     private static final int CLEANUP_ATTEMPTS = 6;
-    private final ObjectProvider<OrchestrationPolicyResolutionStep> policies;
-    private final ObjectProvider<SpecialistCapabilityResolver> capabilities;
+    final ObjectProvider<OrchestrationPolicyResolutionStep> policies;
+    final ObjectProvider<SpecialistCapabilityResolver> capabilities;
     private final ObjectProvider<AIExecutionGateway> gateways;
     private final ObjectProvider<RuntimeBudgetBindingService> budgets;
     private final ObjectProvider<RuntimeBudgetTurnScopes> turns;
@@ -406,7 +406,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
             var session = new WorkerSession(this, ref, claim, actions.getObject(), registries.getObject());
             ACTIVE.set(session);
             try (var ignored = RuntimeMcpCallScope.open(session)) {
-                session.cleanup(trusted(claim), policies.getObject(), capabilities.getObject());
+                session.cleanup(trusted(claim));
             } finally { ACTIVE.remove(); }
         } catch (RuntimeException failure) {
             log.log(System.Logger.Level.WARNING, "Worker shutdown unconfirmed: " + failure.getClass().getSimpleName());

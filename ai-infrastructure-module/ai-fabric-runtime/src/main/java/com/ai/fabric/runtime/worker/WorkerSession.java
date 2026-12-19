@@ -9,7 +9,6 @@ import ai.fabric.intent.action.invocation.*;
 import ai.fabric.intent.orchestration.OrchestrationContext;
 import ai.fabric.intent.orchestration.control.OrchestrationTurnGuard;
 import ai.fabric.intent.orchestration.pipeline.PipelineContext;
-import ai.fabric.intent.orchestration.pipeline.steps.OrchestrationPolicyResolutionStep;
 import ai.fabric.intent.orchestration.request.ConversationPersistencePolicy;
 import ai.fabric.intent.orchestration.request.OrchestrationRequest;
 import ai.fabric.intent.orchestration.request.OrchestrationRequestPurpose;
@@ -47,6 +46,7 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
     private int observedThrough;
     private boolean promptedForReview;
     private boolean awaitingFirstObservation;
+    private boolean checkedFinalCoverage;
     static final class FindingSelectionRequired extends RuntimeException {}
     static final class AwaitingEvidence extends RuntimeException {}
 
@@ -74,8 +74,7 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
         return binding.required(lookup ? "statusAction" : "cancelAction").textValue();
     }
 
-    void cleanup(TrustedExecutionContext source, OrchestrationPolicyResolutionStep policies,
-                 SpecialistCapabilityResolver capabilities) {
+    void cleanup(TrustedExecutionContext source) {
         var profile = host.bundle.workerProfile();
         var registered = specialists.requireRegistered(profile.specialist());
         var record = host.repository.findById(snapshot.required("runId").textValue()).orElseThrow();
@@ -84,18 +83,22 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
             || !host.security.accessFingerprint(source).equals(record.accessFingerprint())
             || !profile.allowedActions().contains(cleanupAction) || !source.grantedScopes().contains("action:" + cleanupAction))
             throw new SecurityException("WORKER_CLEANUP_DENIED");
-        var specialist = registered.definition();
+        invokeBoundAction(source, registered.definition(), cleanupAction);
+    }
+
+    private void invokeBoundAction(TrustedExecutionContext source, SpecialistDefinition<?,?> specialist, String action) {
         String mode = specialist.executionProfile().mode();
-        boolean cancel = "cancel".equals(kind(cleanupAction));
+        boolean cancel = "cancel".equals(kind(action));
         var context = OrchestrationContext.builder().userId(source.initiator().principalId()).mode(mode).position(mode)
             .workflowOperationId(cancel ? cleanupCommand() : UUID.randomUUID().toString()).build();
-        var request = new OrchestrationRequest("Reconcile worker shutdown.", context, source,
+        if (claim != null) context.setOrchestrationTurnGuard(guard);
+        var request = new OrchestrationRequest(claim == null ? "Reconcile worker shutdown." : "Verify final worker coverage.", context, source,
             ConversationPersistencePolicy.NEVER, null, null, null, OrchestrationRequestPurpose.SPECIALIST);
-        var preflight = policies.process(PipelineContext.from(request));
-        if (preflight.isShouldTerminate()) throw new SecurityException("WORKER_CLEANUP_DENIED");
-        var effective = capabilities.resolve(specialist, preflight, source);
+        var preflight = host.policies.getObject().process(PipelineContext.from(request));
+        if (preflight.isShouldTerminate()) throw new SecurityException(claim == null ? "WORKER_CLEANUP_DENIED" : "WORKER_STATUS_DENIED");
+        var effective = host.capabilities.getObject().resolve(specialist, preflight, source);
         Map<String,Object> params = cancel ? Map.of("reason", CLEANUP_REASON) : Map.of();
-        new DefaultGovernedActionInvocationService(registry).invoke(new GovernedActionInvocation(cleanupAction, params,
+        new DefaultGovernedActionInvocationService(registry).invoke(new GovernedActionInvocation(action, params,
             new ActionContext(preflight.getOrchestrationContext(), preflight), source, effective,
             ActionConfirmationState.NOT_CONFIRMED, List.of()));
     }
@@ -161,7 +164,9 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
 
     public Map<String,Object> directiveContext() {
         lease();
-        var latest = host.journal.read(ref);
+        var current = host.journal.read(ref);
+        active(current);
+        var latest = reconcileFinalCoverage(current);
         active(latest);
         var directive = host.mapper.createObjectNode();
         for (String key : List.of("remoteState","input","coverage","scope","terminalSequence","gapUntil","through"))
@@ -226,6 +231,26 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
             + (seen.isEmpty() ? "No findings yet. Only create a provisional finding from observed evidence."
                 : seen.size() == 1 ? "For edits omit finding; there is only one." : "For edits select a label from findings."));
         return map(directive);
+    }
+
+    // Coverage is a required protocol receipt, not a decision about whether the findings are sound.
+    private ObjectNode reconcileFinalCoverage(ObjectNode row) {
+        if (checkedFinalCoverage || definition == null || !row.has("jobId") || row.has("pending")
+            || row.has("gapUntil") || !row.has("terminalSequence") || !"completed".equals(row.path("remoteState").asText())
+            || !row.path("through").equals(row.path("terminalSequence")) || row.has("coveredThrough")
+            || row.path("wake").asInt() > snapshot.path("segmentWake").asInt()) return row;
+        String status = binding.required("statusAction").textValue();
+        var source = request.trustedExecutionContext();
+        if (!host.bundle.workerProfile().allowedActions().contains(status)
+            || !definition.executionProfile().requestedCapabilities().requestableReadActions().contains(status)
+            || !source.grantedScopes().contains("action:" + status)
+            || registry.findMetadata(status).orElseThrow().getAccessMode() != ActionAccessMode.READ)
+            throw new SecurityException("WORKER_STATUS_DENIED");
+        WorkflowModelCallScope.current().orElseThrow().action(false);
+        checkedFinalCoverage = true;
+        invokeBoundAction(source, definition, status);
+        lease();
+        return host.journal.read(ref);
     }
 
     private String completionGuidance(ObjectNode s) {
@@ -523,6 +548,7 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
         }
         if (!"running".equals(state) && !s.has("terminalSequence")) s.put("remoteState",state);
         if ("completed".equals(state) && s.has("terminalSequence") && s.get("terminalSequence").equals(receipt.path("eventWatermark"))
+            && s.required("jobRevision").equals(receipt.path("jobRevision"))
             && s.path("through").asInt() == s.path("terminalSequence").asInt()) {
             refs(s.path("scope"),receipt.path("coverage"));
             s.set("coverage",receipt.required("coverage"));
