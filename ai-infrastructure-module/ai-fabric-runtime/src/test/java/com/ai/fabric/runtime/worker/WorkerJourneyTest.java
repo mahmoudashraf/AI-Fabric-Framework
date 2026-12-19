@@ -736,6 +736,30 @@ class WorkerJourneyTest {
         });
     }
 
+    @Test void earlyCompletionFeedbackRespectsEachNewWorkerDecisionEvenWithTheSameBrief() {
+        withStartedWorker(() -> {
+            remoteStart(true);
+            var params = Map.<String,Object>of("instruction","Trace the current topic","evidenceRefs",List.of("e1"));
+            runtime.event(decision(1,"run:step:1"));
+            for (int step = 2; step <= 3; step++) {
+                int current = step;
+                segment(current,false,AIExecutionStatus.WAITING_EXTERNAL,session -> {
+                    var context = session.directiveContext();
+                    assertThat(context).containsEntry("managerDecisionRequired",true)
+                        .containsEntry("appliedSteers",current-2);
+                    assertThat(session.validateCompletion(null).detail())
+                        .isEqualTo(context.get("instructions")).contains("steer");
+                    session.execute("steer",ActionAccessMode.WRITE_ONLY,params,action(current),
+                        (id,args) -> reply(args,"applied",current));
+                    assertThat(session.directiveContext()).containsEntry("awaitingSteerResult",true)
+                        .containsEntry("appliedSteers",current-1);
+                    assertThat(session.validateCompletion(null).detail()).contains("WAIT_EXTERNAL");
+                });
+                if (current == 2) runtime.event(decision(2,"run:step:2"));
+            }
+        });
+    }
+
     @Test void summaryAloneGetsOneReviewReminderNotAnAutomaticWrite() {
         withStartedWorker(() -> {
             remoteStart(true);
