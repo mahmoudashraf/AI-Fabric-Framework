@@ -126,8 +126,8 @@ class RuntimeAdminOverviewControllerTest {
             assertThat((List<Map<String, String>>) after.get("applied")).contains(Map.of("id", "release-scoped-retirement-v24",
                 "version", "24", "description", "release scoped retirement", "state", "SUCCESS"));
             assertThat((List<String>) after.get("appliedMigrationIds")).contains("reranking-budget-binding-v1")
-                .contains("provider-pricing-amendment-v30")
-                .hasSize(((List<?>) before.get("appliedMigrationIds")).size() + 10);
+                .contains("provider-pricing-amendment-v30", "external-worker-runs-v31")
+                .hasSize(((List<?>) before.get("appliedMigrationIds")).size() + 11);
         }
     }
 
