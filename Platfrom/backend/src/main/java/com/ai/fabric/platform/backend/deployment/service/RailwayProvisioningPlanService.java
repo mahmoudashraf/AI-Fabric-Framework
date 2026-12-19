@@ -406,6 +406,16 @@ public class RailwayProvisioningPlanService {
         boolean specialistAssistanceEnabled = SpecialistAssistanceCompiler.enabled(behaviorConfig);
         boolean managedTasksEnabled = com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler.enabled(behaviorConfig);
         boolean workflowsEnabled = com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.enabled(behaviorConfig);
+        boolean worker = com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(behaviorConfig);
+        if (worker && customerHosted) throw new IllegalStateException("External workers require managed target authority.");
+        if (worker) {
+            runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_ASYNC_REPOSITORY", "JDBC"));
+            runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_ASYNC_INITIALIZE_SCHEMA", "false"));
+        } else {
+            // Provider updates are upserts. Retiring a worker must clear both credential slots.
+            runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKER_EVENT_SECRET", ""));
+            runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKER_DELIVERY_SECRET", ""));
+        }
         boolean structuredBehavior = "AGENTIC_SPECIALIST_TEAM".equals(deploymentBehaviorType)
             || "SMART_BRAIN".equals(deploymentBehaviorType) || specialistAssistanceEnabled;
         runtimeEnv.add(new RailwayEnvVarSummary(
@@ -487,6 +497,7 @@ public class RailwayProvisioningPlanService {
                 profile.path("writeActions").forEach(value -> allowedActions.add(value.asText()));
             }
             runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_CAPABILITIES_REGISTERED_VECTOR_SPACES", String.join(",", spaces)));
+            if (worker) allowedActions.add(com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.PROPOSAL);
             runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_CAPABILITIES_ALLOWED_ACTIONS", String.join(",", allowedActions)));
         }
         boolean deploymentKnowledgeSpecialistEnabled = !"SMART_BRAIN".equals(deploymentBehaviorType);
@@ -770,7 +781,8 @@ public class RailwayProvisioningPlanService {
         addRuntimeDecisionRecovery(runtimeEnv, providerConfig);
         DeploymentConversationalAutonomyConfig.environment(providerConfig)
             .forEach((key, value) -> runtimeEnv.add(new RailwayEnvVarSummary(key, value)));
-        addRuntimeReadActionResolutionEnv(runtimeEnv, actionsConfig, behaviorConfig);
+        addRuntimeReadActionResolutionEnv(runtimeEnv,
+            com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.runtimeCatalogue(behaviorConfig, actionsConfig), behaviorConfig);
         addRuntimeRetrievalVectorSpaceAllowlistEnv(
             runtimeEnv,
             providerConfig,

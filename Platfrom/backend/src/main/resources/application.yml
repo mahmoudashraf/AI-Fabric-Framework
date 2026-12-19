@@ -193,6 +193,7 @@ platform:
     allow-insecure-http: ${PLATFORM_DEPLOYMENT_OPERATIONS_ALLOW_INSECURE_HTTP:false}
     provider-usage-mode: ${PLATFORM_DEPLOYMENT_PROVIDER_USAGE_MODE:FUNDED}
     team-authorized-targets: ${PLATFORM_DEPLOYMENT_TEAM_AUTHORIZED_TARGETS:}
+    funded-deployment-targets: ${PLATFORM_DEPLOYMENT_FUNDED_DEPLOYMENT_TARGETS:}
   customer-self-service:
     trusted-servers:
       CUSTOMER_STAGING:

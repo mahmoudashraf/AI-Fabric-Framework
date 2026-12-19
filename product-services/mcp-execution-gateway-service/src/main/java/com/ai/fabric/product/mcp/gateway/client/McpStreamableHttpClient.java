@@ -1,6 +1,7 @@
 package com.ai.fabric.product.mcp.gateway.client;
 
 import com.ai.fabric.product.mcp.gateway.config.McpGatewayProperties;
+import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.Progress;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -31,6 +32,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 import static org.springframework.http.HttpStatus.BAD_GATEWAY;
@@ -124,6 +126,22 @@ public class McpStreamableHttpClient {
         return request(session.sdk(), "tools/call", callParams(toolName, arguments), properties.readTimeout());
     }
 
+    public JsonNode toolsCall(McpSession session, String toolName, JsonNode arguments,
+                              McpRequestOptions options, Consumer<Progress> listener) {
+        SdkSession sdk = session.sdk();
+        if (listener == null || sdk == null || !(sdk.transport instanceof HttpClientStreamableHttpTransport)) {
+            return toolsCall(session, toolName, arguments, options);
+        }
+        ObjectNode params = callParams(toolName, arguments);
+        String token = sdk.progress.register(listener);
+        try {
+            params.putObject("_meta").put("progressToken", token);
+            return request(sdk, "tools/call", params, properties.readTimeout(), token);
+        } finally {
+            sdk.progress.remove(token);
+        }
+    }
+
     public JsonNode toolsCall(URI endpoint, String toolName, JsonNode arguments, McpRequestOptions options) {
         // Checkout UCP's explicitly configured direct JSON-RPC route does not perform initialize.
         try (SdkSession sdk = open(endpoint, options == null ? McpRequestOptions.none(properties.protocolVersion()) : options)) {
@@ -142,6 +160,10 @@ public class McpStreamableHttpClient {
     }
 
     private JsonNode request(SdkSession sdk, String method, JsonNode params, Duration timeout) {
+        return request(sdk, method, params, timeout, null);
+    }
+
+    private JsonNode request(SdkSession sdk, String method, JsonNode params, Duration timeout, String token) {
         if (sdk == null) {
             throw new RequestConfigurationException("MCP session is not initialized.");
         }
@@ -149,9 +171,11 @@ public class McpStreamableHttpClient {
             throw new RequestConfigurationException("MCP request deadline exceeded before dispatch.");
         }
         try {
-            Object result = sdk.session.sendRequest(method, objectMapper.convertValue(params, Object.class), RAW_RESULT)
-                .contextWrite(context -> context.put(McpAsyncClient.NEGOTIATED_PROTOCOL_VERSION, sdk.protocolVersion))
-                .block(timeout.compareTo(properties.readTimeout()) < 0 ? timeout : properties.readTimeout());
+            Mono<Object> pending = sdk.session.sendRequest(method, objectMapper.convertValue(params, Object.class), RAW_RESULT)
+                .contextWrite(context -> context.put(McpAsyncClient.NEGOTIATED_PROTOCOL_VERSION, sdk.protocolVersion));
+            // Fence late events on the response thread, before the blocked caller wakes.
+            if (token != null) pending = pending.doOnTerminate(() -> sdk.progress.remove(token));
+            Object result = pending.block(timeout.compareTo(properties.readTimeout()) < 0 ? timeout : properties.readTimeout());
             if (result == null) {
                 throw new ResponseStatusException(BAD_GATEWAY, "MCP " + method + " returned no result.");
             }
@@ -217,12 +241,13 @@ public class McpStreamableHttpClient {
             throw new RequestConfigurationException("MCP transport is not supported.");
         }
         // The SDK's default authorization handler has zero retries. Do not install refresh/replay handlers here.
+        McpProgressRegistry progress = new McpProgressRegistry();
         McpClientSession session = new McpClientSession(properties.readTimeout(), transport, Map.of(), Map.of(
-            "notifications/progress", params -> Mono.empty(),
+            "notifications/progress", params -> Mono.fromRunnable(() -> progress.notification(params)),
             "notifications/message", params -> Mono.empty(),
             "notifications/tools/list_changed", params -> Mono.empty()
         ), connection -> connection.timeout(properties.connectTimeout()));
-        return new SdkSession(session, transport, protocolVersion, supportedProtocolVersions);
+        return new SdkSession(session, transport, protocolVersion, supportedProtocolVersions, progress);
     }
 
     private HttpClient.Builder sharedClientBuilder() {
@@ -362,17 +387,20 @@ public class McpStreamableHttpClient {
         private final McpClientTransport transport;
         private String protocolVersion;
         private final List<String> supportedProtocolVersions;
+        private final McpProgressRegistry progress;
 
         private SdkSession(McpClientSession session, McpClientTransport transport, String protocolVersion,
-                           List<String> supportedProtocolVersions) {
+                           List<String> supportedProtocolVersions, McpProgressRegistry progress) {
             this.session = session;
             this.transport = transport;
             this.protocolVersion = protocolVersion;
             this.supportedProtocolVersions = List.copyOf(supportedProtocolVersions);
+            this.progress = progress;
         }
 
         @Override
         public void close() {
+            progress.clear();
             session.close();
             try {
                 transport.closeGracefully().block(Duration.ofSeconds(1));

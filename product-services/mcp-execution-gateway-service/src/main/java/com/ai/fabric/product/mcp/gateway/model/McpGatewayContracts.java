@@ -28,6 +28,10 @@ public final class McpGatewayContracts {
     ) {
     }
 
+    // No server prose, token or request fields cross the activity/display boundary.
+    public record Progress(double progress, Double total) {
+    }
+
     public record ServerRequest(
         String serverRef,
         Map<String, Object> server,

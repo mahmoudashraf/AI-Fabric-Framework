@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - Platform-V11
+      - release/loomai-01081-01082-0875
     paths:
       - ".github/workflows/publish-platform-core-images.yml"
       - "Platfrom/backend/**"

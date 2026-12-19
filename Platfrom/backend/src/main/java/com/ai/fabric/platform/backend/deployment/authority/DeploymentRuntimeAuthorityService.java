@@ -11,6 +11,7 @@ import com.ai.fabric.platform.backend.deployment.repository.DeploymentVersionRep
 import com.ai.fabric.platform.backend.deployment.service.DeploymentAccessService;
 import com.ai.fabric.platform.backend.deployment.service.DeploymentExecutionSecretService;
 import com.ai.fabric.platform.backend.deployment.service.ManagedDeploymentProfileCatalog;
+import com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding;
 import com.ai.fabric.platform.backend.secret.entity.PlatformSecretEntity;
 import com.ai.fabric.platform.backend.secret.entity.PlatformSecretOwnerType;
 import com.ai.fabric.platform.backend.secret.entity.PlatformSecretScopeType;
@@ -600,6 +601,9 @@ public class DeploymentRuntimeAuthorityService {
             checkedSecret(authority, purpose, revision, integrity(authority), currentSecrets);
             refs.put(purpose, revision);
         }
+        // Shared with the authorized application, not random platform-only credentials.
+        workerSigningPair(version, authority.getTargetProfileId(), currentSecrets != null).forEach((purpose, secret) ->
+            refs.put(purpose, new SecretRevision(secret.getName(), secret.getUpdatedAt().toString())));
         try {
             var security = mapper.readTree(version.getSecurityConfigJson());
             boolean bootstrap = ManagedDeploymentProfileCatalog.publicRuntimeBootstrapEnabled(security);
@@ -636,6 +640,32 @@ public class DeploymentRuntimeAuthorityService {
             authority, frozen.allowedOrigins(), currentSecrets);
         if (!expectedFingerprint.equals(hash(write(current)))) throw conflict("Target authority drifted; a new apply and verification is required.");
         return projection(snapshot, frozen);
+    }
+
+    private Map<RuntimeAuthorityPurpose, PlatformSecretEntity> workerSigningPair(DeploymentVersionEntity version,
+            String targetId, boolean fresh) {
+        if (version.getBehaviorConfigJson() == null || version.getBehaviorConfigJson().isBlank()) return Map.of();
+        var behavior = read(version.getBehaviorConfigJson(), JsonNode.class);
+        if (!ExternalWorkerBinding.enabled(behavior)) return Map.of();
+        return ExternalWorkerSecrets.requirePair(version.getDeploymentId(), targetId, behavior.at("/workflowAssistance/worker"), name -> {
+            if (!fresh || workerReadback == null) return secrets.findById(name).orElse(null);
+            return workerRow(PlatformSecretEntity.class, "select * from platform_secrets where name=?",
+                () -> secrets.findById(name).orElseThrow(), name);
+        });
+    }
+
+    /** Only the provisioning path can materialize both signing keys, against the same frozen release. */
+    @Transactional
+    public void publishWorkerSecrets(DeploymentEntity deployment, DeploymentVersionEntity version, DeploymentReleaseEntity release,
+                                     java.util.function.BiConsumer<String, String> runtime) {
+        var frozen = requireReleaseUnchangedForProvisioning(deployment, version, release).binding();
+        var pair = workerSigningPair(version, frozen.targetProfileId(), true);
+        if (pair.size() != 2) throw conflict("Worker credentials are not bound to this release.");
+        pair.forEach((purpose, secret) -> {
+            var revision = new SecretRevision(secret.getName(), secret.getUpdatedAt().toString());
+            if (!revision.equals(frozen.secrets().get(purpose))) throw conflict("Worker credentials changed. Reapply and verify.");
+        });
+        pair.forEach((purpose, secret) -> runtime.accept(purpose.runtimeEnvironmentNames().getFirst(), secret.getSecretValue()));
     }
 
     private PlatformSecretEntity checkedSecret(RuntimeAuthorityEntity authority, RuntimeAuthorityPurpose purpose,

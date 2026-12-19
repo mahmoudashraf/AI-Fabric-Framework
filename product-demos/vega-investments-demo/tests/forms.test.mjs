@@ -92,12 +92,30 @@ test("AI partial writes and manual section writes use the same persisted fields 
   }
 });
 
+test("draft tool ignores optional nulls but never clears saved values implicitly", async () => {
+  const f = await fixture();
+  try {
+    const s = await f.session();
+    const update = params => f.action(s, "vega_update_application", params, { key: crypto.randomUUID() });
+    assert.equal((await update({ registration: "DEMO-123" })).status, 200);
+    const saved = await update({ entity: "Pilot Ltd", registration: null });
+    assert.equal(saved.status, 200);
+    assert.deepEqual(saved.data.data.savedFields, ["entity"]);
+    assert.equal(saved.data.data.application.registration, "DEMO-123");
+    assert.equal((await update({ registration: "" })).data.data.application.registration, "");
+  } finally {
+    await f.close();
+  }
+});
+
 test("draft tool rejects privilege fields, foreign ownership, missing write scope and unexecutable values atomically", async () => {
   const f = await fixture();
   try {
     const s = await f.session();
     for (const params of [
       { declarationsConfirmed: "true" },
+      { entity: "valid", declarationsConfirmed: null },
+      { entity: null },
       { status: "APPROVED" },
       { customerId: "foreign" },
       { entity: "valid", signatoryEmail: "invalid" },

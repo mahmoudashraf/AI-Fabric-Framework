@@ -51,6 +51,12 @@ public class ExternalIntegrationResolver {
     private final CustomerOfferCodec codec;
     private final ObjectMapper mapper;
     private final ExternalIntegrationOwnerEligibility owners;
+    private ReviewedEndpointMigration migration;
+
+    @org.springframework.beans.factory.annotation.Value("${LOOMAI_REVIEWED_ENDPOINT_MIGRATION:}")
+    void configureMigration(String review) {
+        migration = ReviewedEndpointMigration.read(review, mapper, endpoints);
+    }
 
     public ExternalIntegrationResolver(DeploymentRepository deployments, DeploymentVersionRepository versions,
         DeploymentTargetProfileRepository targets, DeploymentReleaseRepository releases, CustomerOfferDeploymentRepository associations,
@@ -87,7 +93,7 @@ public class ExternalIntegrationResolver {
         context = context(deploymentId, versionId, targetId);
         fenceEntitlement(context);
         requireRelease(context, releaseId, expectedAuthorityFingerprint);
-        List<Projection> projections = resolve(context, true);
+        List<Projection> projections = resolve(context, true, releaseId);
         ReleaseSnapshot snapshot = new ReleaseSnapshot(releaseId, expectedAuthorityFingerprint, projections);
         var previous = store.snapshot(releaseId);
         if (previous.isPresent()) {
@@ -126,7 +132,7 @@ public class ExternalIntegrationResolver {
         context = context(deploymentId, versionId, targetId);
         fenceEntitlement(context);
         requireRelease(context, releaseId, expectedAuthorityFingerprint, checkedAuthority);
-        List<Projection> current = resolve(context, true);
+        List<Projection> current = resolve(context, true, releaseId);
         if (current.isEmpty()) {
             if (store.snapshot(releaseId).isPresent()) throw conflict("FROZEN_RELEASE_CHANGED");
             return new ReleaseEnvironment(Map.of(), Map.of());
@@ -180,8 +186,19 @@ public class ExternalIntegrationResolver {
     }
 
     private List<Projection> resolve(Context context, boolean forEffects) {
+        return resolve(context, forEffects, null);
+    }
+
+    private List<Projection> resolve(Context context, boolean forEffects, String releaseId) {
         if (!required(context)) return List.of();
         var profiles = context.profiles();
+        boolean moving = migration != null && migration.deploymentId().equals(context.deployment().getId())
+            && migration.targetProfileId().equals(context.targetId()) && !migration.sourceReleaseId().equals(releaseId);
+        if (moving) {
+            var source = store.snapshot(migration.sourceReleaseId()).orElseThrow(() -> conflict("ENDPOINT_REVIEW_SOURCE_REQUIRED"));
+            integrity.require(source.value(), source.integrity());
+            migration.requireSource(source.value(), profiles);
+        }
         List<Projection> result = new ArrayList<>();
         for (Profile profile : profiles) {
             if (!profile.targetProfileIds().contains(context.targetId())) throw conflict("COMPILER_PROFILE_MISMATCH");
@@ -212,17 +229,21 @@ public class ExternalIntegrationResolver {
                 throw conflict("CREDENTIAL_FIELDS_INVALID");
             }
             Map<String, String> config = new LinkedHashMap<>(), secrets = new LinkedHashMap<>();
-            approval.config().forEach((field, value) -> config.put(ExternalIntegrationCompilerResolver.alias(profile, field), value));
+            var move = moving && migration.slots().containsKey(profile.bindingSlotId())
+                ? migration.requireMove(expected, binding) : null;
+            var values = move == null ? approval.config() : policy.movedConfig(profile, approval, move);
+            values.forEach((field, value) -> config.put(ExternalIntegrationCompilerResolver.alias(profile, field), value));
             for (String field : profile.secretFields()) {
                 String expectedName = ExternalIntegrationCompilerResolver.secretName(binding.id(), binding.scope(), field);
                 if (!expectedName.equals(binding.secretReferences().get(field)) || !requireSecret(store, expected, expectedName).revision()
                     .equals(binding.secretRevisions().get(field))) throw conflict("CREDENTIAL_CHANGED_OR_FOREIGN");
                 secrets.put(ExternalIntegrationCompilerResolver.alias(profile, field), expectedName);
             }
-            if (forEffects) endpoints.requirePublicDns(profile.allowedHosts());
-            result.add(new Projection(binding.id(), approval.id(), expected,
-                integrity.seal(Map.of("approval", approval, "binding", bindingEvidence(binding, row.status(), row.revision()),
-                    "scope", expected, "profile", profile)), config, secrets));
+            if (forEffects) endpoints.requirePublicDns(move == null ? profile.allowedHosts() : Set.of(move.toHost()));
+            String fingerprint = integrity.seal(Map.of("approval", approval, "binding", bindingEvidence(binding, row.status(), row.revision()),
+                "scope", expected, "profile", profile));
+            if (move != null) fingerprint = integrity.seal(Map.of("original", fingerprint, "review", migration));
+            result.add(new Projection(binding.id(), approval.id(), expected, fingerprint, config, secrets));
         }
         return List.copyOf(result);
     }

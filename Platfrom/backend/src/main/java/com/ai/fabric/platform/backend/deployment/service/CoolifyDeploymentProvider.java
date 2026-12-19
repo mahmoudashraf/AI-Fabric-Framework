@@ -2633,9 +2633,11 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                                                 LinkedHashMap<String, CoolifyEnvVar> env) {
         boolean hasSnapshot = StringUtils.hasText(release.getRuntimeAuthoritySnapshotId());
         boolean hasFingerprint = StringUtils.hasText(release.getRuntimeAuthorityFingerprint());
+        boolean externalWorker = com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(
+            readJson(version.getBehaviorConfigJson()));
         boolean authorityRequired = ManagedDeploymentProfileCatalog.publicRuntimeRequested(
             readJson(version.getSecurityConfigJson())
-        ) || ManagedDeploymentProfileCatalog.targetScopedAuthorityEnabled(readJson(version.getSecurityConfigJson()))
+        ) || externalWorker || ManagedDeploymentProfileCatalog.targetScopedAuthorityEnabled(readJson(version.getSecurityConfigJson()))
             || com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler.enabled(readJson(version.getBehaviorConfigJson()))
             || (customerOfferDeploymentRepository != null
             && customerOfferDeploymentRepository.existsById(deployment.getId()));
@@ -2658,9 +2660,14 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
             ? plan.connector()
             : SERVICE_ROLE_RUNTIME.equals(serviceRole) ? plan.runtime() : Map.of();
         values.forEach((key, value) -> {
+            if ("LOOMAI_WORKER_EVENT_SECRET".equals(key) || "LOOMAI_WORKER_DELIVERY_SECRET".equals(key)) return;
             String secretName = secretPlaceholderName(value);
             putEnv(env, key, resolveAuthorityEnvironmentValue(secretName, value, deployment.getId(), release.getTargetProfileId()), secretName != null);
         });
+        if (externalWorker && SERVICE_ROLE_RUNTIME.equals(serviceRole)) {
+            deploymentRuntimeAuthorityService.publishWorkerSecrets(deployment, version, release,
+                (key, value) -> putEnv(env, key, value, true));
+        }
     }
 
     private String resolveAuthorityEnvironmentValue(String secretName, String value, String deploymentId, String targetProfileId) {
@@ -2698,7 +2705,8 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
         List<CoolifyEnvVar> expanded = new ArrayList<>();
         for (CoolifyEnvVar envVar : envVars) {
             expanded.add(envVar);
-            if (!envVar.preview()) {
+            if (!envVar.preview() && !"LOOMAI_WORKER_EVENT_SECRET".equals(envVar.key())
+                && !"LOOMAI_WORKER_DELIVERY_SECRET".equals(envVar.key())) {
                 expanded.add(new CoolifyEnvVar(
                     envVar.key(),
                     envVar.value(),

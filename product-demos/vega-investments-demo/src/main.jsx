@@ -31,6 +31,16 @@ import "./styles.css";
 import { PythonExperience } from "./PythonExperience.jsx";
 import { documentStart, prepareSampleDocuments, startRequest } from "./demoStarter.mjs";
 
+function takeInvitationCode() {
+  const params = new URLSearchParams(window.location.hash.slice(1));
+  if (!params.has("code")) return "";
+  const [code, ...duplicates] = params.getAll("code");
+  params.delete("code");
+  const fragment = params.size ? `#${params}` : "";
+  window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search + fragment);
+  return !duplicates.length && code.length <= 256 ? code : "";
+}
+
 function App() {
   const [pythonOpen, setPythonOpen] = useState(false);
   const [pythonBusy, setPythonBusy] = useState(false);
@@ -75,18 +85,18 @@ function App() {
       throw new Error(result.error || "The operation could not be completed.");
     return result;
   }
-  async function openSession(event) {
-    event?.preventDefault();
+  async function openSession(accessCode) {
     setOpening(true);
     setError("");
     try {
       const data = await call("/api/session", {
         method: "POST",
-        body: { code },
+        body: { code: accessCode },
       });
       setState(data);
       setCsrf(data.csrf);
       setNeedsCode(false);
+      setCode("");
     } catch (e) {
       setError(e.message);
     } finally {
@@ -96,6 +106,7 @@ function App() {
   useEffect(() => {
     (async () => {
       try {
+        const invitation = takeInvitationCode();
         const existing = await fetch("/api/workspace");
         if (existing.ok) {
           const data = await existing.json();
@@ -104,8 +115,10 @@ function App() {
           return;
         }
         const bootstrap = await fetch("/api/bootstrap").then((r) => r.json());
-        if (bootstrap.accessCodeRequired) setNeedsCode(true);
-        else {
+        if (bootstrap.accessCodeRequired) {
+          setNeedsCode(true);
+          if (invitation) await openSession(invitation);
+        } else {
           const data = await call("/api/session", { method: "POST", body: {} });
           setState(data);
           setCsrf(data.csrf);
@@ -395,7 +408,7 @@ function App() {
         <div className="brand large">
           V<span>VEGA<small>INVESTMENTS</small></span>
         </div>
-        <form onSubmit={openSession}>
+        <form onSubmit={(event) => { event.preventDefault(); openSession(code); }}>
           <span className="eyebrow">INVESTOR SERVICES · DEMONSTRATION</span>
           <h1>Welcome to your investor portal</h1>
           <label>

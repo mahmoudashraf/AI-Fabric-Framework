@@ -34,6 +34,11 @@ public class ProviderUsageModeResolver {
         if (selected == Mode.TEAM_AUTHORIZED && !properties.getTeamAuthorizedTargets().contains(targetProfileId))
             throw denied("PROVIDER_USAGE_TEAM_TARGET_NOT_AUTHORIZED");
         requireSupported(selected);
+        // Only an operator can require a reviewed grant for this exact pair. The target
+        // must already be allowed, and this does not grant credits or alter old releases.
+        if (selected == Mode.TEAM_AUTHORIZED && !deployment.getId().contains(":") && !targetProfileId.contains(":")
+            && properties.getFundedDeploymentTargets().contains(deployment.getId() + ":" + targetProfileId))
+            return Mode.FUNDED.name();
         return selected.name();
     }
 

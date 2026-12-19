@@ -9,6 +9,9 @@ import com.ai.fabric.platform.backend.deployment.entityconfig.EntityConfigContra
 import com.ai.fabric.platform.backend.deployment.entityconfig.EntityConfigValidationContext;
 import com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistanceAuthorityService;
 import com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistanceCompiler;
+import com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding;
+import com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerPublication;
+import com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -36,6 +39,8 @@ import static org.springframework.http.HttpStatus.CONFLICT;
 
 @Service
 public class DeploymentConfigCompiler {
+    @Autowired
+    private ExternalWorkerPublication externalWorkers;
     private com.ai.fabric.platform.backend.assistant.AuthoringProperties authoringProperties;
     @org.springframework.beans.factory.annotation.Autowired
     public void setAuthoringProperties(com.ai.fabric.platform.backend.assistant.AuthoringProperties properties) { authoringProperties = properties; }
@@ -83,6 +88,10 @@ public class DeploymentConfigCompiler {
                                              boolean reindexRequired) {
         try {
             JsonNode actionsNode = objectMapper.readTree(draft.getActionsConfigJson());
+            for (var action : actionsNode.path("actions")) {
+                if (ExternalWorkerBinding.PROPOSAL.equals(action.path("name").textValue()))
+                    throw new ResponseStatusException(CONFLICT, "The worker proposal operation is reserved for native worker execution.");
+            }
             JsonNode entityNode = objectMapper.readTree(draft.getEntityConfigJson());
             JsonNode routingNode = objectMapper.readTree(draft.getRoutingConfigJson());
             JsonNode providerNode = objectMapper.readTree(draft.getProviderConfigJson());
@@ -93,16 +102,20 @@ public class DeploymentConfigCompiler {
             JsonNode shellNode = objectMapper.readTree(draft.getShellConfigJson());
             JsonNode marketplaceDatasetNode = objectMapper.readTree(draft.getMarketplaceDatasetConfigJson());
             JsonNode behaviorNode = objectMapper.readTree(draft.getBehaviorConfigJson());
+            ExternalWorkerBinding.disableCommands(behaviorNode, actionsNode);
             behaviorNode = new SpecialistAssistanceCompiler(objectMapper).compileBehavior(behaviorNode,
                 SpecialistAssistanceCompiler.enabled(behaviorNode) && specialistAuthority != null
                     ? specialistAuthority.resolve(deployment.getId(), actionsNode, knowledgeSourceNode) : null);
             behaviorNode = new com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler(objectMapper).compileBehavior(behaviorNode,
                 com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler.enabled(behaviorNode) && specialistAuthority != null
                     ? specialistAuthority.resolveTasks(deployment.getId(), actionsNode, knowledgeSourceNode) : null);
-            behaviorNode = new com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler(objectMapper).compileBehavior(behaviorNode,
-                com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.enabled(behaviorNode) && specialistAuthority != null
-                    ? com.ai.fabric.platform.backend.assistant.AuthoringNativeCapabilities.add(deployment, authoringProperties,
-                        specialistAuthority.resolveTasks(deployment.getId(), actionsNode, knowledgeSourceNode)) : null);
+            var authority = WorkflowAssistanceCompiler.enabled(behaviorNode) && specialistAuthority != null
+                ? specialistAuthority.resolveTasks(deployment.getId(), actionsNode, knowledgeSourceNode) : null;
+            if (authority != null && !WorkflowAssistanceCompiler.businessChat(behaviorNode) && !ExternalWorkerBinding.enabled(behaviorNode)) {
+                authority = com.ai.fabric.platform.backend.assistant.AuthoringNativeCapabilities.add(deployment, authoringProperties, authority);
+            }
+            behaviorNode = new WorkflowAssistanceCompiler(objectMapper).compileBehavior(behaviorNode, authority, providerNode, actionsNode);
+            if (ExternalWorkerBinding.enabled(behaviorNode)) requireWorkerPublication(deployment, behaviorNode, actionsNode, null);
             JsonNode effectiveRoutingNode = compileRoutingConfig(
                 actionsNode,
                 routingNode,
@@ -119,7 +132,7 @@ public class DeploymentConfigCompiler {
                 entityConfigContractService.requireValid(entityNode, entityContext);
             JsonNode runtimeEntityNode = entityValidation.runtimeConfig();
 
-            String actionsArtifactYaml = yamlMapper.writeValueAsString(actionsNode);
+            String actionsArtifactYaml = yamlMapper.writeValueAsString(ExternalWorkerBinding.runtimeCatalogue(behaviorNode, actionsNode));
             JsonNode runtimeEntityArtifactNode = runtimeEntityArtifactProjection(runtimeEntityNode);
             String entityArtifactYaml = yamlMapper.writeValueAsString(runtimeEntityArtifactNode);
             String routingArtifactYaml = yamlMapper.writeValueAsString(effectiveRoutingNode);
@@ -235,6 +248,14 @@ public class DeploymentConfigCompiler {
         } catch (JsonProcessingException ex) {
             throw new IllegalStateException("Failed to compile deployment configuration: " + ex.getMessage(), ex);
         }
+    }
+
+    void requireWorkerPublication(DeploymentEntity deployment, JsonNode behavior, JsonNode actions, String applyTarget) {
+        if (externalWorkers == null || "managed-configuration-assistant".equals(deployment.getTemplateId())
+            || authoringProperties != null && deployment.getId().equals(authoringProperties.getDeploymentId())) {
+            throw new ResponseStatusException(CONFLICT, "External workers require a business Brain with verified MCP authority, not Build with AI.");
+        }
+        externalWorkers.requireReviewed(deployment, behavior, actions, applyTarget);
     }
 
     private boolean hasEnabledKnowledgeSources(JsonNode knowledgeSources) {
@@ -714,6 +735,14 @@ public class DeploymentConfigCompiler {
             String expectedEntityHash = sha256(canonicalJson(expectedRuntimeConfig));
             requireManifestText(manifest, "entityConfigHash", expectedEntityHash, issues);
             JsonNode persistedBehavior = objectMapper.readTree(version.getBehaviorConfigJson());
+            if (ExternalWorkerBinding.enabled(persistedBehavior)) {
+                var published = objectMapper.readTree(version.getActionsConfigJson());
+                var projection = ExternalWorkerBinding.runtimeCatalogue(persistedBehavior, published);
+                if (!published.equals(manifest.path("actionsConfig"))
+                    || !canonicalJson(projection).equals(canonicalJson(yamlMapper.readTree(version.getActionsArtifactYaml())))) {
+                    issues.add("Worker actions do not match the reviewed wire and Runtime catalogues.");
+                }
+            }
             if (com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.enabled(persistedBehavior)) {
                 var workflows = persistedBehavior.path("workflowAssistance");
                 new com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler(objectMapper).verifyCompiled(

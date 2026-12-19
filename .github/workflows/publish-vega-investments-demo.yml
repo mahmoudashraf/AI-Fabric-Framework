@@ -2,7 +2,9 @@ name: Publish Vega Investments Demo
 
 on:
   push:
-    branches: [Platform-V11]
+    branches:
+      - Platform-V11
+      - release/loomai-01081-01082-0875
     paths:
       - "product-demos/vega-investments-demo/**"
       - ".github/workflows/publish-vega-investments-demo.yml"
@@ -12,12 +14,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: vega-investments-demo-image
+  group: vega-investments-demo-image${{ github.ref == 'refs/heads/release/loomai-01081-01082-0875' && '-release' || '' }}
   cancel-in-progress: false
 
 jobs:
   verify-and-publish:
-    if: github.ref == 'refs/heads/Platform-V11'
+    if: >-
+      github.ref == 'refs/heads/Platform-V11' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/release/loomai-01081-01082-0875')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:

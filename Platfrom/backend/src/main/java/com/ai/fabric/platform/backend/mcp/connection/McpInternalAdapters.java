@@ -4,6 +4,7 @@ import com.ai.fabric.platform.backend.mcp.runtime.McpRuntimeConnectionResolver;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.*;
 import java.util.*;
+import java.util.function.Consumer;
 import org.springframework.stereotype.Service;
 
 /** Internal adapters only; no browser endpoint can directly resolve or forward upstream credentials. */
@@ -21,5 +22,8 @@ public class McpInternalAdapters implements McpRuntimeConnectionResolver {
     }
     @Override public JsonNode execute(JsonNode canonicalRequest) {
         return gateway.execute(mapper.convertValue(canonicalRequest, new TypeReference<Map<String, Object>>() { }));
+    }
+    @Override public JsonNode executeWithProgress(JsonNode canonicalRequest, Consumer<Progress> progress) {
+        return gateway.executeWithProgress(mapper.convertValue(canonicalRequest, new TypeReference<Map<String, Object>>() { }), progress);
     }
 }

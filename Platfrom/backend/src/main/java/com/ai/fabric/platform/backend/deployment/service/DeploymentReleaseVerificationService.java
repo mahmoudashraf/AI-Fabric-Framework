@@ -9,6 +9,9 @@ import com.ai.fabric.platform.backend.deployment.entity.DeploymentVersionEntity;
 import com.ai.fabric.platform.backend.deployment.behavior.DeploymentBehaviorCatalogService;
 import com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistanceCompiler;
 import com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistanceVerificationPack;
+import com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler;
+import com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding;
+import com.ai.fabric.platform.backend.assistant.AuthoringNativeCapabilities;
 import com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService;
 import com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthorityBinding;
 import com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthorityPurpose;
@@ -603,6 +606,30 @@ public class DeploymentReleaseVerificationService {
         JsonProbeResult runtimeOverview = settledOverviews.runtimeOverview();
         addProbeCheck(checks, "runtime_admin_overview_http_probe", "Runtime admin overview", runtimeOverview);
         validateRuntimeOverview(checks, runtimeOverview, expectations);
+        if (WorkflowAssistanceCompiler.enabled(expectations.behaviorConfig())) {
+            String expectedHash = expectations.behaviorConfig().at("/workflowAssistance/contentHash").asText("");
+            var actual = runtimeOverview.body() == null ? null : runtimeOverview.body().path(WorkflowAssistanceCompiler.FIELD);
+            boolean workflowMatches = runtimeOverview.success() && actual != null && actual.path("ready").booleanValue()
+                && actual.path("enabled").booleanValue() && !expectedHash.isBlank()
+                && expectedHash.equals(actual.path("contentHash").textValue());
+            if (WorkflowAssistanceCompiler.businessChat(expectations.behaviorConfig())) {
+                workflowMatches = workflowMatches && "BUSINESS_CHAT".equals(runtimeOverview.body().at("/workflowAssistance/entryPoint").asText())
+                    && runtimeOverview.body().at("/workflowAssistance/teamBound").asBoolean(false);
+            }
+            if (ExternalWorkerBinding.enabled(expectations.behaviorConfig())) {
+                workflowMatches = workflowMatches && workerMatches(expectations.behaviorConfig(), runtimeOverview.body());
+            }
+            addCheck(checks, "runtime_workflow_assistance_matches_expected", workflowMatches ? "PASSED" : "FAILED",
+                workflowMatches ? "Runtime workflow assistance is ready with the published profile bundle."
+                    : "Runtime workflow assistance does not match the ready published profile bundle.", null);
+        } else if (ExternalWorkerBinding.ENTRY_POINT.equals(expectations.behaviorConfig().at("/workflowAssistance/entryPoint").textValue())) {
+            var actual = runtimeOverview.body() == null ? null : runtimeOverview.body().path("workflowAssistance");
+            boolean retired = runtimeOverview.success() && actual != null && actual.path("enabled").isBoolean()
+                && !actual.path("enabled").booleanValue() && !actual.path("workerBound").asBoolean()
+                && !ExternalWorkerBinding.ENTRY_POINT.equals(actual.path("entryPoint").textValue());
+            addCheck(checks, "runtime_workflow_assistance_matches_expected", retired ? "PASSED" : "FAILED",
+                retired ? "External worker disabled." : "Runtime has not verified removal of the worker binding.", null);
+        }
         validateSpecialistAssistance(checks, runtimeOverview, expectations);
         validateManagedTasks(checks, runtimeOverview, expectations);
         if (DeploymentConversationalAutonomyConfig.enabled(expectations.providerConfig())) {
@@ -1340,6 +1367,8 @@ public class DeploymentReleaseVerificationService {
         }
         Set<String> expectedServerOwnedRuntimeActionNames = serverOwnedRuntimeActionNames(behaviorConfig);
         expectedActionNames.addAll(expectedServerOwnedRuntimeActionNames);
+        Set<String> expectedWorkflowNativeActionNames = workflowNativeActionNames(behaviorConfig);
+        expectedActionNames.addAll(expectedWorkflowNativeActionNames);
         boolean conversationalAutonomy = DeploymentConversationalAutonomyConfig.enabled(readJson(version.getProviderConfigJson()));
         if (conversationalAutonomy) expectedActionNames.add(DeploymentConversationalAutonomyConfig.KNOWLEDGE_ACTION);
 
@@ -1408,6 +1437,7 @@ public class DeploymentReleaseVerificationService {
         Set<String> expectedActionNamesWithBuiltInCardMappings = expectedActionNamesWithTextField(actions, "builtInCardId");
         Set<String> expectedActionNamesWithProvenance = new LinkedHashSet<>(expectedActionNames);
         expectedActionNamesWithProvenance.remove(SpecialistAssistanceCompiler.ACTION);
+        expectedActionNamesWithProvenance.removeAll(expectedWorkflowNativeActionNames);
         if (conversationalAutonomy) expectedActionNamesWithProvenance.remove(DeploymentConversationalAutonomyConfig.KNOWLEDGE_ACTION);
         Set<String> expectedActionNamesWithPostActionWebhookPolicies = expectedActionNamesWithArrayField(actions, "postPolicies");
         Set<String> expectedWebhookTargetIds = textSet(actionsConfig.path("webhookTargets"), "id");
@@ -3082,6 +3112,53 @@ public class DeploymentReleaseVerificationService {
             && ("AGENTIC_SPECIALIST_TEAM".equals(behaviorConfig.path("type").asText(""))
                 || (SpecialistAssistanceCompiler.enabled(behaviorConfig)
                     && !behaviorConfig.path(SpecialistAssistanceCompiler.FIELD).path("resolutions").isEmpty()));
+    }
+
+    boolean workerDrained(DeploymentEntity deployment, DeploymentReleaseEntity release, JsonNode behavior) {
+        var probe = probeJson(deployment.getRuntimeBaseUrl(), verificationProperties.runtimeAdminOverviewPath(),
+            runtimeAdminHeaders(deployment, release));
+        return probe.success() && drainMatches(behavior, release.getId(), probe.body());
+    }
+
+    static boolean drainMatches(JsonNode behavior, String release, JsonNode overview) {
+        if (overview == null || !ExternalWorkerBinding.enabled(behavior)) return false;
+        var actual = overview.path(WorkflowAssistanceCompiler.FIELD);
+        var drain = actual.path("workerDrain");
+        String hash = behavior.at("/workflowAssistance/contentHash").textValue();
+        // A spent budget can make the old host unready; it cannot prove that the job queue is empty.
+        return ExternalWorkerBinding.ENTRY_POINT.equals(actual.path("entryPoint").textValue())
+            && hash != null && !hash.isBlank() && hash.equals(actual.path("contentHash").textValue())
+            && release != null && release.equals(drain.path("releaseId").textValue())
+            && drain.path("draining").booleanValue() && drain.path("pending").isIntegralNumber()
+            && drain.path("pending").bigIntegerValue().signum() == 0;
+    }
+
+    static boolean workerMatches(JsonNode behavior, JsonNode overview) {
+        if (!ExternalWorkerBinding.enabled(behavior) || overview == null) return false;
+        var actual = overview.path(WorkflowAssistanceCompiler.FIELD);
+        String hash = behavior.at("/workflowAssistance/contentHash").textValue();
+        return ExternalWorkerBinding.ENTRY_POINT.equals(actual.path("entryPoint").textValue())
+            && actual.path("enabled").booleanValue() && actual.path("workerBound").booleanValue() && actual.path("ready").booleanValue()
+            && hash != null && !hash.isBlank() && hash.equals(actual.path("contentHash").textValue());
+    }
+
+    private Set<String> workflowNativeActionNames(JsonNode behaviorConfig) {
+        if (!WorkflowAssistanceCompiler.enabled(behaviorConfig)) return Set.of();
+        JsonNode config = behaviorConfig.path(WorkflowAssistanceCompiler.FIELD);
+        JsonNode bundle = config.path("compiled");
+        new WorkflowAssistanceCompiler(objectMapper).verifyCompiled(bundle, config.path("contentHash").asText());
+        if (ExternalWorkerBinding.enabled(behaviorConfig)) return Set.of(ExternalWorkerBinding.PROPOSAL);
+        for (JsonNode profile : bundle.path("profiles")) {
+            if (!textSet(profile.path("requiredScopes")).contains("configuration:author")) continue;
+            for (String action : textSet(profile.path("allowedActions"))) {
+                if (!AuthoringNativeCapabilities.READS.contains(action) && !AuthoringNativeCapabilities.WRITES.contains(action)) continue;
+                // The runtime contributor installs the whole native catalogue; published profiles separately constrain tool visibility.
+                Set<String> names = new LinkedHashSet<>(AuthoringNativeCapabilities.READS);
+                names.addAll(AuthoringNativeCapabilities.WRITES);
+                return Set.copyOf(names);
+            }
+        }
+        return Set.of();
     }
 
     static Set<String> serverOwnedRuntimeActionNames(JsonNode behaviorConfig) {

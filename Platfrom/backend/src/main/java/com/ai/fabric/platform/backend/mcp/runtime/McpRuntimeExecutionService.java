@@ -16,6 +16,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 
 import static org.springframework.http.HttpStatus.*;
 
@@ -39,6 +40,11 @@ public class McpRuntimeExecutionService {
     }
 
     public JsonNode execute(String deploymentId, String targetId, String callerKey, JsonNode request) {
+        return execute(deploymentId, targetId, callerKey, request, null);
+    }
+
+    JsonNode execute(String deploymentId, String targetId, String callerKey, JsonNode request,
+                     Consumer<McpRuntimeConnectionResolver.Progress> progress) {
         if (callerKey == null || callerKey.isBlank() || request == null || !request.isObject()) throw denied();
         var deployment = deployments.findById(deploymentId).orElseThrow(McpRuntimeExecutionService::denied);
         var release = releases.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc(deploymentId, targetId).stream()
@@ -66,6 +72,8 @@ public class McpRuntimeExecutionService {
         if (selected == null || !selected.path("enabled").asBoolean(true) || !"mcp-tool".equals(selected.path("adapterType").asText())
             || !selected.path("execution").path("mcp").path("connectionId").isTextual()) throw denied();
         JsonNode auth = request.path("trace").path("authContext");
+        // The activity channel requires an authenticated subject, even for an anonymous-allowed READ.
+        if (progress != null && !request.at("/trace/authenticated").booleanValue()) throw denied();
         requireSubjectScope(deployment, auth, request.path("trace").path("authenticated").asBoolean(false), selected);
         ObjectNode params = request.path("params").deepCopy();
         resolveTrustedParameters(params, selected, auth, request.path("trace"));
@@ -94,7 +102,21 @@ public class McpRuntimeExecutionService {
         if (request.path("idempotencyKey").isTextual() && request.path("idempotencyKey").asText().length() <= 128) {
             canonical.set("idempotencyKey", request.get("idempotencyKey"));
         }
-        return connections.execute(canonical);
+        if (progress == null) return connections.execute(canonical);
+        try {
+            return connections.executeWithProgress(canonical, progress);
+        } catch (java.io.UncheckedIOException disconnected) {
+            throw disconnected;
+        } catch (RuntimeException failed) {
+            // No second dispatch after a lost or malformed stream. The applied action owns the write classification.
+            throw new StreamFailure("READ".equals(selected.path("accessMode").textValue())
+                ? "MCP_EXECUTION_FAILED" : "MCP_EXECUTION_OUTCOME_UNKNOWN");
+        }
+    }
+
+    static final class StreamFailure extends RuntimeException {
+        final String errorCode;
+        private StreamFailure(String errorCode) { this.errorCode = errorCode; }
     }
 
     private void requireSubjectScope(DeploymentEntity deployment, JsonNode auth, boolean authenticated, JsonNode action) {

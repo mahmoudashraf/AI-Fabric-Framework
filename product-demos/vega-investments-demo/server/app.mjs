@@ -641,7 +641,12 @@ export function createApp({
         break;
       }
       case "vega_update_application": {
-        const patch = validatePatch(params);
+        // An omitted optional tool argument can arrive as null. Preserve explicit
+        // clears ("") and pass every unknown key through to validation.
+        const changes = { ...params };
+        for (const { name } of fields)
+          if (changes[name] === null) delete changes[name];
+        const patch = validatePatch(changes);
         data = store.once(
           session.id,
           idempotencyKey,

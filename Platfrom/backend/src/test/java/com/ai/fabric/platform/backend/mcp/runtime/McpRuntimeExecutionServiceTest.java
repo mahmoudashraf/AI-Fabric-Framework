@@ -1,5 +1,10 @@
 package com.ai.fabric.platform.backend.mcp.runtime;
 
+import com.ai.fabric.platform.backend.config.PlatformProductProvisioningProperties;
+import com.ai.fabric.platform.backend.mcp.connection.*;
+import com.ai.fabric.platform.backend.productservice.entity.PlatformManagedProductServiceEntity;
+import com.ai.fabric.platform.backend.productservice.service.PlatformManagedProductServiceService;
+import com.ai.fabric.platform.backend.secret.service.PlatformSecretService;
 import com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService;
 import com.ai.fabric.platform.backend.deployment.entity.*;
 import com.ai.fabric.platform.backend.deployment.repository.*;
@@ -7,12 +12,22 @@ import com.ai.fabric.platform.backend.deployment.service.DeploymentTargetContext
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -127,6 +142,126 @@ class McpRuntimeExecutionServiceTest {
             .thenReturn(new McpRuntimeConnectionResolver.Resolved(mapper.readTree("{\"connectionRevision\":2}"), Map.of()));
         assertThatThrownBy(() -> service.execute("dep-1", "staging", "key", request(true))).hasMessageContaining("connection changed");
         verify(connections, never()).execute(any());
+    }
+
+    @Test void managedStreamFlushesBeforeGatewayCompletesAndUsesOnlyReconstructedCredentials() throws Exception {
+        var received = new AtomicReference<JsonNode>();
+        var calls = new AtomicInteger();
+        var releaseResult = new CountDownLatch(1);
+        var flushed = new CountDownLatch(1);
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/internal/mcp/actions/execute", exchange -> {
+            try (exchange) {
+                calls.incrementAndGet();
+                var headers = exchange.getRequestHeaders();
+                if (!"application/x-ndjson".equals(headers.getFirst("Accept"))
+                    || !"registered-key".equals(headers.getFirst("X-MCP-GATEWAY-API-KEY"))
+                    || headers.containsKey("X-LoomAI-MCP-Runtime-Key")) {
+                    exchange.sendResponseHeaders(403, -1);
+                    return;
+                }
+                received.set(mapper.readTree(exchange.getRequestBody()));
+                exchange.getResponseHeaders().set("Content-Type", "application/x-ndjson");
+                exchange.sendResponseHeaders(200, 0);
+                var out = exchange.getResponseBody();
+                out.write("""
+                    {"type":"progress","progress":0.25,"total":1.5,"progressToken":"private-token","message":"private-message"}
+                    """.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                try {
+                    if (!releaseResult.await(10, TimeUnit.SECONDS)) return;
+                } catch (InterruptedException cancelled) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                out.write("""
+                    {"type":"result","result":{"success":true,"data":{"receipt":"done"}}}
+                    """.getBytes(StandardCharsets.UTF_8));
+            }
+        });
+        server.start();
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var controller = controllerWithGateway("http://127.0.0.1:" + server.getAddress().getPort());
+            var response = new MockHttpServletResponse() {
+                @Override public void flushBuffer() {
+                    super.flushBuffer();
+                    flushed.countDown();
+                }
+            };
+            var body = request(true);
+            body.withObject("/params").put("actorId", "spoofed");
+            body.withObject("/trace").put("progressToken", "attacker").putObject("mcpSecretValues").put("BAD", "attacker");
+            var request = streamRequest(body);
+            var running = executor.submit(() -> controller.execute("dep-1", "staging", "runtime-key", request, response));
+            try {
+                assertThat(flushed.await(5, TimeUnit.SECONDS)).isTrue();
+                assertThat(running.isDone()).isFalse();
+                assertThat(response.getContentType()).startsWith("application/x-ndjson");
+                assertThat(response.getHeader("X-Accel-Buffering")).isEqualTo("no");
+                assertThat(mapper.readTree(response.getContentAsString())).isEqualTo(
+                    mapper.readTree("{\"type\":\"progress\",\"progress\":0.25,\"total\":1.5}"));
+            } finally {
+                releaseResult.countDown();
+            }
+            assertThat(running.get(5, TimeUnit.SECONDS)).isNull();
+            assertThat(calls.get()).isOne();
+            assertThat(received.get().at("/params/actorId").asText()).isEqualTo("user-1");
+            assertThat(received.get().toString()).contains("owned-business-token").doesNotContain("spoofed", "attacker");
+            var lines = response.getContentAsString().lines().toList();
+            assertThat(lines).hasSize(2);
+            assertThat(mapper.readTree(lines.get(1)).at("/result/data/receipt").asText()).isEqualTo("done");
+            assertThat(response.getContentAsString()).doesNotContain("private-", "owned-business-token", "registered-key");
+            verify(authority).authenticateMcpRuntime(deployment, version, release, "runtime-key");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private McpRuntimeController controllerWithGateway(String url) throws Exception {
+        var properties = mock(PlatformProductProvisioningProperties.class);
+        var services = mock(PlatformManagedProductServiceService.class);
+        var secrets = mock(PlatformSecretService.class);
+        var registration = new PlatformManagedProductServiceEntity();
+        registration.setBaseUrl(url);
+        registration.setSecretName("gateway-secret");
+        when(properties.mcpExecutionGatewayServiceRef()).thenReturn("managed");
+        when(services.requireService("managed")).thenReturn(registration);
+        when(secrets.resolveSecret("gateway-secret")).thenReturn("registered-key");
+        var gateway = new McpConnectionGatewayClient(properties, services, secrets, mapper, new McpSafeHttpTransport(mapper));
+        var resolver = mock(McpConnectionExecutionResolver.class);
+        when(resolver.resolveExecution("mcp-1", "dep-1", "staging", "cancel", "hash-1"))
+            .thenReturn(new McpConnectionContracts.ExecutionResolution(mapper.readTree("{\"connectionRevision\":1,\"connectionId\":\"mcp-1\"}"),
+                Map.of("MCP_SECRET_CONNECTION", "owned-business-token")));
+        var adapters = new McpInternalAdapters(resolver, gateway, mapper);
+        return new McpRuntimeController(new McpRuntimeExecutionService(deployments, releases, versions, targets, authority, adapters, mapper), mapper);
+    }
+
+    @Test void anonymousAllowedReadStillCannotOpenAnActivityChannel() throws Exception {
+        ObjectNode manifest = (ObjectNode) mapper.readTree(version.getManifestJson());
+        ((ObjectNode) manifest.at("/actionsConfig/actions/0")).put("accessMode", "READ").put("anonymousAllowed", true);
+        version.setManifestJson(manifest.toString());
+        var output = new MockHttpServletResponse();
+        var denied = new McpRuntimeController(service, mapper).execute("dep-1", "staging", "key", streamRequest(request(false)), output);
+        assertThat(denied.getStatusCode().value()).isEqualTo(403);
+        assertThat(output.isCommitted()).isFalse();
+        verifyNoInteractions(connections);
+    }
+
+    @Test void brokenWriteStreamDoesNotDispatchAgainOrForwardTransportDetails() throws Exception {
+        when(connections.executeWithProgress(any(), any())).thenThrow(new IllegalStateException("secret upstream details"));
+        var output = new MockHttpServletResponse();
+        new McpRuntimeController(service, mapper).execute("dep-1", "staging", "key", streamRequest(request(true)), output);
+        assertThat(mapper.readTree(output.getContentAsString())).isEqualTo(
+            mapper.readTree("{\"type\":\"error\",\"errorCode\":\"MCP_EXECUTION_OUTCOME_UNKNOWN\"}"));
+        verify(connections, times(1)).executeWithProgress(any(), any());
+        verify(connections, never()).execute(any());
+    }
+
+    private MockHttpServletRequest streamRequest(ObjectNode body) throws Exception {
+        var request = new MockHttpServletRequest();
+        request.addHeader("Accept", "application/x-ndjson");
+        request.setContent(mapper.writeValueAsBytes(body));
+        return request;
     }
 
     private ObjectNode request(boolean authenticated) throws Exception {

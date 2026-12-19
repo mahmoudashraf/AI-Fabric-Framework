@@ -1,11 +1,16 @@
 package com.ai.fabric.platform.backend.mcp.connection;
 
+import com.ai.fabric.platform.backend.mcp.runtime.McpRuntimeConnectionResolver.Progress;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Consumer;
 import org.apache.hc.client5.http.*;
 import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
 import org.apache.hc.client5.http.config.*;
@@ -21,6 +26,7 @@ import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.ssl.SSLContexts;
 import org.apache.hc.core5.util.Timeout;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -51,18 +57,49 @@ public class McpSafeHttpTransport {
     }
 
     public Response request(String method, URI supplied, Map<String, String> headers, String body, String contentType) {
-        return request(method, supplied, headers, body, contentType, true, 15, 5);
+        return request(method, supplied, headers, body, contentType, true, 15, 5, MediaType.APPLICATION_JSON_VALUE,
+            McpSafeHttpTransport::readResponse);
     }
 
     /** The URL must originate solely from the administrator-managed product-service registry. */
     Response managedGateway(URI uri, Map<String, String> headers, String body, boolean execution) {
-        if (uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null
-            || !Set.of("https", "http").contains(uri.getScheme())) throw failure("Managed MCP gateway URL is invalid.");
-        return request("POST", uri, headers, body, "application/json", false, 65, 60);
+        return request("POST", gatewayUri(uri), headers, body, "application/json", false, 65, 60,
+            MediaType.APPLICATION_JSON_VALUE, McpSafeHttpTransport::readResponse);
     }
 
-    private Response request(String method, URI supplied, Map<String, String> headers, String body, String contentType,
-        boolean publicOnly, int deadlineSeconds, int responseSeconds) {
+    JsonNode managedExecution(URI uri, Map<String, String> headers, String body, Consumer<Progress> progress) {
+        return request("POST", gatewayUri(uri), headers, body, "application/json", false, 65, 60,
+            MediaType.APPLICATION_NDJSON_VALUE, (response, input, limit, deadline) -> {
+                Header[] types = response.getHeaders("Content-Type");
+                if (response.getCode() != 200 || types.length != 1 || !MediaType.APPLICATION_NDJSON_VALUE
+                    .equalsIgnoreCase(ContentType.parse(types[0].getValue()).getMimeType())) {
+                    throw failure("Managed MCP gateway did not return an execution stream.");
+                }
+                return new McpGatewayFrames(mapper, progress).read(input, limit, deadline);
+            });
+    }
+
+    private static URI gatewayUri(URI uri) {
+        if (uri.getHost() == null || uri.getUserInfo() != null || uri.getFragment() != null
+            || !Set.of("https", "http").contains(uri.getScheme())) throw failure("Managed MCP gateway URL is invalid.");
+        return uri;
+    }
+
+    @FunctionalInterface
+    private interface ResponseReader<T> {
+        T read(ClassicHttpResponse response, InputStream input, int maxBytes, long deadline) throws IOException;
+    }
+
+    private static Response readResponse(ClassicHttpResponse response, InputStream input, int maxBytes, long deadline) throws IOException {
+        byte[] bytes = input.readNBytes(maxBytes + 1);
+        if (bytes.length > maxBytes) throw failure("MCP response exceeded its size limit.");
+        var headers = new LinkedHashMap<String, String>();
+        for (Header h : response.getHeaders()) headers.put(h.getName().toLowerCase(Locale.ROOT), h.getValue());
+        return new Response(response.getCode(), Map.copyOf(headers), new String(bytes, StandardCharsets.UTF_8));
+    }
+
+    private <T> T request(String method, URI supplied, Map<String, String> headers, String body, String contentType,
+        boolean publicOnly, int deadlineSeconds, int responseSeconds, String accept, ResponseReader<T> reader) {
         URI uri = publicOnly ? validate(supplied.toString()) : supplied;
         int maxBytes = publicOnly ? MAX_BYTES : 8 * 1024 * 1024;
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(deadlineSeconds);
@@ -73,7 +110,7 @@ public class McpSafeHttpTransport {
         var request = new HttpUriRequestBase(method, uri);
         request.setConfig(RequestConfig.custom().setConnectionRequestTimeout(Timeout.ofSeconds(2))
             .setResponseTimeout(Timeout.ofSeconds(responseSeconds)).setHardCancellationEnabled(true).build());
-        request.setHeader("Accept", "application/json");
+        request.setHeader("Accept", accept);
         request.setHeader("Accept-Encoding", "identity");
         request.setHeader("Connection", "close");
         headers.forEach(request::setHeader);
@@ -83,17 +120,22 @@ public class McpSafeHttpTransport {
                 Math.max(1, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
             try (var response = http.executeOpen(HttpHost.create(uri), request, null)) {
                 String encoding = response.getFirstHeader("Content-Encoding") == null ? "identity" : response.getFirstHeader("Content-Encoding").getValue();
-                if (!"identity".equalsIgnoreCase(encoding)) throw failure("MCP authorization responses must use identity encoding.");
+                if (response.getHeaders("Content-Encoding").length > 1 || !"identity".equalsIgnoreCase(encoding))
+                    throw failure("MCP authorization responses must use identity encoding.");
                 if (response.getEntity() != null && response.getEntity().getContentLength() > maxBytes) throw failure("MCP response exceeds its size limit.");
-                byte[] bytes = response.getEntity() == null ? new byte[0] : response.getEntity().getContent().readNBytes(maxBytes + 1);
-                if (bytes.length > maxBytes || System.nanoTime() > deadline) throw failure("MCP response exceeded its finite size/deadline.");
-                var responseHeaders = new LinkedHashMap<String, String>();
-                for (Header h : response.getHeaders()) responseHeaders.put(h.getName().toLowerCase(Locale.ROOT), h.getValue());
-                return new Response(response.getCode(), Map.copyOf(responseHeaders), new String(bytes, StandardCharsets.UTF_8));
+                InputStream input = response.getEntity() == null ? InputStream.nullInputStream() : response.getEntity().getContent();
+                try {
+                    T result = reader.read(response, input, maxBytes, deadline);
+                    if (System.nanoTime() > deadline) throw failure("MCP response exceeded its finite deadline.");
+                    return result;
+                } finally {
+                    // Do not drain a rejected stream or a disconnected caller's upstream response.
+                    request.cancel();
+                }
             } finally {
                 request.cancel(); http.close(CloseMode.IMMEDIATE); cancellation.cancel(false);
             }
-        } catch (ResponseStatusException failure) { throw failure; }
+        } catch (ResponseStatusException | UncheckedIOException failure) { throw failure; }
         catch (Exception failure) { throw failure("MCP authorization request could not be completed."); }
     }
 

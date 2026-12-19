@@ -85,7 +85,8 @@ public class PlatformVerificationSuiteScriptContextService {
             case SCRIPT_DOCUMENT_KNOWLEDGE_OPERATIONS -> buildDocumentKnowledgeOperations();
             default -> throw new ResponseStatusException(BAD_REQUEST, "Unsupported verification suite script: " + scriptKey);
         };
-        if (environmentOverrides == null || environmentOverrides.isEmpty()) {
+        if (SCRIPT_COOLIFY_PROVIDER_VERIFICATION.equals(scriptKey)
+            || environmentOverrides == null || environmentOverrides.isEmpty()) {
             return base;
         }
         Map<String, String> environment = new LinkedHashMap<>(base.environment());
@@ -366,12 +367,7 @@ public class PlatformVerificationSuiteScriptContextService {
             "COOLIFY_STAGING_API_TOKEN",
             "Missing required platform secret for Coolify provider verification: COOLIFY_STAGING_API_TOKEN"
         );
-        String productionToken = requireSecret(
-            "COOLIFY_PRODUCTION_API_TOKEN",
-            "Missing required platform secret for Coolify provider verification: COOLIFY_PRODUCTION_API_TOKEN"
-        );
         secretEnvironment.put("COOLIFY_STAGING_API_TOKEN", stagingToken);
-        secretEnvironment.put("COOLIFY_PRODUCTION_API_TOKEN", productionToken);
 
         return new PlatformVerificationScriptContextSummary(
             "scripts/verify-coolify-provider.sh",

@@ -17,6 +17,7 @@ public class DeploymentOperationsProperties {
     private boolean allowInsecureHttp;
     private String providerUsageMode = "FUNDED";
     private Set<String> teamAuthorizedTargets = Set.of();
+    private Set<String> fundedDeploymentTargets = Set.of();
 
     public Mode getMode() { return mode; }
     public void setMode(Mode value) { mode = value; }
@@ -33,5 +34,9 @@ public class DeploymentOperationsProperties {
     public Set<String> getTeamAuthorizedTargets() { return teamAuthorizedTargets; }
     public void setTeamAuthorizedTargets(Set<String> value) {
         teamAuthorizedTargets = value == null ? Set.of() : Set.copyOf(value);
+    }
+    public Set<String> getFundedDeploymentTargets() { return fundedDeploymentTargets; }
+    public void setFundedDeploymentTargets(Set<String> value) {
+        fundedDeploymentTargets = value == null ? Set.of() : Set.copyOf(value);
     }
 }

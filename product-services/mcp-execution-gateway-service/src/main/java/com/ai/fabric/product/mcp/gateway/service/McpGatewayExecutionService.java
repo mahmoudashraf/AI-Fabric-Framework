@@ -8,6 +8,7 @@ import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.DiscoveryRequ
 import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.DiscoveryResponse;
 import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.ExpectedTool;
 import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.McpToolSummary;
+import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.Progress;
 import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.ServerRequest;
 import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.ServerVerificationRequest;
 import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.ServerVerificationResponse;
@@ -48,6 +49,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
@@ -292,6 +294,29 @@ public class McpGatewayExecutionService {
     }
 
     public ActionExecuteResponse executeAction(ActionExecuteRequest request) {
+        return executeAction(request, null);
+    }
+
+    /** Only the authenticated Platform's reconstructed managed binding may opt into activity. */
+    public boolean permitsProgress(ActionExecuteRequest request) {
+        if (request.trace() == null || request.actionConfig() != null || !StringUtils.hasText(request.actionId())) return false;
+        JsonNode trace = objectMapper.valueToTree(request.trace());
+        JsonNode action = trace.path("actionConfig");
+        JsonNode mcp = action.path("execution").path("mcp");
+        JsonNode server = action.path("mcpServers").path(mcp.path("serverRef").asText());
+        return trace.path("authenticated").booleanValue()
+            && StringUtils.hasText(trace.at("/authContext/subjectId").textValue())
+            && !"ANONYMOUS_SESSION".equals(trace.at("/authContext/subjectType").asText())
+            && request.actionId().equals(action.path("name").textValue())
+            && "mcp-tool".equals(action.path("adapterType").textValue())
+            && StringUtils.hasText(mcp.path("connectionId").textValue())
+            && StringUtils.hasText(mcp.path("toolSchemaHash").textValue())
+            && mcp.path("connectionId").equals(server.path("connectionId"))
+            && mcp.path("connectionRevision").isIntegralNumber()
+            && mcp.path("connectionRevision").equals(server.path("connectionRevision"));
+    }
+
+    public ActionExecuteResponse executeAction(ActionExecuteRequest request, Consumer<Progress> progress) {
         boolean writeAction = false;
         boolean toolCallStarted = false;
         try {
@@ -334,6 +359,7 @@ public class McpGatewayExecutionService {
             ToolVerificationResult drift = null;
             JsonNode result;
             if (usesDirectJsonRpcToolCall(mcp, serverBinding)) {
+                // Direct checkout has no negotiated session. Keep its JSON-RPC request token-free.
                 toolCallStarted = true;
                 result = mcpClient.toolsCall(endpoint, toolName, arguments, options);
             } else {
@@ -349,7 +375,8 @@ public class McpGatewayExecutionService {
                         );
                     }
                     toolCallStarted = true;
-                    result = mcpClient.toolsCall(session, toolName, arguments, options);
+                    result = progress == null ? mcpClient.toolsCall(session, toolName, arguments, options)
+                        : mcpClient.toolsCall(session, toolName, arguments, options, progress);
                 }
             }
             if (!result.path("isError").asBoolean(false) && actionConfig.has("outputSchema")) {

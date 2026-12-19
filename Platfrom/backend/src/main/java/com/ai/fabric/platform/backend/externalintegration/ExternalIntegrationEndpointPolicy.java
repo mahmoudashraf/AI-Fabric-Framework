@@ -39,14 +39,30 @@ public class ExternalIntegrationEndpointPolicy {
         }
     }
     public void requirePublicDns(Set<String> hosts) {
+        requirePublicDns(hosts, false);
+    }
+    /** Match WorkerChannel's signed delivery policy before activating a release. */
+    public void requireWorkerDeliveryDns(String host) {
+        requirePublicDns(Set.of(host), true);
+    }
+    private void requirePublicDns(Set<String> hosts, boolean workerDelivery) {
         for (String host : hosts) {
             requireHost(host);
             try {
                 InetAddress[] addresses = lookup.resolve(host);
-                if (addresses == null || addresses.length == 0 || addresses.length > 32) throw ExternalIntegrationPolicy.conflict("ENDPOINT_DNS_UNPROVEN");
-                for (InetAddress address : addresses) if (!routable(address)) throw ExternalIntegrationPolicy.conflict("ENDPOINT_ADDRESS_FORBIDDEN");
+                if (addresses == null || addresses.length == 0 || addresses.length > (workerDelivery ? 8 : 32))
+                    throw ExternalIntegrationPolicy.conflict("ENDPOINT_DNS_UNPROVEN");
+                for (InetAddress address : addresses)
+                    if (!routable(address) || (workerDelivery && excludedWorkerAddress(address)))
+                        throw ExternalIntegrationPolicy.conflict("ENDPOINT_ADDRESS_FORBIDDEN");
             } catch (UnknownHostException error) { throw ExternalIntegrationPolicy.conflict("ENDPOINT_DNS_UNPROVEN"); }
         }
+    }
+    private boolean excludedWorkerAddress(InetAddress address) {
+        byte[] bytes = address.getAddress();
+        int a = Byte.toUnsignedInt(bytes[0]), b = Byte.toUnsignedInt(bytes[1]);
+        if (bytes.length == 16) return a == 0x20 && (b == 1 || b == 2);
+        return (a == 192 && b == 88) || "168.63.129.16".equals(address.getHostAddress());
     }
     private boolean routable(InetAddress address) {
         if (address == null || address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()

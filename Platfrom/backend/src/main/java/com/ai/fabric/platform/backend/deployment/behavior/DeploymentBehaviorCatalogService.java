@@ -619,6 +619,14 @@ public class DeploymentBehaviorCatalogService {
         boolean managedTasks = com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler.enabled(behaviorConfig);
         if (com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.enabled(behaviorConfig)) {
             capabilities.add(com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.CAPABILITY);
+            if (com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(behaviorConfig)) {
+                capabilities.add(com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.CAPABILITY);
+                capabilities.add("mcp-live-progress-v1");
+                migrationIds.add("external-worker-runs-v31");
+                endpointClasses.add("external-worker-control");
+            }
+            if (com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.businessChat(behaviorConfig))
+                capabilities.add(com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.TEAM_CAPABILITY);
             if (com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.extendedBundleRequired(behaviorConfig))
                 capabilities.add(com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.EXTENDED_BUNDLE_CAPABILITY);
             capabilities.add("ai-fabric-execution");

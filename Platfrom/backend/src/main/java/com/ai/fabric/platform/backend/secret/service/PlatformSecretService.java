@@ -80,6 +80,7 @@ public class PlatformSecretService {
     }
 
     public String resolveSecret(String name) {
+        requireOrdinarySecret(name);
         return resolveSecretValue(name, platformSecretRepository.findById(name).orElse(null));
     }
 
@@ -101,8 +102,15 @@ public class PlatformSecretService {
         return null;
     }
 
+    private static void requireOrdinarySecret(String name) {
+        // Never export a worker signing credential through editable provider, connector or header placeholders.
+        if (name != null && name.startsWith(com.ai.fabric.platform.backend.deployment.authority.ExternalWorkerSecrets.PREFIX))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "WORKER_SECRET_REQUIRES_FROZEN_AUTHORITY");
+    }
+
     /** Prevent a customer-authored reference from exporting another deployment or target's credential. */
     public String resolveSecretForDeployment(String name, String deploymentId, String targetProfileId) {
+        requireOrdinarySecret(name);
         PlatformSecretEntity stored = platformSecretRepository.findById(name).orElse(null);
         if (stored != null && (stored.getDeploymentId() != null || stored.getTargetProfileId() != null)) {
             if (deploymentId == null || !deploymentId.equals(stored.getDeploymentId())

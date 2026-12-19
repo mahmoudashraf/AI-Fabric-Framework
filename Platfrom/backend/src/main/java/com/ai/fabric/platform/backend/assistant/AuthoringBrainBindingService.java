@@ -61,6 +61,7 @@ public class AuthoringBrainBindingService {
         try { behavior = mapper.readTree(version.getBehaviorConfigJson()); }
         catch (Exception invalid) { throw unavailable(); }
         authority.requireReleaseUnchangedForProvisioning(deployment, version, release);
+        if (com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(behavior)) throw unavailable();
         if (conversationOnly) return new Binding(deployment.getId(), release.getId(), endpoints.runtimeBaseUrl(release), "", "",
             behavior.at("/workflowAssistance/contentHash").asText(), 0, 0,
             List.of("configuration:author", "chat:query", "chat:messages", "chat:conversations"));

@@ -46,6 +46,21 @@ class ProviderUsageModeResolverTest {
         assertThat(resolver.resolve(deployment, "target")).isEqualTo("TEAM_AUTHORIZED");
     }
 
+    @Test void grantRequirementIsExactAndCannotExpandTheServerAllowlist() {
+        properties.setProviderUsageMode("TEAM_AUTHORIZED");
+        properties.setTeamAuthorizedTargets(Set.of("target", "other"));
+        properties.setFundedDeploymentTargets(Set.of("deployment:target", "deployment:blocked", "*:other"));
+        assertThat(resolver.resolve(deployment, "target")).isEqualTo("FUNDED");
+        assertThat(resolver.resolve(deployment, "other")).isEqualTo("TEAM_AUTHORIZED");
+        assertThatThrownBy(() -> resolver.resolve(deployment, "blocked")).hasMessageContaining("TEAM_TARGET_NOT_AUTHORIZED");
+        assertThat(resolver.forRelease(deployment, release)).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM provider_usage_allocations", Integer.class)).isZero();
+        deployment.setId("other");
+        assertThat(resolver.resolve(deployment, "target")).isEqualTo("TEAM_AUTHORIZED");
+        properties.setProviderUsageMode("CUSTOMER_KEY");
+        assertThatThrownBy(() -> resolver.resolve(deployment, "target")).hasMessageContaining("CUSTOMER_KEY_NOT_SUPPORTED");
+    }
+
     @Test void historicalAllocationsDoNotOverrideTheServerAuthorizedModeForANewRelease() {
         properties.setProviderUsageMode("TEAM_AUTHORIZED"); properties.setTeamAuthorizedTargets(Set.of("target", "other"));
         jdbc.update("INSERT INTO provider_usage_allocations(approval_id,deployment_id,target_profile_id) VALUES ('approval','deployment','target')");
