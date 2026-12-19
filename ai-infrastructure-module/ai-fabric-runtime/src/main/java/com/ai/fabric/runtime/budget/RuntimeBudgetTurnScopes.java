@@ -88,12 +88,20 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
 
     /** Restore an already-admitted durable root; every native exchange still reserves its own usage. */
     public Turn openGoalSegment(RuntimeResolvedIdentity identity, ChatReceipt rootReceipt, OrchestrationTurnGuard guard) {
+        return openSegment(identity, rootReceipt, guard, "configuration:author");
+    }
+
+    public Turn openWorkerSegment(RuntimeResolvedIdentity identity, ChatReceipt rootReceipt, OrchestrationTurnGuard guard) {
+        return openSegment(identity, rootReceipt, guard, "worker:start");
+    }
+
+    private Turn openSegment(RuntimeResolvedIdentity identity, ChatReceipt rootReceipt, OrchestrationTurnGuard guard, String requiredScope) {
         requireNoScope();
         var auth = Objects.requireNonNull(identity).getAuthContext();
         var scope = budgets.scope();
         if (rootReceipt == null || guard == null || auth == null
             || !scope.customerId().equals(auth.getCustomerId()) || !scope.deploymentId().equals(auth.getDeploymentId())
-            || !auth.getGrantedScopes().contains("configuration:author")
+            || !auth.getGrantedScopes().contains(requiredScope)
             || !"TRUSTED_BACKEND".equals(String.valueOf(auth.getCallerType()))
             || !"PRIVATE_RUNTIME_BACKEND_MEDIATED".equals(String.valueOf(auth.getAuthMode()))
             || auth.getExpiresAt() == null || !java.time.Instant.now().isBefore(auth.getExpiresAt()))

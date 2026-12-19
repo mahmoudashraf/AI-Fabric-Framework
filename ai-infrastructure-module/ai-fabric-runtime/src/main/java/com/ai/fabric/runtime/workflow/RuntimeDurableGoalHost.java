@@ -35,6 +35,8 @@ import static org.springframework.http.HttpStatus.*;
 /** Restores host authority on the SDK worker; owns no queue, provider loop or browser credentials. */
 @Component
 public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
+    @org.springframework.beans.factory.annotation.Autowired
+    private ObjectProvider<com.ai.fabric.runtime.worker.WorkerRuntime> workers;
     private static final String ROOTS = "authoringGoalRoots";
     private static final String STATE = "authoringGoal";
     private static final Set<String> TERMINAL = Set.of("COMPLETE", "FAILED", "CANCELLED", "BLOCKED");
@@ -124,6 +126,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
     }
 
     @Override public AIExecutionRequest<?> prepareSubmission(GoalExecutionRequest submission) {
+        if (submission.externalGoal()) return workers.getObject().prepareSubmission(submission);
         var request = submission.request();
         Root root = lookupRoot(request.trustedExecutionContext(), submission.authorityReference());
         var work = root.work();
@@ -148,6 +151,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
 
     @Override public AIExecutionResult<?> executeSegment(GoalExecutionClaim claim, AIExecutionRequest<?> persisted,
         Function<AIExecutionRequest<?>, AIExecutionResult<?>> execute) {
+        if (claim.externalGoal()) return workers.getObject().executeSegment(claim, persisted, execute);
         var record = required(repositories).findById(claim.invocationId()).orElseThrow();
         Root initial = persistedRoot(record);
         if (!claim.authorityReference().equals(initial.work().authorityReference())) throw denied();
@@ -318,7 +322,15 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         return find(identity, conversationId, workId);
     }
 
+    @Override public boolean beforeExternalCommit(GoalExecutionClaim claim, AIExecutionResult<?> result) {
+        return workers.getObject().beforeExternalCommit(claim, result);
+    }
+
     @Override public void executionUpdated(ExecutionSnapshot snapshot, String authorityReference) {
+        if (authorityReference != null && authorityReference.startsWith("worker:")) {
+            workers.getObject().executionUpdated(snapshot, authorityReference);
+            return;
+        }
         var record = required(repositories).findById(snapshot.handle().invocationId()).orElseThrow();
         if (record.status() != snapshot.handle().status()) return;
         Root root;

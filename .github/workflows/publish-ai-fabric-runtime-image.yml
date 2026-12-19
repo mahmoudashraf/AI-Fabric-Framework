@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - Platform-V11
+      - release/loomai-01081-01082-0875
     paths:
       - ".github/workflows/publish-ai-fabric-runtime-image.yml"
       - "ai-infrastructure-module/ai-fabric-runtime/**"
@@ -33,6 +34,8 @@ jobs:
     name: Verify runtime and private provider accounting
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      RELEASE_BUILD: ${{ github.ref == 'refs/heads/release/loomai-01081-01082-0875' }}
     steps:
       - name: Checkout exact source revision
         uses: actions/checkout@v4
@@ -43,6 +46,19 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
+
+      - name: Set up Node 22 for the Vega conversation fixture
+        if: env.RELEASE_BUILD == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.3'
+
+      - name: Prepare Platform classes and PostgreSQL test containers
+        if: env.RELEASE_BUILD == 'true'
+        run: |
+          mvn -B -ntp -f Platfrom/backend/pom.xml compile
+          # Both Maven suites use docker-java, whose default API is too old for newer runners.
+          echo 'JAVA_TOOL_OPTIONS=-Dapi.version=1.44' >> "$GITHUB_ENV"
 
       - name: Verify and install private provider accounting modules
         run: mvn -B -ntp -f ai-fabric-product/pom.xml -pl ai-fabric-provider-budget-openai -am install
@@ -75,6 +91,17 @@ jobs:
         run: >-
           mvn -B -ntp -f ai-infrastructure-module/pom.xml -pl ai-fabric-runtime -am
           -Dloomai.ragas.python="${RUNNER_TEMP}/loomai-ragas/bin/python" test
+
+      - name: Require ConversationTeamIntegrationTest to run without skips
+        if: env.RELEASE_BUILD == 'true'
+        working-directory: ai-infrastructure-module/ai-fabric-runtime/target/surefire-reports
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          suite = ET.parse("TEST-com.ai.fabric.runtime.workflow.ConversationTeamIntegrationTest.xml").getroot()
+          if int(suite.attrib["tests"]) == 0 or int(suite.attrib["skipped"]) != 0:
+              raise SystemExit("ConversationTeamIntegrationTest requires the compiled Platform backend and Vega fixture")
+          PY
 
   publish:
     name: Build and publish immutable runtime image

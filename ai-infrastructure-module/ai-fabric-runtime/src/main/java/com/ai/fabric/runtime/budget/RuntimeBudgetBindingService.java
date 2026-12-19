@@ -295,6 +295,10 @@ public final class RuntimeBudgetBindingService {
         return recordVerifiedInteractiveIngress(identity, "configuration:author");
     }
 
+    public ChatReceipt recordVerifiedWorkerIngress(RuntimeResolvedIdentity identity) {
+        return recordVerifiedInteractiveIngress(identity, "worker:start");
+    }
+
     public ChatReceipt recordVerifiedDocumentEvaluationIngress(RuntimeResolvedIdentity identity) {
         return recordVerifiedInteractiveIngress(identity, "documents:evaluate");
     }

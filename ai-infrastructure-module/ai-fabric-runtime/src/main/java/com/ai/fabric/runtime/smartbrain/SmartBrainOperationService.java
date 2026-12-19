@@ -525,7 +525,7 @@ public class SmartBrainOperationService {
     private String map(ExecutionHandleStatus status) {
         return switch (status) {
             case QUEUED -> "QUEUED";
-            case RUNNING, WAITING_FOR_INPUT, YIELDED, PAUSED -> "RUNNING";
+            case RUNNING, WAITING_FOR_INPUT, WAITING_EXTERNAL, YIELDED, PAUSED -> "RUNNING";
             case SUCCEEDED -> "SUCCEEDED";
             case CANCELLED -> "CANCELLED";
             case EXPIRED -> "EXPIRED";
@@ -537,6 +537,7 @@ public class SmartBrainOperationService {
         return status == ExecutionHandleStatus.QUEUED
             || status == ExecutionHandleStatus.RUNNING
             || status == ExecutionHandleStatus.WAITING_FOR_INPUT
+            || status == ExecutionHandleStatus.WAITING_EXTERNAL
             || status == ExecutionHandleStatus.YIELDED
             || status == ExecutionHandleStatus.PAUSED;
     }

@@ -1,16 +1,23 @@
 package com.ai.fabric.runtime.workflow;
 
+import ai.fabric.execution.specialist.RegisteredSpecialist;
+import ai.fabric.execution.specialist.SpecialistDefinitionSource;
 import ai.fabric.execution.specialist.SpecialistId;
+import ai.fabric.execution.specialist.SpecialistRegistry;
+import ai.fabric.execution.specialist.SpecialistWritePolicy;
+import ai.fabric.intent.orchestration.workflow.ConversationTeam;
+import ai.fabric.intent.orchestration.workflow.WorkflowDelegationProfile;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import java.nio.charset.StandardCharsets;
+import java.net.URI;
 import java.security.MessageDigest;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
@@ -20,6 +27,14 @@ import org.springframework.stereotype.Component;
 @Component
 public final class WorkflowAssistanceBundle {
     public static final String CONTRACT = "LOOMAI_WORKFLOW_ASSISTANCE_V1";
+    static final String BUSINESS_CHAT = "BUSINESS_CHAT";
+    static final String EXTERNAL_WORKER = "EXTERNAL_WORKER";
+    static final String WORKER_PROPOSAL = "worker_record_proposal";
+    private static final Map<String, Integer> WORKER_LIMITS = Map.of(
+        "revision", Integer.MAX_VALUE, "maxSteers", 1000, "maxCalls", 10000, "maxTokens", 100_000_000,
+        "maxCostMicros", 1_000_000_000, "maxEvents", 100_000, "maxEventBytes", 262_144,
+        "gapSeconds", 86_400, "retentionSeconds", 31_536_000);
+    private static final List<String> WORKER_COMMANDS = List.of("startAction", "steerAction", "statusAction", "cancelAction");
     public static final int MAX_BUNDLE_BYTES = 96_000;
     public static final int MAX_BASE64_CHARACTERS = 128_000;
     private final JsonNode content;
@@ -90,12 +105,132 @@ public final class WorkflowAssistanceBundle {
                 if (!task.matches("[A-Z][A-Z0-9_]{1,63}") || !profiles.containsKey(profile) || routes.putIfAbsent(task, profile) != null) throw invalid();
             }
             bindings = Map.copyOf(routes);
+            if (content.has("entryPoint") && !businessChat() && !externalWorker()) throw invalid();
+            if (!businessChat() && content.has("managerMode")) throw invalid();
+            if (!externalWorker() && (content.has("worker") || content.has("workerActionPins"))) throw invalid();
+            if (!authoring() && (!bindings.isEmpty() || !content.at("/goal/enabled").booleanValue())) throw invalid();
+            if (externalWorker()) validateWorker();
+            if (businessChat()) validateTeam();
         } catch (Exception failure) { throw invalid(); }
     }
     public boolean enabled() { return hash != null; }
     public String contentHash() { return hash; }
     public JsonNode content() { return content.deepCopy(); }
     public Map<String, Profile> profiles() { return profiles; }
+    public boolean authoring() { return enabled() && !content.has("entryPoint"); }
+    public boolean businessChat() { return BUSINESS_CHAT.equals(content.path("entryPoint").textValue()); }
+    public boolean externalWorker() { return EXTERNAL_WORKER.equals(content.path("entryPoint").textValue()); }
+    public JsonNode worker() {
+        if (!externalWorker()) throw invalid();
+        return content.get("worker").deepCopy();
+    }
+    public JsonNode workerActionPins() {
+        if (!externalWorker()) throw invalid();
+        return content.get("workerActionPins").deepCopy();
+    }
+    public Profile workerProfile() {
+        if (!externalWorker()) throw invalid();
+        return byId(defaultProfile);
+    }
+    // This artifact grants outbound delivery, command effects and finite run limits, not just presentation metadata.
+    private void validateWorker() {
+        var root = workerProfile();
+        var worker = content.path("worker");
+        var pins = content.path("workerActionPins");
+        if (profiles.size() != 1 || !root.delegatedProfiles().isEmpty() || root.requiredScopes().contains("configuration:author")
+            || !worker.isObject() || worker.size() != WORKER_LIMITS.size() + WORKER_COMMANDS.size() + 5
+            || !pins.isObject() || pins.size() != WORKER_COMMANDS.size()
+            || !content.at("/policy/maxWriteSteps").isIntegralNumber() || content.at("/policy/maxWriteSteps").intValue() < 1) throw invalid();
+        for (var field : List.of("bindingId", "workerKeyId", "deliveryKeyId")) {
+            if (!text(worker, field, 128).matches("[A-Za-z0-9][A-Za-z0-9._-]*")) throw invalid();
+        }
+        if (worker.get("workerKeyId").equals(worker.get("deliveryKeyId"))
+            || !text(worker, "applicationSubject", 200).matches("[A-Za-z0-9][A-Za-z0-9._:@/-]*")) throw invalid();
+        var url = URI.create(text(worker, "deliveryUrl", 2048));
+        var host = url.getHost();
+        if (!"https".equals(url.getScheme()) || host == null || host.length() > 253
+            || !host.matches("[a-z][a-z0-9-]*(?:\\.[a-z0-9][a-z0-9-]*)*\\.[a-z]{2,63}")
+            || Set.of("localhost", "local", "internal", "lan", "home", "invalid").contains(host.substring(host.lastIndexOf('.') + 1))
+            || !Set.of(host, host + ":443").contains(url.getRawAuthority()) || url.getRawQuery() != null
+            || url.getRawFragment() != null || !url.normalize().equals(url)
+            || !url.getRawPath().matches("[A-Za-z0-9/_~.-]*/events") || url.getRawPath().contains("//")) throw invalid();
+        WORKER_LIMITS.forEach((field, max) -> {
+            var n = worker.path(field);
+            if (!n.isIntegralNumber() || !n.canConvertToInt() || n.intValue() < 1 || n.intValue() > max) throw invalid();
+        });
+        if (worker.get("retentionSeconds").intValue() < worker.get("gapSeconds").intValue()) throw invalid();
+        var names = new LinkedHashSet<>(Set.of(WORKER_PROPOSAL));
+        var tools = new LinkedHashSet<String>();
+        JsonNode first = null;
+        for (var command : WORKER_COMMANDS) {
+            String name = text(worker, command, 128);
+            var pin = pins.path(name);
+            if (!name.matches("[A-Za-z][A-Za-z0-9_.-]*") || !names.add(name)
+                || AuthoringPlatformClient.READS.contains(name) || AuthoringPlatformClient.WRITES.contains(name)
+                || !pin.isObject() || pin.size() != 6 || !tools.add(text(pin, "toolName", MAX_BUNDLE_BYTES))
+                || !text(pin, "toolSchemaHash", 71).matches("sha256:[a-f0-9]{64}")
+                || !pin.path("connectionRevision").isIntegralNumber() || !pin.path("connectionRevision").canConvertToLong()
+                || pin.path("connectionRevision").longValue() < 1) throw invalid();
+            if (first == null) first = pin;
+            for (var field : List.of("connectionId", "serverRef", "targetProfileId")) {
+                if (!text(pin, field, MAX_BUNDLE_BYTES).equals(first.path(field).textValue())) throw invalid();
+            }
+            if (!first.get("connectionRevision").equals(pin.get("connectionRevision"))) throw invalid();
+        }
+        if (!names.equals(root.allowedActions())) throw invalid();
+    }
+
+    private void validateTeam() {
+        var manager = byId(defaultProfile);
+        if (!"DELEGATE_ONLY".equals(content.path("managerMode").textValue()) || manager.delegatedProfiles().isEmpty()
+            || manager.delegatedProfiles().size() != profiles.size() - 1) throw invalid();
+        var ceiling = new LinkedHashSet<String>();
+        for (var id : manager.delegatedProfiles()) {
+            var child = byId(id);
+            if (!child.delegatedProfiles().isEmpty() || child.allowedActions().isEmpty()
+                || !manager.requiredScopes().contains("specialist:" + child.specialist())) throw invalid();
+            ceiling.addAll(child.allowedActions());
+        }
+        if (!ceiling.equals(manager.allowedActions()) || ceiling.contains(WORKER_PROPOSAL)) throw invalid();
+    }
+
+    // Never use a catalogue entry to widen or relabel the registered manifest's execution grant.
+    RegisteredSpecialist registered(Profile profile, SpecialistRegistry registry) {
+        var registered = registry.requireRegistered(profile.specialist());
+        var definition = registered.definition();
+        var execution = definition.executionProfile();
+        var capabilities = execution.requestedCapabilities();
+        var allowed = new LinkedHashSet<>(capabilities.requestableReadActions());
+        allowed.addAll(capabilities.proposableWriteActions());
+        if (registered.source() != SpecialistDefinitionSource.MANIFEST
+            || !("workflow-" + profile.id() + "@1").equals(registered.id().toString())
+            || !execution.workflowPolicy().goalMode() || !profile.delegatedProfiles().equals(execution.workflowPolicy().goal().delegatedProfiles())
+            || !allowed.equals(profile.allowedActions()) || !allowed.equals(capabilities.visibleActions())
+            || execution.writePolicy() != (execution.writeEnabled() ? SpecialistWritePolicy.ACTION_POLICY : SpecialistWritePolicy.DISABLED)
+            || !instructions(profile.id()).trim().equals(definition.instructions().promptOverlay())) throw invalid();
+        if (externalWorker() && (!capabilities.requestableReadActions().equals(Set.of(content.at("/worker/statusAction").textValue()))
+            || execution.workflowPolicy().maxWrites() < 1)) throw invalid();
+        return registered;
+    }
+
+    public ConversationTeam team(SpecialistRegistry registry) {
+        if (!businessChat()) throw invalid();
+        var manager = byId(defaultProfile);
+        var definitions = new LinkedHashMap<String, RegisteredSpecialist>();
+        for (var item : content.path("profiles")) {
+            String id = item.path("id").textValue();
+            var registration = registered(byId(id), registry);
+            if (!text(item, "purpose", 500).trim().equals(registration.definition().instructions().objective())) throw invalid();
+            definitions.put(id, registration);
+        }
+        var members = manager.delegatedProfiles().stream().map(id -> {
+            var registration = definitions.get(id);
+            var instructions = registration.definition().instructions();
+            return new ConversationTeam.Member(new WorkflowDelegationProfile(id, registration.contentHash(),
+                instructions.promptOverlay(), byId(id).allowedActions().stream().sorted().toList()), instructions.objective());
+        }).toList();
+        return new ConversationTeam(hash, definitions.get(defaultProfile).definition().instructions().promptOverlay(), members);
+    }
     public Profile byId(String id) {
         Profile profile = profiles.get(id);
         if (profile == null) throw new IllegalArgumentException("WORKFLOW_PROFILE_UNAVAILABLE");
@@ -106,23 +241,26 @@ public final class WorkflowAssistanceBundle {
         var result = new java.util.ArrayList<ai.fabric.intent.orchestration.workflow.WorkflowDelegationProfile>();
         for (String id : byId(rootProfile).delegatedProfiles()) {
             var profile = byId(id);
-            String instructions = null;
-            for (var resource : content.path("resources")) {
-                if ("SpecialistPromptProfile".equals(resource.path("kind").asText())
-                    && ("workflow-" + id).equals(resource.path("metadata").path("name").asText())) {
-                    if (instructions != null) throw invalid();
-                    instructions = text(resource.path("spec"), "constraints", 32000);
-                }
-            }
-            if (instructions == null) throw invalid();
             result.add(new ai.fabric.intent.orchestration.workflow.WorkflowDelegationProfile(id,
-                registry.requireRegistered(profile.specialist()).contentHash(), instructions,
+                registry.requireRegistered(profile.specialist()).contentHash(), instructions(id),
                 profile.allowedActions().stream().sorted().toList()));
         }
         return java.util.List.copyOf(result);
     }
+    private String instructions(String id) {
+        String instructions = null;
+        for (var resource : content.path("resources")) {
+            if ("SpecialistPromptProfile".equals(resource.path("kind").asText())
+                && ("workflow-" + id).equals(resource.path("metadata").path("name").asText())) {
+                if (instructions != null) throw invalid();
+                instructions = text(resource.path("spec"), "constraints", 32000);
+            }
+        }
+        if (instructions == null) throw invalid();
+        return instructions;
+    }
     public Profile select(String task, String requestedProfile) {
-        if (!enabled() || task == null || !task.matches("[A-Z][A-Z0-9_]{1,63}")
+        if (!authoring() || task == null || !task.matches("[A-Z][A-Z0-9_]{1,63}")
             || !bindings.containsKey(task) && !"CONFIGURATION".equals(task)) throw new IllegalArgumentException("WORKFLOW_TASK_UNAVAILABLE");
         String configured = bindings.getOrDefault(task, defaultProfile);
         if (requestedProfile != null && !requestedProfile.isBlank() && !configured.equals(requestedProfile))

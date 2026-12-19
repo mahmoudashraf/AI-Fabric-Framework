@@ -168,6 +168,8 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
 
     @Override public WorkflowExecution bind(String invocationId, SpecialistDefinition<?, ?> definition,
         AIExecutionRequest<?> request, OrchestrationContext context) {
+        var external = com.ai.fabric.runtime.worker.WorkerRuntime.current();
+        if (external != null) return external.bind(invocationId, definition, request, context);
         Invocation invocation = current.get();
         if (invocation == null || !definition.id().equals(invocation.profile().specialist())
             || !request.specialistId().equals(definition.id())) throw new IllegalArgumentException("WORKFLOW_HOST_AUTHORITY_REQUIRED");
