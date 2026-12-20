@@ -246,6 +246,14 @@ public class CoolifyApiClient {
         return Optional.of(toDeployment(response));
     }
 
+    JsonNode transferCreationAudit(CoolifyConnection connection) {
+        return requestJson(connection, "GET", "/audit-events?per_page=100", null, true);
+    }
+
+    boolean hasNoApplicationSettings(CoolifyConnection connection, String uuid) {
+        return environmentInventory(connection,uuid).isEmpty();
+    }
+
     /** A bounded complete history is required; a truncated page cannot prove that no job is pending. */
     public List<CoolifyDeploymentSummary> applicationDeploymentHistory(CoolifyConnection connection, String applicationUuid) {
         JsonNode response = requestJson(connection, "GET",

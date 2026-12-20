@@ -88,6 +88,7 @@ public class SharedServiceTransferStore {
         StoreProof store = product == Product.ENGAGE ? null : storeSnapshot();
         var proof = mapper.createObjectNode();
         proof.put("clearDuplicateProviderIds",aliases);
+        if (policy.bridgePlacement()!=null) proof.set("bridgePlacement",mapper.valueToTree(policy.bridgePlacement()));
         proof.set("registration",mapper.valueToTree(record));
         proof.set("store",mapper.valueToTree(store));
         proof.set("routes",mapper.valueToTree(route));
@@ -168,6 +169,11 @@ public class SharedServiceTransferStore {
 
     public void prepared(Placement placement, Snapshot expected, Receipt receipt) {
         guard(placement,expected);
+        if (policy.bridgePlacement()!=null || policy.engageRecovery()!=null) {
+            audit.record("MANAGED_TRANSFER_EXCEPTION_REVIEWED",SUBJECT,policy.registryId(),Map.of(
+                "receiptId",receipt.id(),"sourceFingerprint",expected.fingerprint(),
+                "evidence",policy.bridgePlacement()!=null ? policy.bridgePlacement() : policy.engageRecovery()));
+        }
         audit.record(PREPARED,SUBJECT,policy.registryId(),Map.of(
             "sourceProfile",policy.sourceProfile(),"sourceApplication",policy.sourceApplication(),
             "destinationProfile",policy.destinationProfile(),"destinationApplication",receipt.uuid(),

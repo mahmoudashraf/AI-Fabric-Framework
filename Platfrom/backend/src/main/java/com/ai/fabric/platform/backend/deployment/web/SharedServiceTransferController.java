@@ -25,6 +25,11 @@ public class SharedServiceTransferController {
         return transfer.confirm(SharedServiceTransfer.Step.PREPARE,command);
     }
 
+    @PostMapping(path = "/recover", consumes = "application/json")
+    public SharedServiceTransfer.Result recover(@RequestBody SharedServiceTransfer.Confirmation command) {
+        return transfer.confirm(SharedServiceTransfer.Step.RECOVER,command);
+    }
+
     @PostMapping(path = "/activate", consumes = "application/json")
     public SharedServiceTransfer.Result activate(@RequestBody SharedServiceTransfer.Confirmation command) {
         return transfer.confirm(SharedServiceTransfer.Step.ACTIVATE,command);

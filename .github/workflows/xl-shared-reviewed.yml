@@ -17,9 +17,6 @@ jobs:
           - image: loomai-platform-backend
             dockerfile: Platfrom/backend/deploy/railway/Dockerfile
             suffix: ''
-          - image: loomai-shopify-bridge
-            dockerfile: product-services/shopify-bridge-service/deploy/container/Dockerfile
-            suffix: '-shopify-bridge'
     steps:
       - uses: actions/checkout@v4
         with:

@@ -374,7 +374,7 @@ public class PlatformManagedServiceOwnership {
         int found = 0;
         for (var other : api.listApplications(context.connection())) {
             if (expectedUuid != null && expectedUuid.equals(other.uuid())) {
-                if (!context.location().name().equals(other.name()) || !domains.equals(other.fqdn())) throw denied();
+                if (!context.location().name().equals(other.name()) || !java.util.Objects.equals(domains,other.fqdn())) throw denied();
                 found++;
                 continue;
             }
@@ -390,6 +390,10 @@ public class PlatformManagedServiceOwnership {
 
     // The legacy source is read-only. Only a journalled create can own the new application.
     CoolifyApplicationSummary inspectTransfer(Context registered, Context placement, String uuid) {
+        return inspectTransfer(registered,placement,uuid,null);
+    }
+
+    CoolifyApplicationSummary inspectTransfer(Context registered, Context placement, String uuid, String sourceDomains) {
         var source = transferSource(registered);
         if (registered.equals(placement) && !uuid.equals(source.details().path("coolifyApplicationUuid").asText(null))) throw denied();
         var parents = parents(placement);
@@ -397,8 +401,33 @@ public class PlatformManagedServiceOwnership {
         requirePlacement(placement,uuid,app,parents);
         if (!placement.equals(registered)) {
             requireDescription(placement,app);
-            unreferenced(registered,placement,uuid,app.fqdn(),true);
+            // A newly created candidate has no routes yet. Verify its claims
+            // against the current reviewed source, never a retired hostname.
+            unreferenced(registered,placement,uuid,text(app.fqdn()) ? app.fqdn() : sourceDomains,true);
         }
+        return app;
+    }
+
+    CoolifyApplicationSummary inspectLegacyBridge(Context source, String uuid,
+                                                   SharedServiceTransferPolicy.BridgePlacement proof) {
+        var location = source.placement();
+        if (!"shopify-bridge-prod".equals(source.owner().serviceRef())
+            || !transferHasLegacyAliases(source,uuid)
+            || !location.project().equals(proof.registeredProject())
+            || !location.environment().equals(proof.registeredEnvironment())) throw denied();
+        var original = parents(source);
+        readback.requireAbsent(location,"APPLICATION",uuid,original.project(),original.environment());
+        var live = new CoolifyResourceOwnership.Location(location.endpoint(),proof.liveProject(),
+            proof.liveEnvironment(),location.server(),location.destination());
+        var observed = new Context(source.owner(),source.connection(),live,source.location(),source.targetFingerprint());
+        var actual = parents(observed);
+        if (!"product-shopify-bridge-prod".equals(actual.project().path("name").asText())
+            || !"production".equals(actual.environment().path("name").asText())
+            || actual.environment().path("applications").size()!=1
+            || original.project().path("id").equals(actual.project().path("id"))
+            || original.environment().path("id").equals(actual.environment().path("id"))) throw denied();
+        var app = api.getApplication(source.connection(),uuid).orElseThrow(PlatformManagedServiceOwnershipJournal::denied);
+        requirePlacement(observed,uuid,app,actual);
         return app;
     }
 

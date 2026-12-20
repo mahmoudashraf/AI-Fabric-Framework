@@ -55,7 +55,7 @@ final class PlatformManagedServiceOwnershipFixture {
     final DeploymentTargetProfileEntity target = new DeploymentTargetProfileEntity();
     final CoolifyTargetProfileConfig config = new CoolifyTargetProfileConfig("https://coolify.example.test","project","staging",
         "environment","server","destination","example.test",null,1,10,false,true,"8080","/health","8080");
-    final CoolifyConnection connection = new CoolifyConnection(config.baseUrl(),"synthetic-private",config);
+    final CoolifyConnection connection = new CoolifyConnection(config.baseUrl(),"42|synthetic-private",config);
     final PlatformManagedServiceOwnershipJournal journal;
     final PlatformManagedServiceOwnership ownership;
     final PlatformManagedProductProvisioningService implementation;

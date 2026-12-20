@@ -10,8 +10,15 @@ import static com.ai.fabric.platform.backend.deployment.service.PlatformManagedS
 public record SharedServiceTransferPolicy(
     String registryId, String serviceRef, String environment, String sourceProfile, String sourceApplication,
     String sourceName, String destinationProfile, String sourceCommit, String imageDigest, String evidenceRef,
-    String activationEvidence, String deploymentUuid, String legacyBridgeCommit
+    String activationEvidence, String deploymentUuid, String legacyBridgeCommit,
+    BridgePlacement bridgePlacement, EngageRecovery engageRecovery
 ) {
+    public record BridgePlacement(String registeredProject, String registeredEnvironment,
+                                  String liveProject, String liveEnvironment) { }
+    // The operator verifies the token ID and instant_deploy flag in the private
+    // controller audit. The regular API deliberately redacts sensitive fields.
+    public record EngageRecovery(String intent, String application, long eventId, long tokenId,
+                                 long teamId, long routeGeneration) { }
     enum Product {
         ENGAGE("STANDALONE_AI_WORKSPACE_SERVICE", "loomai-standalone-ai-workspace", ""),
         SHOPIFY("SHOPIFY_BRIDGE_SERVICE", "loomai-shopify-bridge", "-shopify-bridge"),
@@ -44,6 +51,18 @@ public record SharedServiceTransferPolicy(
         };
         if (legacyBridgeCommit != null && (selected != Product.SHOPIFY
             || !legacyBridgeCommit.matches("[a-f0-9]{40}") || sourceCommit.equals(legacyBridgeCommit))) throw denied();
+        if (bridgePlacement != null) {
+            if (selected != Product.SHOPIFY || legacyBridgeCommit == null
+                || required(bridgePlacement.registeredProject(),128).equals(required(bridgePlacement.liveProject(),128))
+                || required(bridgePlacement.registeredEnvironment(),128).equals(required(bridgePlacement.liveEnvironment(),128)))
+                throw denied();
+        }
+        if (engageRecovery != null && (selected != Product.ENGAGE || activationEvidence != null || deploymentUuid != null
+            || !required(engageRecovery.intent(),64).matches("sown-[0-9a-f-]{36}")
+            || !required(engageRecovery.application(),128).matches("[a-z0-9]{24}")
+            || engageRecovery.application().equals(sourceApplication) || engageRecovery.eventId() < 1
+            || engageRecovery.tokenId() < 1 || engageRecovery.teamId() < 0 || engageRecovery.routeGeneration() < 1))
+            throw denied();
         return selected;
     }
 

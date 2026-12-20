@@ -178,7 +178,7 @@ class SharedServiceTransferTest {
             case ENGAGE -> "loomai-engage-web";
         };
         policy = new SharedServiceTransferPolicy("registry",ref,"staging","old-target","old-app","legacy","target",
-            commit,digest,"review-1",null,null,null);
+            commit,digest,"review-1",null,null,null,null,null);
         when(f.services.requireService(ref)).thenAnswer(call -> f.row());
         f.jdbc.update("""
             UPDATE platform_managed_product_services SET service_ref=?, service_kind=?, status='ACTIVE',
@@ -290,13 +290,95 @@ class SharedServiceTransferTest {
     private SharedServiceTransferPolicy activationPolicy(String evidence, String job) {
         return new SharedServiceTransferPolicy(policy.registryId(),policy.serviceRef(),policy.environment(),
             policy.sourceProfile(),policy.sourceApplication(),policy.sourceName(),policy.destinationProfile(),policy.sourceCommit(),
-            policy.imageDigest(),policy.evidenceRef(),evidence,job,policy.legacyBridgeCommit());
+            policy.imageDigest(),policy.evidenceRef(),evidence,job,policy.legacyBridgeCommit(),policy.bridgePlacement(),null);
     }
 
     private SharedServiceTransferPolicy bridgeFix(String oldCommit) {
         return new SharedServiceTransferPolicy(policy.registryId(),policy.serviceRef(),policy.environment(),
             policy.sourceProfile(),policy.sourceApplication(),policy.sourceName(),policy.destinationProfile(),
-            "c".repeat(40),policy.imageDigest(),policy.evidenceRef(),null,null,oldCommit);
+            "c".repeat(40),policy.imageDigest(),policy.evidenceRef(),null,null,oldCommit,null,null);
+    }
+
+    @Test void auditedRecoveryCompletesOnlyTheOriginalEmptyEngageCreation() {
+        configure(Product.ENGAGE);
+        String uuid="a".repeat(24);
+        doThrow(new IllegalStateException("lost readback")).when(f.api).createDockerImageApplication(eq(f.connection),any());
+        var first=transfer.review();
+        assertThatThrownBy(() -> transfer.confirm(PREPARE,confirmation(first))).hasMessageContaining("lost readback");
+        var pending=f.journal.latest("registry").orElseThrow();
+        var timestamp=f.journal.pendingSince(pending).toString();
+        var recovery=new SharedServiceTransferPolicy.EngageRecovery(pending.id(),uuid,30,42,1,first.routeGeneration());
+        policy=new SharedServiceTransferPolicy(policy.registryId(),policy.serviceRef(),policy.environment(),
+            policy.sourceProfile(),policy.sourceApplication(),policy.sourceName(),policy.destinationProfile(),
+            policy.sourceCommit(),policy.imageDigest(),policy.evidenceRef(),null,null,null,null,recovery);
+        transfer=service(policy);
+        var app=f.image(f.app(uuid,pending.location().name(),null,null),policy.product().repository,policy.immutableTag());
+        ((ObjectNode)app.raw()).put("build_pack","dockerimage").put("ports_exposes","8080").put("created_at",timestamp)
+            .put("description","Managed product service "+policy.serviceRef()).put("health_check_enabled",true)
+            .put("health_check_port","8080").put("health_check_path","/health");
+        f.applications.put(uuid,new CoolifyApplicationSummary(uuid,app.name(),null,"exited:unhealthy",
+            app.imageRepository(),app.imageTag(),app.raw()));
+        var events=f.mapper.createObjectNode().put("total",1).put("current_page",1).put("last_page",1);
+        var event=events.putArray("data").addObject().put("id",30).put("resource_uuid",uuid).put("resource_name",app.name())
+            .put("resource_type","application").put("team_id",1).put("source","api").put("actor_type","api_token")
+            .put("event","api.application.created").put("created_at",timestamp);
+        when(f.api.hasNoApplicationSettings(f.connection,uuid)).thenReturn(true);
+        when(f.api.transferCreationAudit(f.connection)).thenReturn(events);
+        when(f.api.applicationDeploymentHistory(f.connection,uuid)).thenReturn(List.of());
+        var issued=transfer.review();
+        assertThat(issued.step()).isEqualTo(RECOVER);
+        assertThatThrownBy(() -> transfer.confirm(RECOVER,confirmation(issued))).hasMessageContaining("409");
+        var confirmation=new SharedServiceTransfer.Confirmation(issued.reviewId(),issued.requiredConfirmation());
+        event.put("team_id",2);
+        assertThatThrownBy(() -> transfer.confirm(RECOVER,confirmation)).hasMessageContaining("409");
+        event.put("team_id",1);
+        events.put("last_page",2);
+        assertThatThrownBy(transfer::review).hasMessageContaining("409");
+        events.put("last_page",1);
+        when(f.api.hasNoApplicationSettings(f.connection,uuid)).thenReturn(false);
+        assertThatThrownBy(transfer::review).hasMessageContaining("409");
+        when(f.api.hasNoApplicationSettings(f.connection,uuid)).thenReturn(true);
+        assertThat(f.journal.latest("registry")).contains(pending);
+        var retry=transfer.review();
+        var result=transfer.confirm(RECOVER,new SharedServiceTransfer.Confirmation(retry.reviewId(),retry.requiredConfirmation()));
+        assertThat(result.receiptId()).isEqualTo(pending.id());
+        assertThat(result.destinationApplication()).isEqualTo(uuid);
+        assertThat(f.row().getDetailsJson()).contains("old-app");
+        assertThatThrownBy(transfer::review).hasMessageContaining("409");
+        verify(f.api,times(1)).createDockerImageApplication(eq(f.connection),any());
+    }
+
+    @Test void dedicatedBridgeRequiresBothInventoriesAndExactWorker() {
+        configure(Product.SHOPIFY);
+        duplicateImportIds();
+        var proof=new SharedServiceTransferPolicy.BridgePlacement("project","environment","live","prod");
+        policy=new SharedServiceTransferPolicy(policy.registryId(),policy.serviceRef(),policy.environment(),
+            policy.sourceProfile(),policy.sourceApplication(),policy.sourceName(),policy.destinationProfile(),
+            "c".repeat(40),policy.imageDigest(),policy.evidenceRef(),null,null,policy.sourceCommit(),proof,null);
+        transfer=service(policy);
+        var project=f.mapper.createObjectNode().put("uuid","live").put("id",11).put("name","product-shopify-bridge-prod");
+        var registered=f.api.listProjects(f.connection).getFirst();
+        when(f.api.listProjects(legacy)).thenReturn(List.of(registered,new CoolifyProjectSummary("live","live",null,project)));
+        var env=f.mapper.createObjectNode().put("uuid","prod").put("name","production").put("id",21).put("project_id",11);
+        env.putArray("applications").addObject().put("uuid","old-app").put("name","legacy").put("environment_id",21);
+        when(f.api.getEnvironment(legacy,"live","prod")).thenReturn(Optional.of(
+            new CoolifyEnvironmentSummary("prod","production","live",null,env)));
+        ((ObjectNode)original.raw()).put("environment_id",21);
+        assertThatThrownBy(transfer::review).hasMessageContaining("409");
+        var empty=f.api.getEnvironment(f.connection,"project","environment");
+        when(f.api.getEnvironment(legacy,"project","environment")).thenReturn(empty);
+        var review=transfer.review();
+        assertThat(review.requiredConfirmation()).endsWith(" VERIFY PROJECT live");
+        ((ObjectNode)original.raw()).put("server_uuid","another");
+        assertThatThrownBy(() -> transfer.confirm(PREPARE,new SharedServiceTransfer.Confirmation(
+            review.reviewId(),review.requiredConfirmation()))).hasMessageContaining("409");
+        ((ObjectNode)original.raw()).put("server_uuid","server");
+        for (var step: List.of(PREPARE,ACTIVATE)) {
+            var next=transfer.review();
+            transfer.confirm(step,new SharedServiceTransfer.Confirmation(next.reviewId(),next.requiredConfirmation()));
+            if (step==PREPARE) startTestDestination();
+        }
+        assertThat(f.row().getDetailsJson()).contains("new-app");
     }
 
     @Test void reviewedBridgePatchPinsBothRevisionsAndRequiresSeparateConfirmations() {

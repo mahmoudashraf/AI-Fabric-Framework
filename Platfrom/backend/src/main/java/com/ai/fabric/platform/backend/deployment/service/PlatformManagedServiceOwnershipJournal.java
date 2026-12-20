@@ -11,6 +11,7 @@ import org.springframework.web.server.ResponseStatusException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.function.Consumer;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -96,6 +97,42 @@ public class PlatformManagedServiceOwnershipJournal {
                 """,uuid,identityKey,now(),pending.id());
         });
         return result;
+    }
+
+    Instant pendingSince(Receipt intent) {
+        return durable.execute(tx -> {
+            if (!"CREATE_PENDING".equals(intent.state()) || intent.uuid()!=null
+                || intent.generation()!=1 || !get(intent.id()).equals(intent)) throw denied();
+            return jdbc.queryForObject("SELECT created_at FROM platform_managed_service_ownership WHERE id=?",
+                Timestamp.class,intent.id()).toInstant();
+        });
+    }
+
+    // Only an audited Engage creation can finish a pending first generation.
+    // Receipt and preparation audit must commit together, with no provider call under lock.
+    Receipt recoverEngage(Receipt pending, SharedServiceTransferPolicy.EngageRecovery proof,
+                          Consumer<Receipt> recordPreparation) {
+        return durable.execute(tx -> {
+            lock();
+            if (!"loomai-engage-web".equals(pending.owner().serviceRef()) || pending.generation()!=1
+                || !"CREATE_PENDING".equals(pending.state()) || pending.uuid()!=null
+                || !pending.id().equals(proof.intent()) || !get(pending.id()).equals(pending)
+                || latestInTransaction(pending.owner().registryId()).filter(pending::equals).isEmpty()) throw denied();
+            var location = pending.location();
+            var identity = key(List.of("coolify",location.endpoint(),proof.application()));
+            var activeKey = key(List.of("coolify",location.endpoint(),location.parent(),location.name()));
+            if (jdbc.update("""
+                UPDATE platform_managed_service_ownership
+                SET resource_uuid=?,identity_key=?,state='OWNED',updated_at=?
+                WHERE id=? AND state='CREATE_PENDING' AND resource_uuid IS NULL AND identity_key IS NULL
+                  AND active_registry_id=? AND active_location_key=?
+                  AND NOT EXISTS (SELECT 1 FROM platform_managed_service_ownership WHERE identity_key=?)
+                """,proof.application(),identity,now(),pending.id(),pending.owner().registryId(),activeKey,identity)!=1)
+                throw denied();
+            var receipt = get(pending.id());
+            recordPreparation.accept(receipt);
+            return receipt;
+        });
     }
 
     void beginDeletion(Receipt expected, Runnable guard) {
