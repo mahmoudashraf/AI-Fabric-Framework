@@ -34,6 +34,7 @@ public class S3DocumentSourceConnector implements DocumentSourceConnector {
     private final boolean versioningAvailable;
     private final DocumentKnowledgeProperties.Policy policy;
     private final DocumentTemporaryFileManager temporaryFiles;
+    private final ApprovedS3Documents approved;
 
     public S3DocumentSourceConnector(
         S3Client client,
@@ -44,6 +45,13 @@ public class S3DocumentSourceConnector implements DocumentSourceConnector {
         DocumentKnowledgeProperties.Policy policy,
         DocumentTemporaryFileManager temporaryFiles
     ) {
+        this(client, bucket, prefix, bindingRef, versioningAvailable, policy, temporaryFiles, null);
+    }
+
+    S3DocumentSourceConnector(S3Client client, String bucket, String prefix, String bindingRef, boolean versioningAvailable,
+                              DocumentKnowledgeProperties.Policy policy, DocumentTemporaryFileManager temporaryFiles,
+                              ApprovedS3Documents approved) {
+        this.approved = approved;
         this.client = client;
         this.bucket = required(bucket, "S3 bucket");
         this.prefix = DocumentConnectorSupport.normalizePrefix(prefix);
@@ -61,11 +69,15 @@ public class S3DocumentSourceConnector implements DocumentSourceConnector {
     @Override
     public ConnectorStatus status() {
         try {
-            client.listObjectsV2(ListObjectsV2Request.builder()
-                .bucket(bucket)
-                .prefix(prefix)
-                .maxKeys(1)
-                .build());
+            if (approved != null) {
+                approved.references().forEach(this::stat);
+            } else {
+                client.listObjectsV2(ListObjectsV2Request.builder()
+                    .bucket(bucket)
+                    .prefix(prefix)
+                    .maxKeys(1)
+                    .build());
+            }
             return new ConnectorStatus(
                 true,
                 type().name(),
@@ -90,6 +102,7 @@ public class S3DocumentSourceConnector implements DocumentSourceConnector {
 
     @Override
     public DiscoveryPage discover(String cursor, int requestedLimit) {
+        if (approved != null) throw ApprovedS3Documents.forbidden();
         int limit = boundedLimit(requestedLimit);
         try {
             ListObjectsV2Response response = client.listObjectsV2(
@@ -119,9 +132,11 @@ public class S3DocumentSourceConnector implements DocumentSourceConnector {
     public SourceObject stat(String objectReference) {
         String relative = DocumentConnectorSupport.normalizeReference(objectReference);
         try {
-            HeadObjectResponse response = client.headObject(
-                HeadObjectRequest.builder().bucket(bucket).key(fullKey(relative)).build()
-            );
+            var entry = approved == null ? null : approved.require(relative);
+            var head = HeadObjectRequest.builder().bucket(bucket).key(fullKey(relative));
+            if (entry != null) head.versionId(entry.versionId()).ifMatch(entry.etag());
+            HeadObjectResponse response = client.headObject(head.build());
+            if (entry != null) entry.verify(response.versionId(), response.eTag(), response.contentLength());
             long length = response.contentLength() == null ? 0 : response.contentLength();
             ensureWithinSize(length);
             String revision = revisionFingerprint(
@@ -150,28 +165,37 @@ public class S3DocumentSourceConnector implements DocumentSourceConnector {
     public MaterializedDocument materialize(SourceObject object) {
         SourceObject current = stat(object.objectReference());
         requireExpectedRevision(object, current);
+        var entry = approved == null ? null : approved.require(current.objectReference());
+        if (entry != null) entry.verify(object.providerVersionId(), object.etag(), object.contentLength());
         String extension = DocumentConnectorSupport.extension(current.objectReference());
         Path destination = temporaryFiles.create(extension);
         GetObjectRequest request = GetObjectRequest.builder()
                 .bucket(bucket)
                 .key(fullKey(current.objectReference()))
                 .versionId(StringUtils.hasText(current.providerVersionId()) ? current.providerVersionId() : null)
-                .ifMatch(!StringUtils.hasText(current.providerVersionId()) && StringUtils.hasText(current.etag())
+                .ifMatch((approved != null || !StringUtils.hasText(current.providerVersionId())) && StringUtils.hasText(current.etag())
                     ? current.etag()
                     : null)
                 .build();
         try (ResponseInputStream<GetObjectResponse> input = client.getObject(request);
              OutputStream output = Files.newOutputStream(destination)) {
+            if (entry != null) {
+                GetObjectResponse response = input.response();
+                entry.verify(response.versionId(), response.eTag(), response.contentLength());
+            }
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             try (DigestInputStream bounded = new DigestInputStream(input, digest)) {
                 long copied = copyBounded(bounded, output, policy.getMaxSourceBytes());
                 requireCompleteRead(current.contentLength(), copied);
             }
+            String fingerprint = HexFormat.of().formatHex(digest.digest());
+            if (entry != null && !approved.require(current.objectReference()).sha256().equals(fingerprint))
+                throw ApprovedS3Documents.changed();
             return new MaterializedDocument(
                 destination,
                 temporaryFiles.root(),
                 current,
-                HexFormat.of().formatHex(digest.digest()),
+                fingerprint,
                 () -> temporaryFiles.delete(destination)
             );
         } catch (NoSuchAlgorithmException exception) {
@@ -228,7 +252,7 @@ public class S3DocumentSourceConnector implements DocumentSourceConnector {
     }
 
     private String scopeDigest() {
-        return DocumentConnectorSupport.sha256(bucket + "|" + prefix);
+        return DocumentConnectorSupport.sha256(bucket + "|" + prefix + (approved == null ? "" : "|" + approved.digest()));
     }
 
     private String revisionFingerprint(String reference, String versionId, String etag, long size, Instant modified) {

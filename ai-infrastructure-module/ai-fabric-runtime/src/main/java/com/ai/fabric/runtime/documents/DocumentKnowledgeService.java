@@ -195,6 +195,8 @@ public class DocumentKnowledgeService {
     ) {
         Boundary boundary = requireBoundary(identity);
         RegisterSourceCommand normalized = normalize(command);
+        var selection = properties.getConnector().getS3().selection();
+        var approved = selection == null ? null : selection.registration(boundary, normalized);
         String requestHash = DocumentConnectorSupport.sha256(
             normalized.datasetId() + "|" + normalized.objectReference() + "|"
                 + normalized.visibility() + "|" + writeJson(normalized.metadata())
@@ -249,6 +251,10 @@ public class DocumentKnowledgeService {
         source.setSourceVersion(1);
         source.setVisibility(normalized.visibility());
         source.setMetadataJson(writeJson(normalized.metadata()));
+        if (approved != null) {
+            var pinned = validatePreparation(new DocumentPreparation(approved.processing(), null, null));
+            source.setPreparationJson(writeJson(pinned));
+        }
         source.setStatus(DocumentSourceEntity.Status.REGISTERED);
         source.setCreatedAt(now);
         source.setUpdatedAt(now);
@@ -334,6 +340,7 @@ public class DocumentKnowledgeService {
         DocumentPreparation candidate = validatePreparation(sourceId, update.configuration());
         DocumentPreparation previous = preparation(source);
         if (!candidate.processing().equals(previous.processing())) {
+            if (properties.getConnector().getS3().selection() != null) throw ApprovedS3Documents.forbidden();
             source.setSourceVersion(Math.max(source.getSourceVersion(), source.getActiveSourceVersion() == null ? 0 : source.getActiveSourceVersion()) + 1);
             source.setContentFingerprint(null);
         }

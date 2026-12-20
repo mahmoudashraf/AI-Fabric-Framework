@@ -54,6 +54,8 @@ public class DocumentActiveVersionFilter {
                 sourceId, boundary.tenantId(), boundary.customerId(), boundary.deploymentId(),
                 boundary.targetProfileId())
             .filter(source -> DocumentSourceScope.permits(boundary, properties, objectMapper, source))
+            .filter(source -> properties.getConnector().getS3().selection() == null
+                || properties.getConnector().getS3().selection().matchesEvidence(source, metadata))
             .filter(source -> source.getId().equals(metadata.get(DocumentMetadataKeys.SOURCE_ID)))
             .filter(source -> source.getReleaseId().equals(metadata.get("releaseId")))
             .filter(source -> source.getDatasetId().equals(metadata.get("datasetId")))
