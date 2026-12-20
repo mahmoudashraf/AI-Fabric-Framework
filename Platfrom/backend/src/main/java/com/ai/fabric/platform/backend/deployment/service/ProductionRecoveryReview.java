@@ -1,6 +1,7 @@
 package com.ai.fabric.platform.backend.deployment.service;
 
 import com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService;
+import com.ai.fabric.platform.backend.audit.repository.PlatformAuditEventRepository;
 import com.ai.fabric.platform.backend.deployment.entity.*;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType;
 import com.ai.fabric.platform.backend.deployment.repository.*;
@@ -39,12 +40,14 @@ public class ProductionRecoveryReview {
     private final DeploymentSourceArtifactService artifacts;
     private final DeploymentRuntimeAuthorityService authorities;
     private final CoolifyTargetProfileResolver coolify;
+    private final PlatformAuditEventRepository events;
 
     public ProductionRecoveryReview(@Value("${platform.recovery.production-review}") String encoded,
             ObjectMapper mapper, DeploymentRepository brains, DeploymentReleaseRepository releases,
             DeploymentVersionRepository versions, DeploymentTargetProfileRepository targets,
             DeploymentAccessService access, DeploymentSourceArtifactService artifacts,
-            DeploymentRuntimeAuthorityService authorities, CoolifyTargetProfileResolver coolify) {
+            DeploymentRuntimeAuthorityService authorities, CoolifyTargetProfileResolver coolify,
+            PlatformAuditEventRepository events) {
         try {
             review = mapper.readValue(Base64.getDecoder().decode(encoded), Review.class);
             validate(review);
@@ -60,6 +63,7 @@ public class ProductionRecoveryReview {
         this.artifacts = artifacts;
         this.authorities = authorities;
         this.coolify = coolify;
+        this.events = events;
     }
 
     static void validate(Review r) {
@@ -127,18 +131,68 @@ public class ProductionRecoveryReview {
         DeploymentEnvironmentPolicyGuard.requireAllowed(brain,to);
         var history = releases.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc(p.brain(),p.source());
         check(!history.isEmpty() && p.release().equals(history.getFirst().getId()));
-        var artifact = artifacts.require(p.artifact());
-        check(p.image().equals(artifact.getImageDigest()) && "production".equals(artifact.getPromotionChannel())
-            && artifact.getPromotedAt() != null && "RUNTIME".equals(Objects.toString(artifact.getArtifactRole())));
+        retained(p);
         authorities.requireReleaseUnchangedForRead(brain,version,source);
     }
 
-    void requireApply(DeploymentEntity brain, DeploymentReleaseEntity source, DeploymentVersionEntity version,
+    // Never infer the executable version from the draft or from a caller-supplied version.
+    static final class RetainedImage {
+        private final String framework;
+        private RetainedImage(String framework) { this.framework = framework; }
+        String framework() { return framework; }
+    }
+
+    private RetainedImage retained(Pin p) {
+        var artifact = artifacts.require(p.artifact());
+        check(p.image().equals(artifact.getImageDigest()) && "production".equals(artifact.getPromotionChannel())
+            && artifact.getPromotedAt() != null && "RUNTIME".equals(Objects.toString(artifact.getArtifactRole())));
+        try {
+            var manifest = mapper.readTree(artifact.getCapabilityManifestJson());
+            check(p.framework().equals(manifest.path("aiFabricVersion").asText()));
+            return new RetainedImage(p.framework());
+        } catch (java.io.IOException | IllegalArgumentException badManifest) {
+            throw blocked();
+        }
+    }
+
+    RetainedImage requireApply(DeploymentEntity brain, DeploymentReleaseEntity source, DeploymentVersionEntity version,
                       DeploymentTargetProfileEntity to) {
         check(armed(brain.getId(),source.getId()) && to.isActive());
         var from = targets.findById(source.getTargetProfileId()).orElseThrow(ProductionRecoveryReview::blocked);
         verify(brain,source,version,from,to);
         requirePreflight(to);
+        return retained(match(brain.getId(),source.getId()));
+    }
+
+    // Provisioning runs later, without the operator's session. Recheck the committed review receipt.
+    RetainedImage requireDispatch(DeploymentEntity brain, DeploymentVersionEntity version,
+                                  DeploymentReleaseEntity release, DeploymentTargetProfileEntity target) {
+        requireDestination(mapper, review, target);
+        var p = match(brain.getId(), review.armed());
+        check(p != null && target.isActive() && target.getId().equals(release.getTargetProfileId())
+            && p.customer().equals(brain.getCustomerId()) && p.tenant().equals(brain.getTenantId())
+            && p.brain().equals(release.getDeploymentId()) && p.brain().equals(version.getDeploymentId())
+            && p.version().equals(brain.getActiveVersionId()) && p.version().equals(version.getId())
+            && p.version().equals(release.getDeploymentVersionId()) && p.artifact().equals(release.getSourceArtifactId())
+            && "PUBLISHED".equals(version.getStatus()) && p.config().equals(version.getConfigHash())
+            && p.framework().equals(version.getAiFabricFrameworkVersion()) && brain.getArchivedAt() == null);
+        var event = events.findFirstByTargetTypeAndTargetIdAndActionOrderByCreatedAtDesc("DEPLOYMENT_RELEASE",
+            release.getId(), "SMART_BRAIN_REBUILD_REQUESTED").orElseThrow(ProductionRecoveryReview::blocked);
+        try {
+            var receipt = mapper.readTree(event.getDetailsJson());
+            check(p.brain().equals(receipt.path("deploymentId").asText())
+                && p.release().equals(receipt.path("sourceRelease").asText())
+                && target.getId().equals(receipt.path("target").asText()));
+        } catch (java.io.IOException | IllegalArgumentException badReceipt) {
+            throw blocked();
+        }
+        var history = releases.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc(p.brain(),p.source());
+        check(!history.isEmpty() && p.release().equals(history.getFirst().getId())
+            && BrainRebuildService.verified(history.getFirst())
+            && p.authority().equals(history.getFirst().getRuntimeAuthorityFingerprint())
+            && p.artifact().equals(history.getFirst().getSourceArtifactId())
+            && p.version().equals(history.getFirst().getDeploymentVersionId()));
+        return retained(p);
     }
 
     private void requirePreflight(DeploymentTargetProfileEntity to) {

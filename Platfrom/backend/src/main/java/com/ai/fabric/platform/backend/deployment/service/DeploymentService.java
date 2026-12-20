@@ -1824,9 +1824,10 @@ public class DeploymentService {
             throw new ResponseStatusException(BAD_REQUEST, "Version does not belong to deployment: " + deploymentId);
         }
         DeploymentTargetProfileEntity targetProfile = deploymentProvisioningService.selectedTargetProfile(targetProfileId);
+        ProductionRecoveryReview.RetainedImage retained = null;
         if (recoverySource != null) {
             if (productionRecovery == null) throw new ResponseStatusException(CONFLICT, "Recovery is disabled.");
-            productionRecovery.requireApply(deployment, recoverySource, version, targetProfile);
+            retained = productionRecovery.requireApply(deployment, recoverySource, version, targetProfile);
         } else if (productionRecovery != null && productionRecovery.destination().equals(targetProfile.getId())) {
             throw new ResponseStatusException(CONFLICT, "This destination is reserved for reviewed recovery.");
         }
@@ -1855,7 +1856,8 @@ public class DeploymentService {
                 );
             });
         environmentQuota.requireAvailable(deployment, targetProfile.getId());
-        deploymentConfigCompiler.requireRuntimeArtifactCompatible(version);
+        if (retained == null) deploymentConfigCompiler.requireRuntimeArtifactCompatible(version);
+        else deploymentConfigCompiler.requireRetainedArtifactCompatible(version, retained);
         requireExternalWorkerDrain(deployment, targetProfile.getId());
         JsonNode workerBehavior = readJson(version.getBehaviorConfigJson());
         if (com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(workerBehavior)) {

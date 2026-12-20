@@ -12,6 +12,8 @@ public class DeploymentProvisioningService {
     private final DeploymentTargetProfileService targetProfileService;
     private final DeploymentProviderRegistry providerRegistry;
     private final DeploymentConfigCompiler deploymentConfigCompiler;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ProductionRecoveryReview productionRecovery;
 
     public DeploymentProvisioningService(DeploymentTargetProfileService targetProfileService,
                                          DeploymentProviderRegistry providerRegistry,
@@ -25,8 +27,11 @@ public class DeploymentProvisioningService {
                                         DeploymentVersionEntity version,
                                         DeploymentReleaseEntity release,
                                         ProvisioningProgressTracker progressTracker) {
-        deploymentConfigCompiler.requireRuntimeArtifactCompatible(version);
+        boolean reviewed = productionRecovery != null && productionRecovery.destination().equals(release.getTargetProfileId());
+        if (!reviewed) deploymentConfigCompiler.requireRuntimeArtifactCompatible(version);
         DeploymentTargetProfileEntity targetProfile = targetProfileService.resolveForRelease(release);
+        if (reviewed) deploymentConfigCompiler.requireRetainedArtifactCompatible(version,
+            productionRecovery.requireDispatch(deployment, version, release, targetProfile));
         DeploymentEnvironmentPolicyGuard.requireAllowed(deployment, targetProfile);
         targetProfileService.applyProfileToRelease(release, targetProfile);
         return providerRegistry.require(targetProfile.getProviderType())

@@ -1,6 +1,8 @@
 package com.ai.fabric.platform.backend.deployment.service;
 
 import com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService;
+import com.ai.fabric.platform.backend.audit.entity.PlatformAuditEventEntity;
+import com.ai.fabric.platform.backend.audit.repository.PlatformAuditEventRepository;
 import com.ai.fabric.platform.backend.deployment.entity.*;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType;
 import com.ai.fabric.platform.backend.deployment.repository.*;
@@ -24,6 +26,7 @@ class ProductionRecoveryReviewTest {
     private static final String HASH = "a".repeat(64);
     private final ObjectMapper mapper = new ObjectMapper();
     private final DeploymentReleaseRepository releases = mock(DeploymentReleaseRepository.class);
+    private final PlatformAuditEventRepository events = mock(PlatformAuditEventRepository.class);
     private final DeploymentTargetProfileRepository targets = mock(DeploymentTargetProfileRepository.class);
     private final DeploymentRuntimeAuthorityService authorities = mock(DeploymentRuntimeAuthorityService.class);
     private final DeploymentSourceArtifactService images = mock(DeploymentSourceArtifactService.class);
@@ -52,7 +55,7 @@ class ProductionRecoveryReviewTest {
         String encoded = Base64.getEncoder().encodeToString(mapper.writeValueAsBytes(
             new Review("new",fingerprint,until,armed,List.of(pin))));
         return new ProductionRecoveryReview(encoded,mapper,mock(DeploymentRepository.class),releases,
-            mock(DeploymentVersionRepository.class),targets,mock(DeploymentAccessService.class),images,authorities,coolify);
+            mock(DeploymentVersionRepository.class),targets,mock(DeploymentAccessService.class),images,authorities,coolify,events);
     }
 
     @BeforeEach void setup() {
@@ -66,9 +69,36 @@ class ProductionRecoveryReviewTest {
         source.setAppliedAt(Instant.now()); source.setSourceArtifactId("artifact");
         source.setVerificationRunId("run"); source.setVerificationStatus("PASSED");
         image.setImageDigest(pin.image()); image.setPromotionChannel("production"); image.setPromotedAt(Instant.now());
+        image.setCapabilityManifestJson("{\"aiFabricVersion\":\"1.0.0\"}");
         when(images.require("artifact")).thenReturn(image);
         when(targets.findById("old")).thenReturn(Optional.of(from));
         when(releases.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc("brain","old")).thenReturn(List.of(source));
+    }
+
+    @Test void retainedImageRequiresAnExactReceiptAndCurrentPinsAtDispatch() throws Exception {
+        var r = review("release",expiry);
+        var next = new DeploymentReleaseEntity();
+        next.setId("next"); next.setDeploymentId("brain"); next.setDeploymentVersionId("version");
+        next.setTargetProfileId("new"); next.setSourceArtifactId("artifact");
+        Runnable reject = () -> assertThatThrownBy(() -> r.requireDispatch(brain,version,next,to))
+            .isInstanceOf(ResponseStatusException.class);
+        reject.run();
+        var receipt = new PlatformAuditEventEntity();
+        when(events.findFirstByTargetTypeAndTargetIdAndActionOrderByCreatedAtDesc(
+            "DEPLOYMENT_RELEASE","next","SMART_BRAIN_REBUILD_REQUESTED")).thenReturn(Optional.of(receipt));
+        receipt.setDetailsJson("{}"); reject.run();
+        receipt.setDetailsJson("{\"deploymentId\":\"brain\",\"sourceRelease\":\"release\",\"target\":\"new\"}");
+        assertThat(r.requireDispatch(brain,version,next,to).framework()).isEqualTo("1.0.0");
+        assertThatThrownBy(() -> review(null,expiry).requireDispatch(brain,version,next,to))
+            .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> review("release",1).requireDispatch(brain,version,next,to))
+            .isInstanceOf(ResponseStatusException.class);
+        next.setTargetProfileId("elsewhere"); reject.run(); next.setTargetProfileId("new");
+        next.setSourceArtifactId("different"); reject.run(); next.setSourceArtifactId("artifact");
+        version.setConfigHash("different"); reject.run(); version.setConfigHash(HASH);
+        source.setRuntimeAuthorityFingerprint("rotated"); reject.run(); source.setRuntimeAuthorityFingerprint(HASH);
+        image.setCapabilityManifestJson("{\"aiFabricVersion\":\"1.0.1\"}"); reject.run();
+        image.setCapabilityManifestJson("invalid"); reject.run();
     }
 
     @Test void rejectsAmbiguityAndSeparateAuthoringFlow() {

@@ -666,6 +666,25 @@ class DeploymentConfigCompilerTest {
     }
 
     @Test
+    void retainedRuntimeChangesOnlyTheExpectedFrameworkNotManifestOrEntityChecks() {
+        var current = new DeploymentConfigCompiler(objectMapper, new EntityConfigContractService(objectMapper),
+            null, "0.8.75", null);
+        var image = org.mockito.Mockito.mock(ProductionRecoveryReview.RetainedImage.class);
+        org.mockito.Mockito.when(image.framework()).thenReturn(compiler.frameworkVersion());
+        var original = compiledVersion();
+        assertThatThrownBy(() -> current.requireRuntimeArtifactCompatible(original))
+            .hasMessageContaining("0.8.75");
+        current.requireRetainedArtifactCompatible(original, image);
+        original.setManifestJson("{}");
+        assertThatThrownBy(() -> current.requireRetainedArtifactCompatible(original, image))
+            .hasMessageContaining("AI_FABRIC_RUNTIME_ARTIFACT_INCOMPATIBLE");
+        var invalid = compiledVersion();
+        invalid.setEntityConfigContractVersion(EntityConfigContractService.CONTRACT_VERSION_V03);
+        assertThatThrownBy(() -> current.requireRetainedArtifactCompatible(invalid, image))
+            .hasMessageContaining("AI_ENTITY_CONFIG_V0_3");
+    }
+
+    @Test
     void runtimeCompatibilityRejectsHistoricalContractAndFrameworkVersion() {
         DeploymentVersionEntity version = compiledVersion();
         version.setEntityConfigContractVersion(EntityConfigContractService.CONTRACT_VERSION_V03);

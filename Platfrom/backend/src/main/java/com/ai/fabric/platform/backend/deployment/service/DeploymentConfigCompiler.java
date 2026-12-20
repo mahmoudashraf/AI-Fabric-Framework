@@ -657,6 +657,14 @@ public class DeploymentConfigCompiler {
     }
 
     public void requireRuntimeArtifactCompatible(DeploymentVersionEntity version) {
+        requireCompatible(version, aiFabricFrameworkVersion);
+    }
+
+    void requireRetainedArtifactCompatible(DeploymentVersionEntity version, ProductionRecoveryReview.RetainedImage image) {
+        requireCompatible(version, image.framework());
+    }
+
+    private void requireCompatible(DeploymentVersionEntity version, String runtimeFramework) {
         List<String> issues = new ArrayList<>();
         if (version == null) {
             throw incompatible(List.of("Deployment version is required."));
@@ -672,12 +680,12 @@ public class DeploymentConfigCompiler {
                     + " runtime contract."
             );
         }
-        if (!aiFabricFrameworkVersion.equals(version.getAiFabricFrameworkVersion())) {
+        if (!runtimeFramework.equals(version.getAiFabricFrameworkVersion())) {
             issues.add(
                 "Published framework "
                     + display(version.getAiFabricFrameworkVersion())
                     + " does not match runtime framework "
-                    + aiFabricFrameworkVersion
+                    + runtimeFramework
                     + "."
             );
         }
