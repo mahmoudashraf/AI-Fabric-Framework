@@ -54,6 +54,8 @@ public class ExternalIntegrationResolver {
     private ReviewedEndpointMigration migration;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ReviewedStagingTransfer stagingTransfer;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private ReviewedProductionTransfer productionTransfer;
 
     @org.springframework.beans.factory.annotation.Value("${LOOMAI_REVIEWED_ENDPOINT_MIGRATION:}")
     void configureMigration(String review) {
@@ -187,6 +189,11 @@ public class ExternalIntegrationResolver {
             stagingTransfer.requireIndependent(migration);
             profiles = stagingTransfer.destination(deployment, target, offer.getId(), profiles);
         }
+        if (productionTransfer != null && productionTransfer.applies(deployment.getId(), targetId)) {
+            if (migration != null && migration.deploymentId().equals(deploymentId) && migration.targetProfileId().equals(targetId))
+                throw conflict("CONFLICTING_CONNECTION_REVIEWS");
+            profiles = productionTransfer.destination(deployment, target, offer.getId(), versionId, profiles);
+        }
         return new Context(deployment, version, targetId, profiles, offer.getId(),
             DeploymentTargetProfileIdentity.fingerprint(mapper, target));
     }
@@ -233,6 +240,12 @@ public class ExternalIntegrationResolver {
                 approvedProfiles = stagingTransfer.destination(context.deployment(), target, context.offerId(), approvedProfiles);
                 stagingTransfer.requireSettings(expected, approval.config(), approval.accountScope());
             }
+            if (productionTransfer != null && productionTransfer.applies(expected.deploymentId(), expected.targetProfileId())) {
+                var target = targets.findById(context.targetId()).orElseThrow(() -> conflict("TARGET_REQUIRED"));
+                approvedProfiles = productionTransfer.destination(context.deployment(), target, context.offerId(),
+                    approvedVersion.getId(), approvedProfiles);
+                productionTransfer.requireSettings(expected, profile, approval.config(), approval.accountScope());
+            }
             if (!approvedProfiles.contains(approval.profile())) {
                 throw conflict("APPROVAL_STALE_OR_FOREIGN");
             }
@@ -275,7 +288,7 @@ public class ExternalIntegrationResolver {
             && expected.profileId().equals(bound.profileId());
     }
 
-    private boolean sameContract(Profile current, Profile approved) {
+    static boolean sameContract(Profile current, Profile approved) {
         return current.id().equals(approved.id()) && current.bindingSlotId().equals(approved.bindingSlotId())
             && current.pluginId().equals(approved.pluginId()) && current.targetProfileIds().equals(approved.targetProfileIds())
             && current.configFields().equals(approved.configFields()) && current.secretFields().equals(approved.secretFields())
