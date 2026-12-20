@@ -50,6 +50,8 @@ public class AuthoringRecovery {
     private final ObjectMapper mapper;
     private final AuthoringProperties props;
     private final String base;
+    private final AuthoringPreviewRoute preview;
+    private final AuthoringSessionRepository sessions;
 
     public AuthoringRecovery(@Value("${platform.recovery.authoring-review}") String encoded,
             @Value("${platform.delivery.public-base-url:}") String base, ObjectMapper mapper,
@@ -57,7 +59,8 @@ public class AuthoringRecovery {
             DeploymentReleaseRepository releases, DeploymentTargetProfileRepository targets,
             DeploymentSourceArtifactService artifacts, CoolifyTargetProfileResolver connections,
             CoolifyApiClient coolify, ManagedAssistantRuntime runtime, DeploymentRuntimeAuthorityService authority,
-            PlatformSecretService secrets, PlatformAuditService audit, AuthoringProperties props) {
+            PlatformSecretService secrets, PlatformAuditService audit, AuthoringProperties props,
+            AuthoringPreviewRoute preview, AuthoringSessionRepository sessions) {
         try {
             pin = mapper.readValue(Base64.getDecoder().decode(encoded), Pin.class);
             require(TARGET.equals(pin.source()) && MODEL.equals(pin.model()) && pin.maxCost()>0
@@ -72,6 +75,7 @@ public class AuthoringRecovery {
         this.releases=releases; this.targets=targets; this.artifacts=artifacts; this.connections=connections;
         this.coolify=coolify; this.runtime=runtime; this.authority=authority; this.secrets=secrets;
         this.audit=audit; this.props=props;
+        this.preview=preview; this.sessions=sessions;
     }
 
     static void require(boolean ok) {
@@ -110,6 +114,15 @@ public class AuthoringRecovery {
 
     @PostMapping("/verify")
     public Map<String,String> verify() { return reconcile(false); }
+
+    @PostMapping("/preview/{id}")
+    public Map<String,String> preview(@PathVariable String id) {
+        var receipt = reconcile(false);
+        var session = sessions.findById(id).orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+        preview.select(session, PlatformSecurityContext.actorIdOrSystem(), pin.release(), pin.workflow(), Instant.now());
+        audit.record("AUTHORING_STANDBY_PREVIEW","DEPLOYMENT_RELEASE",pin.release(),Map.of("session", id));
+        return receipt;
+    }
 
     private Map<String,String> reconcile(boolean prepare) {
         var actor=PlatformSecurityContext.currentPrincipal();

@@ -10,9 +10,39 @@ import org.springframework.web.server.ResponseStatusException;
 import java.time.Instant;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 class AuthoringRecoveryTest {
+    @Test void onlyTheSelectedOperatorSessionCanPreviewAndItCannotWriteOrSilentlyFailOver() {
+        var route = new AuthoringPreviewRoute();
+        var now = Instant.now();
+        var session = new AuthoringSessionEntity();
+        session.actorId = "operator"; session.id = "cas-123"; session.status = "IDLE";
+        session.resourceKind = "DEPLOYMENT_DRAFT"; session.task = "BEHAVIOUR";
+        session.expiresAt = now.plusSeconds(3600);
+        var binding = new AuthoringBrainBindingService.Binding(AuthoringRecovery.BRAIN, "release",
+            "http://current:8097", "profile", "specialist", "hash", 1, 1, java.util.List.of());
+        assertThatThrownBy(() -> route.select(session,"other","release","hash",now))
+            .isInstanceOf(ResponseStatusException.class);
+        route.select(session,"operator","release","hash",now);
+        assertThat(route.destination(binding,"cas-unrelated","/messages",null,now).getHost()).isEqualTo("current");
+        var request = mapper.createObjectNode();
+        var work = request.putObject("configurationWork").put("sessionId",session.id);
+        assertThatThrownBy(() -> route.destination(binding,session.id,"/messages",request,now))
+            .isInstanceOf(ResponseStatusException.class);
+        work.put("previewOnly",false);
+        assertThatThrownBy(() -> route.destination(binding,session.id,"/messages",request,now))
+            .isInstanceOf(ResponseStatusException.class);
+        work.put("previewOnly",true);
+        assertThat(route.destination(binding,session.id,"/messages",request,now).getPort()).isEqualTo(18097);
+        assertThatThrownBy(() -> route.destination(binding,session.id,"/messages",request,now.plusSeconds(900)))
+            .isInstanceOf(ResponseStatusException.class);
+        work.put("sessionId","other");
+        assertThatThrownBy(() -> route.destination(binding,session.id,"/messages",request,now))
+            .isInstanceOf(ResponseStatusException.class);
+    }
+
     private final ObjectMapper mapper = new ObjectMapper();
     private final AuthoringRecovery.Pin pin = new AuthoringRecovery.Pin(AuthoringRecovery.TARGET, "rel-01", "app",
         "sha256:workflow", "store", "receipt", "gpt-5.4-mini", 100, "private", "protected");

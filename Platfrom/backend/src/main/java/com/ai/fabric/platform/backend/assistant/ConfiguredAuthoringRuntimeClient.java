@@ -19,6 +19,8 @@ public class ConfiguredAuthoringRuntimeClient {
     private final AuthoringBrainBindingService bindings;
     private final ObjectMapper mapper;
     private final HttpClient http;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private AuthoringPreviewRoute previewRoute;
     @org.springframework.beans.factory.annotation.Autowired
     public ConfiguredAuthoringRuntimeClient(AuthoringBrainBindingService bindings, ObjectMapper mapper) {
         this(bindings, mapper, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).followRedirects(HttpClient.Redirect.NEVER).build());
@@ -72,7 +74,8 @@ public class ConfiguredAuthoringRuntimeClient {
     private JsonNode exchange(AuthoringBrainBindingService.Binding binding, String sessionId, String conversationId,
         String method, String suffix, JsonNode body, String key, Instant deadline) {
         if (!conversationId.matches("[a-z][a-z0-9-]{1,119}")) throw new IllegalArgumentException("AUTHORING_CONVERSATION_ID_INVALID");
-        URI base = URI.create(binding.runtimeUrl());
+        URI base = previewRoute == null ? URI.create(binding.runtimeUrl())
+            : previewRoute.destination(binding, sessionId, suffix, body, Instant.now());
         if (!java.util.List.of("https", "http").contains(base.getScheme()) || base.getHost() == null || base.getUserInfo() != null
             || base.getQuery() != null || base.getFragment() != null || !(base.getPath().isEmpty() || "/".equals(base.getPath())))
             throw new ResponseStatusException(SERVICE_UNAVAILABLE, "AUTHORING_RUNTIME_DESTINATION_INVALID");
