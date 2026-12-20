@@ -9,6 +9,7 @@ import com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileE
 import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType;
 import com.ai.fabric.platform.backend.deployment.service.CoolifyApiClient;
 import com.ai.fabric.platform.backend.deployment.service.CoolifyTargetProfileResolver;
+import com.ai.fabric.platform.backend.externalintegration.ReviewedProductionTransfer.OwnerPlacement;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -86,6 +87,22 @@ public class CustomerTargetPlacementService {
         if (!profile.isActive() || profile.getProviderType() != DeploymentProviderType.COOLIFY
             || !trusted.uuid().equals(config.path("serverUuid").asText())
             || blank(config.path("destinationUuid").asText())) throw conflict(PLACEMENT_DENIED);
+    }
+
+    /** Preserve production trust for the origin; the operator pins a distinct, preflighted destination. */
+    public void requireReviewedConnectionPlacement(DeploymentTargetProfileEntity source, DeploymentTargetProfileEntity worker,
+                                                   OwnerPlacement proof) {
+        requireConfiguredPlacement(source, TargetIntent.CUSTOMER_PRODUCTION);
+        var staging = trusted(TargetIntent.CUSTOMER_STAGING);
+        var origin = trusted(TargetIntent.CUSTOMER_PRODUCTION);
+        var config = codec.tree(worker.getProviderConfigJson());
+        if (!source.getId().equals(proof.source()) || !"production".equals(source.getEnvironmentName())
+            || !worker.isActive() || !"production".equals(worker.getEnvironmentName())
+            || worker.getProviderType()!=DeploymentProviderType.COOLIFY
+            || staging.uuid().equals(proof.serverUuid()) || staging.address().equals(proof.serverAddress())
+            || origin.uuid().equals(proof.serverUuid()) || origin.address().equals(proof.serverAddress())
+            || !proof.serverUuid().equals(config.path("serverUuid").asText())
+            || !proof.destinationUuid().equals(config.path("destinationUuid").asText())) throw conflict(PLACEMENT_DENIED);
     }
 
     /** Pure database/config validation, safe to use while the owning command holds entitlement locks. */

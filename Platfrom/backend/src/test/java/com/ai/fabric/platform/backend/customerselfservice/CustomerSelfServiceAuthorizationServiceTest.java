@@ -9,6 +9,7 @@ import com.ai.fabric.platform.backend.customerselfservice.service.*;
 import com.ai.fabric.platform.backend.deployment.entity.*;
 import com.ai.fabric.platform.backend.deployment.repository.*;
 import com.ai.fabric.platform.backend.deployment.service.DeploymentAccessService;
+import com.ai.fabric.platform.backend.externalintegration.ReviewedProductionTransfer.OwnerPlacement;
 import com.ai.fabric.platform.backend.security.PlatformRole;
 import com.ai.fabric.platform.backend.security.entity.PlatformUserEntity;
 import com.ai.fabric.platform.backend.security.repository.PlatformUserRepository;
@@ -113,6 +114,30 @@ class CustomerSelfServiceAuthorizationServiceTest {
     }
 
     @AfterEach void clear() { SecurityContextHolder.clearContext(); }
+
+    @Test void reviewedConnectionCannotAuthorizeOtherCommandsOrCustomers() {
+        var proof = mock(OwnerPlacement.class);
+        when(proof.source()).thenReturn("production-target");
+        var worker = CustomerOfferTestFixtures.profile("replacement","worker-2");
+        worker.setEnvironmentName("production");
+        when(profiles.findById("replacement")).thenReturn(Optional.of(worker));
+        var request = new AuthorizationRequest("offer","replacement","deployment","tenant",null,
+            Operation.BINDING_REPLACE,"operation",Set.of(),"diagnostics","diagnostics-profile",null);
+        assertCode(OPERATION_FORBIDDEN, () -> service.authorizeReviewedConnection("customer", request, null));
+        for (Operation op : List.of(Operation.READ,Operation.BINDING_REPLACE,Operation.BINDING_REVOKE))
+            assertCode(UNENTITLED_TARGET, () -> service.authorizeReviewedConnection("customer", request(op), proof));
+        for (Operation op : List.of(Operation.APPLY,Operation.AUTH_CONFIGURE,Operation.SOURCE_INDEX))
+            assertCode(OPERATION_FORBIDDEN, () -> service.authorizeReviewedConnection("customer", request(op), proof));
+        assertCode(RESOURCE_SCOPE_MISMATCH, () -> service.authorizeReviewedConnection("foreign",request,proof));
+        verifyNoInteractions(placement);
+        service.authorizeReviewedConnection("customer",request,proof);
+        verify(proof).requireMatch(deployment,worker,request);
+        verify(placement).requireReviewedConnectionPlacement(any(),eq(worker),eq(proof));
+        service.authorize("customer",request);
+        verify(placement).requireConfiguredPlacement(worker, TargetIntent.CUSTOMER_PRODUCTION);
+        CustomerOfferTestFixtures.authenticate("staff@test.invalid",PlatformRole.PLATFORM_ADMIN,"SESSION");
+        assertCode(OPERATION_FORBIDDEN, () -> service.authorizeReviewedConnection("customer",request,proof));
+    }
 
     @Test void activeOwnerCanUpgradeWithoutBootstrapPinComparisons() {
         var authorization = service.authorize("customer", request(Operation.APPLY));

@@ -7,6 +7,7 @@ import com.ai.fabric.platform.backend.customerselfservice.repository.CustomerOff
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
 import com.ai.fabric.platform.backend.deployment.repository.*;
 import com.ai.fabric.platform.backend.deployment.service.DeploymentAccessService;
+import com.ai.fabric.platform.backend.externalintegration.ReviewedProductionTransfer.OwnerPlacement;
 import com.ai.fabric.platform.backend.security.PlatformRole;
 import com.ai.fabric.platform.backend.security.PlatformSecurityContext;
 import com.ai.fabric.platform.backend.tenant.repository.PlatformConsumerRepository;
@@ -104,11 +105,23 @@ public class CustomerSelfServiceAuthorizationService {
         if (request == null || request.operation() == null
             || (request.targetProfileId() != null && blank(request.targetProfileId()))) throw invalid();
         if (!CustomerPermissionMatrix.supported(request.operation())) throw deny(OPERATION_FORBIDDEN);
-        if (!bootstrapOperation(request.operation())) return authorizeExisting(customerId, request, evidenceMode);
+        if (!bootstrapOperation(request.operation())) return authorizeExisting(customerId, request, evidenceMode, null);
         return authorizeBootstrap(customerId, request, evidenceMode);
     }
 
-    private Authorization authorizeExisting(String customerId, AuthorizationRequest request, EvidenceMode evidenceMode) {
+    /** Only the external connection service can supply a proof of both signed reviews. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Authorization authorizeReviewedConnection(String customerId, AuthorizationRequest request, OwnerPlacement proof) {
+        if (proof == null || request == null || blank(request.targetProfileId()) || request.operation() == null
+            || !Set.of(Operation.READ, Operation.BINDING_REPLACE, Operation.BINDING_REVOKE).contains(request.operation())
+            || !CustomerPermissionMatrix.supported(request.operation())
+            || PlatformSecurityContext.currentPrincipal() == null
+            || PlatformSecurityContext.currentPrincipal().role() != PlatformRole.CUSTOMER_ADMIN) throw deny(OPERATION_FORBIDDEN);
+        return authorizeExisting(customerId, request, EvidenceMode.REQUIRED, proof);
+    }
+
+    private Authorization authorizeExisting(String customerId, AuthorizationRequest request, EvidenceMode evidenceMode,
+                                             OwnerPlacement proof) {
         // A read authorization cannot carry a settings or binding mutation contract.
         if (request.operation() == Operation.READ) {
             if (!request.changedSettings().isEmpty()) throw deny(SETTING_FORBIDDEN);
@@ -146,7 +159,12 @@ public class CustomerSelfServiceAuthorizationService {
         };
         if (profile != null && PlatformSecurityContext.currentPrincipal().role() == PlatformRole.CUSTOMER_ADMIN) {
             if (intent == null || !row.targetIntents().contains(intent)) throw deny(UNENTITLED_TARGET);
-            if (!customerHosted) placement.requireConfiguredPlacement(profile, intent);
+            if (proof != null) {
+                if (customerHosted || intent != TargetIntent.CUSTOMER_PRODUCTION) throw deny(UNENTITLED_TARGET);
+                proof.requireMatch(deployment, profile, request);
+                var source = profiles.findById(proof.source()).orElseThrow(() -> deny(UNENTITLED_TARGET));
+                placement.requireReviewedConnectionPlacement(source,profile,proof);
+            } else if (!customerHosted) placement.requireConfiguredPlacement(profile, intent);
         }
         if (!blank(request.releaseId())) {
             var release = releases.findById(request.releaseId()).orElseThrow(() -> deny(RESOURCE_SCOPE_MISMATCH));

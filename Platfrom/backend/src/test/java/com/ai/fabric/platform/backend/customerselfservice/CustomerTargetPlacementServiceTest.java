@@ -11,6 +11,7 @@ import com.ai.fabric.platform.backend.customerselfservice.repository.CustomerPla
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity;
 import com.ai.fabric.platform.backend.deployment.model.*;
 import com.ai.fabric.platform.backend.deployment.service.*;
+import com.ai.fabric.platform.backend.externalintegration.ReviewedProductionTransfer.OwnerPlacement;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,6 +39,36 @@ class CustomerTargetPlacementServiceTest {
     private CoolifyConnection connection;
     private ObjectNode details;
     private ObjectNode server;
+
+    @Test void reviewedConnectionRequiresOriginalTrustAndPhysicalSeparation() {
+        var old = CustomerOfferTestFixtures.profile("old", "prod-server");
+        var worker = CustomerOfferTestFixtures.profile("worker", "new-server");
+        old.setEnvironmentName("production");
+        worker.setEnvironmentName("production");
+        var receipt = mock(OwnerPlacement.class);
+        when(receipt.source()).thenReturn("old");
+        when(receipt.serverUuid()).thenReturn("new-server");
+        when(receipt.serverAddress()).thenReturn("192.0.2.1");
+        when(receipt.destinationUuid()).thenReturn("destination");
+        service.requireReviewedConnectionPlacement(old,worker,receipt);
+        assertThatThrownBy(() -> service.requireConfiguredPlacement(worker,TargetIntent.CUSTOMER_PRODUCTION))
+            .hasMessageContaining("PLACEMENT_DENIED");
+        Runnable validate = () -> service.requireReviewedConnectionPlacement(old,worker,receipt);
+        for (String address : List.of("46.224.145.148","46.225.162.106")) {
+            when(receipt.serverAddress()).thenReturn(address);
+            assertThatThrownBy(validate::run).hasMessageContaining("PLACEMENT_DENIED");
+        }
+        when(receipt.serverAddress()).thenReturn("192.0.2.1");
+        when(receipt.destinationUuid()).thenReturn("not-approved");
+        assertThatThrownBy(validate::run).hasMessageContaining("PLACEMENT_DENIED");
+        when(receipt.destinationUuid()).thenReturn("destination");
+        when(receipt.serverUuid()).thenReturn("other");
+        assertThatThrownBy(validate::run).hasMessageContaining("PLACEMENT_DENIED");
+        when(receipt.serverUuid()).thenReturn("new-server");
+        old.setActive(false);
+        assertThatThrownBy(validate::run).hasMessageContaining("PLACEMENT_DENIED");
+        verifyNoInteractions(resolver,client);
+    }
 
     @BeforeEach
     void setup() {

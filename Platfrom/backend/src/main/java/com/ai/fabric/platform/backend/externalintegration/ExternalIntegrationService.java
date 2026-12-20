@@ -17,6 +17,7 @@ import com.ai.fabric.platform.backend.deployment.service.DeploymentTargetProfile
 import com.ai.fabric.platform.backend.secret.repository.PlatformSecretRepository;
 import com.ai.fabric.platform.backend.secret.service.PlatformSecretService;
 import com.ai.fabric.platform.backend.security.PlatformSecurityContext;
+import com.ai.fabric.platform.backend.security.PlatformRole;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Validator;
 import org.springframework.stereotype.Service;
@@ -197,8 +198,16 @@ public class ExternalIntegrationService {
                             String slotId, String profileId, String operationKey, Operation operation) {
         // READ authorizes deployment/target; the exact external selection is still policy-validated below.
         boolean read = operation == Operation.READ;
-        authorization.authorize(deployment.getCustomerId(), new AuthorizationRequest(offerId, targetId, deployment.getId(),
-            deployment.getTenantId(), null, operation, operationKey, Set.of(), read ? null : slotId, read ? null : profileId, null));
+        var request = new AuthorizationRequest(offerId, targetId, deployment.getId(), deployment.getTenantId(), null,
+            operation, operationKey, Set.of(), read ? null : slotId, read ? null : profileId, null);
+        if (productionTransfer != null && productionTransfer.applies(deployment.getId(),targetId)
+            && PlatformSecurityContext.currentPrincipal().role() == PlatformRole.CUSTOMER_ADMIN) {
+            var scope = new Scope(offerId,deployment.getCustomerId(),deployment.getTenantId(),deployment.getId(),
+                versionId,targetId,slotId,profileId);
+            authorization.authorizeReviewedConnection(deployment.getCustomerId(),request,productionTransfer.ownerPlacement(scope));
+        } else {
+            authorization.authorize(deployment.getCustomerId(), request);
+        }
         var version = versions.findById(versionId).filter(value -> deployment.getId().equals(value.getDeploymentId())
             && "PUBLISHED".equals(value.getStatus()) && value.getConfigHash() != null && !value.getConfigHash().isBlank())
             .orElseThrow(() -> conflict("VERSION_SCOPE_MISMATCH"));

@@ -168,3 +168,40 @@ minimal predecessor schema with actual `JpaTransactionManager`, JPA vault/
 command writes and JDBC binding writes. Authorization/owner lookups are local
 stubs there; concurrency is the binding flow, not full customer apply. Docker
 absence fails rather than silently skipping these tests.
+
+### Recovery on a different production worker
+
+A staff review is configuration only. It cannot activate a credential.
+The original offer, tenant, customer, release, signed projection, profile,
+approved hosts and account must match. Never use a staff principal to
+replace the customer's binding. Operator configuration is not an API field.
+
+The optional `ownerWindow` on an individual production connection pin is
+absent by default. Before enabling it:
+
+1. Verify the current published release and worker ownership again. Confirm
+   the controller, physical address, server UUID and destination UUID in
+   an independent provider preflight. No network calls are made under the
+   binding transaction's locks. Recheck worker identity after any size,
+   controller, credential-reference or network change.
+2. The origin still has to be the trusted production placement. A worker
+   listed as staging (including by address) is ineligible. If the list is
+   stale, resolve it separately before review. Never substitute a dummy
+   address or change global production trust for one connection.
+3. Review exactly one destination approval per slot. Set only the pin's
+   operator-supplied `ownerWindow` with `serverUuid`, `serverAddress`
+   (canonical IPv4), `destinationUuid`, `checkedAt` and `until` (epoch
+   seconds, max 24 hours from the preflight). These values attest the
+   operator's check; they are not live discovery. Keep the independent
+   hashed destination and signed release checks. No automatic renewal.
+4. Only a signed-in administrator of the owning customer can use that
+   scope via the external connection service. Existing reads, replacement
+   and revocation still check the operation, tenant and active deployment.
+   A proof cannot authorize installation, document storage, publishing,
+   execution, deployment or ordinary target access. No approval or proof
+   supplies credential bytes.
+5. Recheck provider identity at deployment, pair the scoped keys, verify
+   isolated reads and denials and remove the window. Re-review access
+   for later management while the worker is not a normal trusted target.
+   Removing a review window does not revoke an installed secret. Keep the
+   original service and rollback path until independent live checks pass.

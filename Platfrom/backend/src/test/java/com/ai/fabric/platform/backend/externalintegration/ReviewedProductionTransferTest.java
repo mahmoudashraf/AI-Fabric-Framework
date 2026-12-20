@@ -1,6 +1,12 @@
 package com.ai.fabric.platform.backend.externalintegration;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ai.fabric.platform.backend.customerselfservice.model.CustomerOfferContracts.AuthorizationRequest;
+import com.ai.fabric.platform.backend.customerselfservice.model.CustomerOfferContracts.Operation;
+import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
+import com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity;
+import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType;
+import com.ai.fabric.platform.backend.deployment.service.DeploymentTargetProfileIdentity;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -79,10 +85,12 @@ class ReviewedProductionTransferTest {
         var store = mock(ExternalIntegrationStore.class);
         var integrity = mock(ExternalIntegrationIntegrity.class);
         var pin = new Pin("brain","release","c".repeat(64),"worker","d".repeat(64),
-            Map.of("status",projection.fingerprint(),"other","b".repeat(64)));
+            Map.of("status",projection.fingerprint(),"other","b".repeat(64)),null);
         var transfer = new ReviewedProductionTransfer(Base64.getEncoder().encodeToString(
             mapper.writeValueAsBytes(List.of(pin))),mapper,store,integrity);
         transfer.requireSettings(source,profile,Map.of(),Map.of());
+        verifyNoInteractions(store);
+        assertThrows(ResponseStatusException.class,()->transfer.ownerPlacement(target));
         verifyNoInteractions(store);
         assertThrows(ResponseStatusException.class,()->transfer.requireSettings(target,profile,settings,account));
         var other = new Projection("b2","a2",new Scope("offer","customer","tenant","brain","v2",
@@ -95,5 +103,63 @@ class ReviewedProductionTransferTest {
         verify(integrity).require(original,"seal");
         doThrow(new IllegalStateException()).when(integrity).require(snapshot,"signature");
         assertThrows(IllegalStateException.class,()->transfer.requireSettings(target,profile,settings,account));
+    }
+
+    @Test void reviewWindowHasAFixedEndAndRequiresCanonicalAddresses() {
+        new OwnerWindow("server","192.0.2.7","dest",100,140).requireOpen(100);
+        for (var receipt : List.of(new OwnerWindow("server","192.0.2.7","dest",100,101),
+                new OwnerWindow("server","192.0.2.7","dest",102,110),
+                new OwnerWindow("server","192.0.2.7","dest",100,86501),
+                new OwnerWindow("server","192.00.2.7","dest",100,110),
+                new OwnerWindow("server","192.0.2.300","dest",100,110))) {
+            assertThrows(ResponseStatusException.class, () -> receipt.requireOpen(101));
+        }
+    }
+
+    @Test void ownerProofNeedsExactSignedOriginAndDestinationAndCurrentProfile() throws Exception {
+        var mapper = new ObjectMapper();
+        var store = mock(ExternalIntegrationStore.class);
+        var integrity = mock(ExternalIntegrationIntegrity.class);
+        var worker = new DeploymentTargetProfileEntity();
+        worker.setId("worker"); worker.setEnvironmentName("production"); worker.setActive(true);
+        worker.setSourceStrategy("IMAGE_SOURCE"); worker.setProviderType(DeploymentProviderType.COOLIFY);
+        worker.setNetworkPolicyJson("{}"); worker.setResourceDefaultsJson("{}");
+        worker.setProviderConfigJson("{\"serverUuid\":\"server\",\"destinationUuid\":\"dest\"}");
+        var now = java.time.Instant.now().getEpochSecond();
+        var pin = new Pin("brain","release","c".repeat(64),"worker",
+            DeploymentTargetProfileIdentity.fingerprint(mapper,worker),
+            Map.of("status",projection.fingerprint(),"other","b".repeat(64)),
+            new OwnerWindow("server","192.0.2.1","dest",now,now+600));
+        var transfer = new ReviewedProductionTransfer(Base64.getEncoder().encodeToString(
+            mapper.writeValueAsBytes(List.of(pin))),mapper,store,integrity);
+        var other = new Projection("b2","a2",new Scope("offer","customer","tenant","brain","v2",
+            "source","other","other"),"b".repeat(64),Map.of(),Map.of());
+        var snapshot = new ReleaseSnapshot("release",pin.authority(),List.of(projection,other));
+        when(store.snapshot("release")).thenReturn(Optional.of(new ExternalIntegrationStore.Row<>(snapshot,"signature","FROZEN",1)));
+        when(store.approval("approval")).thenReturn(Optional.of(new ExternalIntegrationStore.Row<>(original,"old","APPROVED",1)));
+        var reviewed = new Approval("new",target,"offer-hash","cfg",pin.placement(),
+            reviewedProfile(profile,"worker",projection,original),settings,account,"review","staff","op","fingerprint");
+        var row = new ExternalIntegrationStore.Row<>(reviewed,"new","APPROVED",0);
+        assertThrows(ResponseStatusException.class,()->transfer.ownerPlacement(target));
+        when(store.approvals(target)).thenReturn(List.of(row,row));
+        assertThrows(ResponseStatusException.class,()->transfer.ownerPlacement(target));
+        when(store.approvals(target)).thenReturn(List.of(row));
+        var proof = transfer.ownerPlacement(target);
+        verify(integrity).require(reviewed,"new");
+        var brain = new DeploymentEntity();
+        brain.setId("brain"); brain.setTenantId("tenant"); brain.setCustomerId("customer"); brain.setActiveVersionId("v2");
+        var request = new AuthorizationRequest("offer","worker","brain","tenant",null,Operation.BINDING_REPLACE,
+            "op",Set.of(),"status","service",null);
+        proof.requireMatch(brain,worker,request);
+        var wrongSlot = new AuthorizationRequest("offer","worker","brain","tenant",null,Operation.BINDING_REPLACE,
+            "op",Set.of(),"other","service",null);
+        assertThrows(ResponseStatusException.class,()->proof.requireMatch(brain,worker,wrongSlot));
+        brain.setActiveVersionId("v3");
+        assertThrows(ResponseStatusException.class,()->proof.requireMatch(brain,worker,request));
+        brain.setActiveVersionId("v2");
+        worker.setResourceDefaultsJson("{\"memory\":512}");
+        assertThrows(ResponseStatusException.class,()->proof.requireMatch(brain,worker,request));
+        doThrow(new IllegalStateException()).when(integrity).require(reviewed,"new");
+        assertThrows(IllegalStateException.class,()->transfer.ownerPlacement(target));
     }
 }

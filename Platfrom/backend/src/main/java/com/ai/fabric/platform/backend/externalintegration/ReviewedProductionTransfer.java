@@ -5,6 +5,8 @@ import com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileE
 import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType;
 import com.ai.fabric.platform.backend.deployment.service.CustomerHostedTargetOwnership;
 import com.ai.fabric.platform.backend.deployment.service.DeploymentTargetProfileIdentity;
+import com.ai.fabric.platform.backend.customerselfservice.model.CustomerOfferContracts.AuthorizationRequest;
+import com.ai.fabric.platform.backend.customerselfservice.model.CustomerOfferContracts.Operation;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -14,6 +16,7 @@ import org.springframework.stereotype.Component;
 
 import java.io.IOException;
 import java.net.URI;
+import java.time.Instant;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -33,9 +36,17 @@ import static com.ai.fabric.platform.backend.externalintegration.ExternalIntegra
  */
 @Component
 @ConditionalOnProperty(name = "platform.recovery.connection-reviews")
-final class ReviewedProductionTransfer {
+public final class ReviewedProductionTransfer {
+    record OwnerWindow(String serverUuid, String serverAddress, String destinationUuid, long checkedAt, long until) {
+        void requireOpen(long now) {
+            check(identifier(serverUuid) && identifier(destinationUuid) && serverAddress != null
+                && serverAddress.matches("[1-9][0-9]{0,2}(?:\\.(?:0|[1-9][0-9]{0,2})){3}")
+                && java.util.Arrays.stream(serverAddress.split("\\.")).allMatch(part -> Integer.parseInt(part) <= 255)
+                && checkedAt > 0 && checkedAt <= now && until > now && until - checkedAt <= 86400);
+        }
+    }
     record Pin(String brain, String release, String authority, String worker, String placement,
-               Map<String,String> slots) {}
+               Map<String,String> slots, OwnerWindow ownerWindow) {}
     private final Map<String,Pin> pins = new HashMap<>();
     private final ObjectMapper mapper;
     private final ExternalIntegrationStore store;
@@ -72,15 +83,68 @@ final class ReviewedProductionTransfer {
         return pin!=null && pin.worker().equals(target);
     }
 
-    List<Profile> destination(DeploymentEntity brain, DeploymentTargetProfileEntity worker,
-                              String offer, String version, List<Profile> profiles) {
-        var pin=pins.get(brain.getId());
-        if (!applies(brain.getId(),worker.getId())) return profiles;
+    // Only this service can issue a proof. Never accept a placement or an address from a request.
+    public final class OwnerPlacement {
+        private final Scope scope;
+        private final String source;
+        private final Pin pin;
+        private OwnerPlacement(Scope scope, String source, Pin pin) {
+            this.scope=scope;
+            this.source=source;
+            this.pin=pin;
+        }
+        public String source() { return source; }
+        public String serverUuid() { return pin.ownerWindow().serverUuid(); }
+        public String serverAddress() { return pin.ownerWindow().serverAddress(); }
+        public String destinationUuid() { return pin.ownerWindow().destinationUuid(); }
+
+        public void requireMatch(DeploymentEntity brain, DeploymentTargetProfileEntity target, AuthorizationRequest request) {
+            pin.ownerWindow().requireOpen(Instant.now().getEpochSecond());
+            check(scope.customerId().equals(brain.getCustomerId()) && scope.tenantId().equals(brain.getTenantId())
+                && scope.deploymentId().equals(brain.getId()) && scope.versionId().equals(brain.getActiveVersionId())
+                && scope.deploymentId().equals(request.deploymentId()) && scope.tenantId().equals(request.tenantId())
+                && scope.offerId().equals(request.offerId()) && scope.targetProfileId().equals(target.getId())
+                && scope.targetProfileId().equals(request.targetProfileId()) && request.releaseId()==null
+                && request.changedSettings().isEmpty() && request.documentAudience()==null
+                && switch (request.operation()) {
+                    case READ -> request.bindingSlotId()==null && request.selectedProfileId()==null;
+                    case BINDING_REPLACE, BINDING_REVOKE -> scope.bindingSlotId().equals(request.bindingSlotId())
+                        && scope.profileId().equals(request.selectedProfileId());
+                    default -> false;
+                });
+            requireTarget(pin,target);
+        }
+    }
+
+    OwnerPlacement ownerPlacement(Scope scope) {
+        var pin = pins.get(scope.deploymentId());
+        check(applies(scope.deploymentId(),scope.targetProfileId()) && pin.ownerWindow()!=null);
+        pin.ownerWindow().requireOpen(Instant.now().getEpochSecond());
+        var projection = projection(snapshot(pin),scope.bindingSlotId());
+        checkScope(projection,scope);
+        var rows = store.approvals(scope);
+        check(rows.size()==1);
+        var row = rows.getFirst();
+        integrity.require(row.value(),row.integrity());
+        check(scope.equals(row.value().scope()) && pin.placement().equals(row.value().targetFingerprint()));
+        checkSettings(projection,approval(projection),row.value().profile(),row.value().config(),row.value().accountScope());
+        return new OwnerPlacement(scope,projection.scope().targetProfileId(),pin);
+    }
+
+    private void requireTarget(Pin pin, DeploymentTargetProfileEntity worker) {
         check("production".equals(worker.getEnvironmentName()) && worker.isActive() && !worker.isPlatformServicesAllowed()
             && "IMAGE_SOURCE".equals(worker.getSourceStrategy())
             && DeploymentProviderType.COOLIFY == worker.getProviderType()
             && !CustomerHostedTargetOwnership.isCustomerHosted(worker)
+            && pin.worker().equals(worker.getId())
             && pin.placement().equals(DeploymentTargetProfileIdentity.fingerprint(mapper,worker)));
+    }
+
+    List<Profile> destination(DeploymentEntity brain, DeploymentTargetProfileEntity worker,
+                              String offer, String version, List<Profile> profiles) {
+        var pin=pins.get(brain.getId());
+        if (!applies(brain.getId(),worker.getId())) return profiles;
+        requireTarget(pin,worker);
         var snapshot=snapshot(pin);
         check(profiles.size()==pin.slots().size() && pin.slots().keySet().equals(
             profiles.stream().map(Profile::bindingSlotId).collect(Collectors.toSet())));
