@@ -27,6 +27,19 @@ public final class ExternalWorkerBinding {
 
     private ExternalWorkerBinding() {}
 
+    /** Pausing an existing workflow must not turn its commands into ordinary task tools. */
+    public static Set<String> reservedActions(JsonNode behavior) {
+        if (behavior == null) return Set.of();
+        var config = behavior.path(WorkflowAssistanceCompiler.FIELD);
+        if (!ENTRY_POINT.equals(config.path("entryPoint").textValue())) return Set.of();
+        var names = new HashSet<>(Set.of(PROPOSAL));
+        for (String command : COMMANDS) {
+            String name = config.path("worker").path(command).textValue();
+            if (name != null && !name.isBlank()) names.add(name);
+        }
+        return Set.copyOf(names);
+    }
+
     public static boolean enabled(JsonNode behavior) {
         return WorkflowAssistanceCompiler.enabled(behavior)
             && ENTRY_POINT.equals(behavior.path(WorkflowAssistanceCompiler.FIELD).path("entryPoint").textValue());

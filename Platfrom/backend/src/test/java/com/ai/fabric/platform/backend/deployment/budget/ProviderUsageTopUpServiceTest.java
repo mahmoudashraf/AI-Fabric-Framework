@@ -118,16 +118,18 @@ class ProviderUsageTopUpServiceTest {
         manifest.putArray("supportedBehaviorTypes").add("CONVERSATIONAL");
         for (String field : List.of("supportedActivationSources", "supportedChannelBindings", "supportedExecutionExtensions", "specialistBundles"))
             manifest.putArray(field);
-        manifest.putArray("capabilities").add("deployment-local-provider-budget-v1").add("deployment-local-provider-budget-top-up-v1");
+        manifest.putArray("capabilities").add("deployment-local-provider-budget-v1").add("deployment-local-provider-budget-top-up-v1")
+            .add("deployment-local-provider-budget-task-pool-v1");
         manifest.putArray("endpointClasses").add("provider-budget-administration");
-        manifest.putArray("migrationIds").add("provider-budget-accounting-v1").add("provider-budget-top-ups-v1");
+        manifest.putArray("migrationIds").add("provider-budget-accounting-v1").add("provider-budget-top-ups-v1").add("provider-budget-task-pool-v1");
         manifest.putArray("verificationPackIds").add("provider-budget-hard-limit-v1");
         var normalized = new DeploymentSourceCapabilityManifestService(f.mapper).normalize(manifest);
         var overview = f.mapper.createObjectNode().put("success", true).put("runtimeCapabilityManifestHash", normalized.hash())
             .put("productSourceCommit", "b".repeat(40));
         overview.set("runtimeCapabilityManifest", normalized.manifest());
         overview.putObject("runtimeMigrations").put("available", true).putArray("appliedMigrationIds")
-            .add("provider-budget-accounting-v1").add("provider-budget-top-ups-v1");
+            .add("provider-budget-accounting-v1").add("provider-budget-top-ups-v1").add("provider-budget-task-pool-v1");
+        overview.putObject("managedTasks").put("enabled", true).put("requiresTaskPool", true).put("ready", true);
         return overview;
     }
 
@@ -138,7 +140,7 @@ class ProviderUsageTopUpServiceTest {
     }
 
     RuntimeReceipt receipt(RuntimeCommand body) {
-        return new RuntimeReceipt(1, body.topUpId(), body.approvalId(), new ProviderUsageValidityExtensionContracts.RuntimeScope(
+        return new RuntimeReceipt(body.schemaVersion(), body.topUpId(), body.approvalId(), new ProviderUsageValidityExtensionContracts.RuntimeScope(
             "customer", "deployment", "target", "staging", "sha256:" + active.credentialSha256(), active.pricingReference()),
             body.storeUuid(), body.runtimeFingerprint(), body.expectedEffectiveLimits(), body.additionalLimits(),
             add(body.expectedEffectiveLimits(), body.additionalLimits()), body.authorizedBy(), body.approvalEvidenceRef(), body.payerRef(),
@@ -158,6 +160,24 @@ class ProviderUsageTopUpServiceTest {
             Map.of("events", f.jdbc.queryForList("SELECT * FROM provider_usage_allowance_events ORDER BY id")),
             Map.of("validity", f.jdbc.queryForList("SELECT * FROM provider_usage_validity_reviews")),
             Map.of("validityEvents", f.jdbc.queryForList("SELECT * FROM provider_usage_validity_events")));
+    }
+
+    @Test void separateFundingRequiresTheAppliedMigrationOnPlanAndExecution() {
+        var old = overview();
+        old.withArray("/runtimeMigrations/appliedMigrationIds").remove(2);
+        when(runtime.overview(anyString(), anyMap())).thenReturn(old);
+        assertThatThrownBy(() -> topUps.planTaskPool(request("separate"))).isInstanceOf(ProviderUsageAllowanceFailure.class);
+        when(runtime.overview(anyString(), anyMap())).thenReturn(overview());
+        var command = topUps.planTaskPool(request("separate")).command();
+        assertThat(command.runtimeCommand().schemaVersion()).isEqualTo(2);
+        when(runtime.overview(anyString(), anyMap())).thenReturn(old);
+        assertThatThrownBy(() -> topUps.execute("separate", command)).isInstanceOf(ProviderUsageAllowanceFailure.class);
+        assertThat(posts).hasValue(0);
+        when(runtime.overview(anyString(), anyMap())).thenReturn(overview());
+        var result = topUps.execute("separate", command);
+        assertThat(result.receipt().schemaVersion()).isEqualTo(2);
+        assertThat(service().read("separate")).isEqualTo(result);
+        assertThat(posts).hasValue(1);
     }
 
     @Test void separatelyFundedAdditionToExhaustedAllocationRetainsOriginalTermsUsageExpiryAndGrantHistory() {

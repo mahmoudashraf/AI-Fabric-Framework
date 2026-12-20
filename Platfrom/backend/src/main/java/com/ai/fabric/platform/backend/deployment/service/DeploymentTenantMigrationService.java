@@ -29,6 +29,8 @@ import static org.springframework.http.HttpStatus.NOT_FOUND;
 
 @Service
 public class DeploymentTenantMigrationService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.ai.fabric.platform.backend.deployment.skills.ReviewedSkillCatalog skills;
 
     private final DeploymentRepository deploymentRepository;
     private final DeploymentDraftRepository draftRepository;
@@ -120,6 +122,12 @@ public class DeploymentTenantMigrationService {
         migrated.setUpdatedAt(now);
 
         DeploymentDraftEntity migratedDraft = cloneDraft(sourceDraft, migrated.getId(), now);
+        try {
+            JsonNode behavior = objectMapper.readTree(migratedDraft.getBehaviorConfigJson());
+            if (com.ai.fabric.platform.backend.deployment.skills.SkillBindings.bound(behavior)) skills.resolve(migrated, behavior);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+            throw new ResponseStatusException(BAD_REQUEST, "The source Brain behavior is invalid.");
+        }
         migrated.setActiveDraftId(migratedDraft.getId());
 
         deploymentRepository.save(migrated);

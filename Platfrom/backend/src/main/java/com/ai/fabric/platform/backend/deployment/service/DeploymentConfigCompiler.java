@@ -7,6 +7,8 @@ import com.ai.fabric.platform.backend.deployment.behavior.DeploymentBehaviorCata
 import com.ai.fabric.platform.backend.deployment.entityconfig.EntityConfigContractService;
 import com.ai.fabric.platform.backend.deployment.entityconfig.EntityConfigContractValidation;
 import com.ai.fabric.platform.backend.deployment.entityconfig.EntityConfigValidationContext;
+import com.ai.fabric.platform.backend.deployment.skills.ReviewedSkillCatalog;
+import com.ai.fabric.platform.backend.deployment.skills.SkillBindings;
 import com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistanceAuthorityService;
 import com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistanceCompiler;
 import com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding;
@@ -39,6 +41,8 @@ import static org.springframework.http.HttpStatus.CONFLICT;
 
 @Service
 public class DeploymentConfigCompiler {
+    @Autowired
+    private ReviewedSkillCatalog skills;
     @Autowired
     private ExternalWorkerPublication externalWorkers;
     private com.ai.fabric.platform.backend.assistant.AuthoringProperties authoringProperties;
@@ -102,11 +106,18 @@ public class DeploymentConfigCompiler {
             JsonNode shellNode = objectMapper.readTree(draft.getShellConfigJson());
             JsonNode marketplaceDatasetNode = objectMapper.readTree(draft.getMarketplaceDatasetConfigJson());
             JsonNode behaviorNode = objectMapper.readTree(draft.getBehaviorConfigJson());
+            SkillBindings.validateDraft(behaviorNode);
+            var selection = ReviewedSkillCatalog.Selection.EMPTY;
+            if (SkillBindings.bound(behaviorNode)) {
+                if (skills == null) throw new ResponseStatusException(CONFLICT, "The reviewed skill catalogue is unavailable.");
+                selection = skills.resolve(deployment, behaviorNode);
+                ((ObjectNode) behaviorNode).set(SkillBindings.FIELD, SkillBindings.normalized(behaviorNode));
+            }
             ExternalWorkerBinding.disableCommands(behaviorNode, actionsNode);
             behaviorNode = new SpecialistAssistanceCompiler(objectMapper).compileBehavior(behaviorNode,
                 SpecialistAssistanceCompiler.enabled(behaviorNode) && specialistAuthority != null
                     ? specialistAuthority.resolve(deployment.getId(), actionsNode, knowledgeSourceNode) : null);
-            behaviorNode = new com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler(objectMapper).compileBehavior(behaviorNode,
+            behaviorNode = selection.compileTasks(new com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler(objectMapper), behaviorNode,
                 com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler.enabled(behaviorNode) && specialistAuthority != null
                     ? specialistAuthority.resolveTasks(deployment.getId(), actionsNode, knowledgeSourceNode) : null);
             var authority = WorkflowAssistanceCompiler.enabled(behaviorNode) && specialistAuthority != null
@@ -171,6 +182,11 @@ public class DeploymentConfigCompiler {
             sectionHashes.put("shell", sha256(canonicalJson(shellNode)));
             sectionHashes.put("marketplaceDatasets", sha256(canonicalJson(marketplaceDatasetNode)));
             sectionHashes.put("behavior", sha256(canonicalJson(behaviorNode)));
+            if (SkillBindings.bound(behaviorNode)) {
+                var receipt = selection.receipt(behaviorNode);
+                compositionProvenance.set(SkillBindings.RELEASE, receipt);
+                sectionHashes.put("skills", sha256(canonicalJson(receipt)));
+            }
             compositionProvenance.set(
                 "verificationPackIds",
                 objectMapper.valueToTree(new DeploymentBehaviorCatalogService(objectMapper)
@@ -770,6 +786,16 @@ public class DeploymentConfigCompiler {
                 issues.add("Manifest behaviorConfig does not match the persisted behavior contract.");
             }
             JsonNode persistedProvenance = objectMapper.readTree(version.getCompositionProvenanceJson());
+            if (SkillBindings.bound(persistedBehavior) || persistedProvenance.has(SkillBindings.RELEASE)) {
+                var receipt = persistedProvenance.path(SkillBindings.RELEASE);
+                if (skills == null || !SkillBindings.bound(persistedBehavior)
+                    || !sha256(canonicalJson(receipt)).equals(persistedProvenance.at("/sectionHashes/skills").textValue())
+                    || !sha256(canonicalJson(persistedBehavior)).equals(persistedProvenance.at("/sectionHashes/behavior").textValue())) {
+                    issues.add("Published skill bindings or compiled resources do not match the release.");
+                } else {
+                    skills.verifyRelease(version.getDeploymentId(), persistedBehavior, receipt);
+                }
+            }
             if (!canonicalJson(persistedProvenance).equals(canonicalJson(manifest.path("compositionProvenance")))) {
                 issues.add("Manifest composition provenance does not match the published version.");
             }

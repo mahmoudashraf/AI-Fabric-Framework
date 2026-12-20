@@ -3,6 +3,8 @@ package com.ai.fabric.platform.backend.deployment.tasks;
 import com.ai.fabric.platform.backend.audit.service.PlatformAuditService;
 import com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService;
 import com.ai.fabric.platform.backend.deployment.service.DeploymentTargetContextService;
+import com.ai.fabric.platform.backend.deployment.skills.ReviewedSkillCatalog;
+import com.ai.fabric.platform.backend.deployment.skills.SkillBindings;
 import com.ai.fabric.platform.backend.security.PlatformSecurityContext;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -26,6 +28,13 @@ import static org.springframework.http.HttpStatus.*;
 /** Console testing uses the same selected target and frozen private authority as other Brain operations. */
 @Service
 public class ManagedTaskOperationsService {
+    @Autowired
+    private ReviewedSkillCatalog skills;
+    @Autowired
+    private com.ai.fabric.platform.backend.deployment.service.TaskClientProperties taskClients =
+        new com.ai.fabric.platform.backend.deployment.service.TaskClientProperties(List.of());
+    @Autowired
+    private com.ai.fabric.platform.backend.secret.service.PlatformSecretService secrets;
     private final DeploymentTargetContextService targets;
     private final DeploymentRuntimeAuthorityService authority;
     private final PlatformAuditService audit;
@@ -66,6 +75,7 @@ public class ManagedTaskOperationsService {
         var context = context(deploymentId, targetProfileId, true);
         JsonNode config = taskConfig(context);
         JsonNode task = task(config, taskCode);
+        requireVerifiedSkill(context, taskCode);
         if (expectedVersion != null || !task.path("writeActions").isEmpty()) requireVersion(context, expectedVersion);
         if (body == null || !body.isObject() || !body.path("input").isObject()) throw new ResponseStatusException(BAD_REQUEST, "Task input must be a JSON object.");
         body.fieldNames().forEachRemaining(field -> {
@@ -91,6 +101,21 @@ public class ManagedTaskOperationsService {
         return invoke(deploymentId, context, config, task, body, "action-proposals/" + receiptId + "/decisions", "confirm", "MANAGED_TASK_PROPOSAL_DECIDED");
     }
 
+    private void requireVerifiedSkill(DeploymentTargetContextService.Context context, String taskCode) {
+        try {
+            var behavior = mapper.readTree(context.version().getBehaviorConfigJson());
+            if (SkillBindings.pins(behavior).stream().noneMatch(pin -> "TASK".equals(pin.targetKind()) && taskCode.equals(pin.target()))) return;
+            if (!"APPLIED_VERIFIED".equals(context.release().getStatus())
+                || !context.version().getId().equals(context.release().getDeploymentVersionId())) {
+                throw new ResponseStatusException(CONFLICT, "Verify the applied skill release before running this task.");
+            }
+            var receipt = mapper.readTree(context.version().getCompositionProvenanceJson()).path(SkillBindings.RELEASE);
+            skills.verifyRelease(context.deployment(), behavior, receipt);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException failure) {
+            throw new ResponseStatusException(CONFLICT, "The applied skill receipt is unavailable.");
+        }
+    }
+
     private void requireVersion(DeploymentTargetContextService.Context context, String expectedVersion) {
         if (!context.version().getId().equals(expectedVersion))
             throw new ResponseStatusException(CONFLICT, "The applied version changed. Refresh the task before sending this request.");
@@ -111,6 +136,10 @@ public class ManagedTaskOperationsService {
         String grant = "task:" + taskCode + ":" + operation;
         var headers = authority.issuePlatformProxyHeaders(deploymentId, context.target().getId(), context.release().getId(),
             context.release().getRuntimeAuthorityFingerprint(), List.of(grant), Duration.ofMinutes(5));
+        if ("execute".equals(operation) && !taskClients.bindings().isEmpty()) {
+            headers = taskClients.consoleHeaders(context.deployment(), context.target().getId(),
+                config.required("contentHash").asText(), taskCode, secrets, headers);
+        }
         String runtime = context.runtimeBaseUrl();
         URI uri;
         try {

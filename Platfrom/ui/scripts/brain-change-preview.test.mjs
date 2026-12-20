@@ -15,12 +15,32 @@ async function load(file, dependencies = {}) {
 }
 const profiles = await load('../src/aiBehaviourProfiles.ts')
 const autonomy = await load('../src/brain/conversationalAutonomy.ts')
-const { buildChangePreview: preview, previewHeadline: headline, sectionPreviewBaseline } = await load('../src/brain/brainChangePreview.ts', { '../aiBehaviourProfiles': profiles, './conversationalAutonomy': autonomy })
+const skills = await load('../src/brain/skillBindings.ts')
+const { buildChangePreview: preview, previewHeadline: headline, sectionPreviewBaseline } = await load('../src/brain/brainChangePreview.ts', { '../aiBehaviourProfiles': profiles, './conversationalAutonomy': autonomy, './skillBindings': skills })
 const { BrainChangeComparison } = await load('../src/brain/BrainChangeComparison.tsx', {
   'react-router-dom': { Link: ({ to, children, ...props }) => React.createElement('a', { ...props, href: to }, children) },
 })
 const catalogue = { groups: [{ key: 'tone', label: 'Tone', options: [{ id: 'professional', label: 'Professional' }, { id: 'warm', label: 'Warm & consultative' }] }] }
 const prompt = (presetId, instructions) => ({ aiBehaviour: { schemaVersion: 'loomai-ai-behaviour-v1', tone: { presetId, instructions } } })
+
+test('worker-only, version-only and digest-only updates and rollback use the frozen target pins', () => {
+  const task = { targetKind: 'TASK', target: 'journey-plan', name: 'remediation-planning', version: '0.1.0', digest: 'a'.repeat(64) }
+  const worker = { targetKind: 'WORKER_PHASE', target: 'RELIABILITY', name: 'reliability-review', version: '0.1.0', digest: 'b'.repeat(64) }
+  const current = { skillBindings: [worker, task] }
+  const earlier = { skillBindings: [task, { ...worker, version: '0.0.9', renderedText: 'NOT_FOR_PREVIEW' }] }
+  const rollback = preview('behaviorConfig', current, earlier, 'applied')
+  assert.equal(rollback.values.length, 1)
+  assert.match(rollback.values[0].label, /External worker: RELIABILITY/)
+  assert.ok(rollback.values[0].current.includes('0.1.0'))
+  assert.ok(rollback.values[0].proposed.includes('0.0.9'))
+  assert.ok(rollback.values[0].proposed.includes(worker.digest))
+  assert.ok(!JSON.stringify(rollback).includes('NOT_FOR_PREVIEW'))
+  const changed = preview('behaviorConfig', current, { skillBindings: [{ ...task, digest: 'c'.repeat(64) }] }, 'applied')
+  assert.deepEqual(changed.values.map(row => row.kind), ['Removed', 'Changed'])
+  assert.ok(changed.values[1].proposed.includes('c'.repeat(64)))
+  assert.equal(preview('behaviorConfig', {}, current, 'unavailable').values[0].current, 'Unavailable')
+  assert.equal(preview('behaviorConfig', current, { skillBindings: [task, worker] }, 'applied').values.length, 0)
+})
 
 test('autonomy review shows actual mode, zero writes and inherited limits in the canonical editor', () => {
   const result = preview('providerConfig', { llmProvider: 'openai', secret: 'OLD_SECRET' },

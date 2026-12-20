@@ -21,6 +21,10 @@ public class ProviderUsageTopUpCapabilityGate {
     }
 
     public String require(AllocationScope scope, String releaseId, ProviderUsageValidityRuntimeAccess.Access access) {
+        return require(scope, releaseId, access, false);
+    }
+
+    public String require(AllocationScope scope, String releaseId, ProviderUsageValidityRuntimeAccess.Access access, boolean taskOnly) {
         var release = releases.findById(releaseId).orElseThrow(ProviderUsageTopUpCapabilityGate::unsupported);
         if (!scope.deploymentId().equals(release.getDeploymentId()) || !scope.targetProfileId().equals(release.getTargetProfileId())) throw unsupported();
         var artifact = artifacts.requireArtifact(release);
@@ -36,6 +40,12 @@ public class ProviderUsageTopUpCapabilityGate {
             || !overview.path("runtimeMigrations").path("available").isBoolean()
             || !overview.path("runtimeMigrations").path("available").booleanValue()
             || !contains(overview.path("runtimeMigrations").path("appliedMigrationIds"), "provider-budget-top-ups-v1")) throw unsupported();
+        if (taskOnly && (!contains(normalized.manifest().path("capabilities"), "deployment-local-provider-budget-task-pool-v1")
+            || !contains(normalized.manifest().path("migrationIds"), "provider-budget-task-pool-v1")
+            || !contains(overview.path("runtimeMigrations").path("appliedMigrationIds"), "provider-budget-task-pool-v1")
+            || !overview.at("/managedTasks/requiresTaskPool").booleanValue()
+            || !overview.at("/managedTasks/enabled").booleanValue()
+            || !overview.at("/managedTasks/ready").booleanValue())) throw unsupported();
         return normalized.hash();
     }
 

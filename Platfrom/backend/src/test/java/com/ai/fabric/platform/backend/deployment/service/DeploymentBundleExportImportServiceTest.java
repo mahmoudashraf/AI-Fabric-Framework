@@ -9,6 +9,11 @@ import com.ai.fabric.platform.backend.deployment.entity.DeploymentManagedVectorR
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentProviderResourceHandleEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentReleaseEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentVerificationRunEntity;
+import com.ai.fabric.platform.backend.deployment.entity.DeploymentVersionEntity;
+import com.ai.fabric.platform.backend.deployment.skills.ReviewedSkillCatalog;
+import com.ai.fabric.platform.backend.deployment.skills.SkillFixtures;
+import com.ai.fabric.platform.backend.deployment.skills.SkillPackageProperties;
+import com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler;
 import com.ai.fabric.platform.backend.deployment.entityconfig.EntityConfigContractService;
 import com.ai.fabric.platform.backend.deployment.model.CreateDeploymentRequest;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentBundleModels.DeploymentExportRequest;
@@ -110,6 +115,36 @@ class DeploymentBundleExportImportServiceTest {
     private final DeploymentService deploymentService = mock(DeploymentService.class);
     private final PlatformAuditService platformAuditService = mock(PlatformAuditService.class);
     private final DeploymentBundleSealingService sealingService = new DeploymentBundleSealingService(objectMapper);
+
+    @Test void exportsOnlyAuthoredInputsAndRechecksDestinationSkillVisibility(
+        @org.junit.jupiter.api.io.TempDir java.nio.file.Path temp) throws Exception {
+        var source = deployment();
+        var draft = draft(source.getId());
+        stubExportState(source, draft);
+        var review = SkillFixtures.review(temp, source.getCustomerId(), source.getTenantId(), "0.1.0");
+        var skills = new ReviewedSkillCatalog(deploymentRepository, deploymentAccessService, new SkillPackageProperties(List.of(review)));
+        var behavior = SkillFixtures.behavior(review, false);
+        draft.setBehaviorConfigJson(behavior.toString());
+        var compiled = skills.resolve(source, behavior).compileTasks(new ManagedTaskCompiler(objectMapper), behavior, null);
+        var version = new DeploymentVersionEntity();
+        version.setId("reviewed");
+        source.setActiveVersionId(version.getId());
+        version.setBehaviorConfigJson(compiled.toString());
+        version.setManifestJson(objectMapper.createObjectNode().set("behaviorConfig", compiled).toString());
+        when(versionRepository.findById(version.getId())).thenReturn(Optional.of(version));
+        var service = service();
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "skills", skills);
+        var bundle = service.exportDeployment(source.getId(), null).bundle();
+        assertThat(bundle.toString()).doesNotContain("TEST-METHOD");
+        assertThat(bundle.at("/manifest/activeDraft/skillAttribution/0/publisher").asText()).isEqualTo("ProdUS");
+        assertThat(bundle.at("/manifest/activeVersion/configs/behavior")).isEqualTo(behavior);
+        var preview = service.previewImport(new DeploymentImportPreviewRequest(bundle, ImportMode.CONFIG_ONLY_CLONE,
+            null, "clone", "dev", null, source.getCustomerId(), "other", null, null));
+        assertThat(preview.blockingIssues()).anyMatch(issue -> issue.startsWith("SKILL_IMPORT_BLOCKED"));
+        assertThatThrownBy(() -> service.importDeployment(new DeploymentImportRequest(bundle, ImportMode.CONFIG_ONLY_CLONE,
+            null, "clone", "dev", null, source.getCustomerId(), "other", null, null))).hasMessageContaining("SKILL_IMPORT_BLOCKED");
+        verifyNoInteractions(deploymentService);
+    }
 
     @Test
     void foreignPrivatePinCannotBeExportedEvenFromAnAuthorizedDeployment() {

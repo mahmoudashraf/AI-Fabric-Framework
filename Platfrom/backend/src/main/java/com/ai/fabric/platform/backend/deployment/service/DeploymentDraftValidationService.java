@@ -1,5 +1,8 @@
 package com.ai.fabric.platform.backend.deployment.service;
 
+import com.ai.fabric.platform.backend.deployment.skills.ReviewedSkillCatalog;
+import com.ai.fabric.platform.backend.deployment.skills.SkillBindings;
+
 import com.ai.fabric.platform.backend.deployment.behavior.DeploymentBehaviorCatalogService;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentDraftEntity;
 import com.ai.fabric.platform.backend.deployment.entityconfig.EntityConfigContractIssue;
@@ -35,6 +38,8 @@ import java.util.regex.Pattern;
 
 @Service
 public class DeploymentDraftValidationService {
+    @Autowired
+    private ReviewedSkillCatalog skills;
 
     private static final Set<String> SUPPORTED_ACTION_ACCESS_MODES = Set.of("READ", "READ_WRITE", "WRITE_ONLY");
     private static final Set<String> SUPPORTED_CONFIRMATION_TYPES = Set.of("CONFIRMATION_POSITIVE", "CONFIRMATION_NEGATIVE");
@@ -196,6 +201,17 @@ public class DeploymentDraftValidationService {
                 issues
             );
             boolean behaviorValid = validateBehavior(behaviorNode, expectedBehaviorType, issues);
+            var selection = ReviewedSkillCatalog.Selection.EMPTY;
+            try {
+                SkillBindings.validateDraft(behaviorNode);
+                if (SkillBindings.bound(behaviorNode)) {
+                    if (skills == null) throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.CONFLICT, "The reviewed skill catalogue is unavailable.");
+                    selection = skills.resolve(draft.getDeploymentId(), behaviorNode);
+                }
+            } catch (org.springframework.web.server.ResponseStatusException ex) {
+                issues.add(error("behavior", "SKILL_BINDINGS_INVALID", "$.behaviorConfig.skillBindings", ex.getReason()));
+            }
             if (SpecialistAssistanceCompiler.enabled(behaviorNode)) {
                 try {
                     behaviorNode = new SpecialistAssistanceCompiler(objectMapper).compileBehavior(behaviorNode,
@@ -206,7 +222,7 @@ public class DeploymentDraftValidationService {
             }
             if (com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler.enabled(behaviorNode)) {
                 try {
-                    new com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler(objectMapper).compileBehavior(behaviorNode,
+                    selection.compileTasks(new com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler(objectMapper), behaviorNode,
                         specialistAuthority == null ? null : specialistAuthority.resolveTasks(draft.getDeploymentId(), actionsNode, knowledgeSourceNode));
                 } catch (org.springframework.web.server.ResponseStatusException ex) {
                     issues.add(error("behavior", "MANAGED_TASKS_INVALID", "$.behaviorConfig.managedTasks", ex.getReason()));

@@ -1,6 +1,7 @@
 import type { AiBehaviourCatalogue } from '../api/platformApi'
 import { AI_BEHAVIOUR_GROUP_KEYS, AI_BEHAVIOUR_PROMPT_KEYS, promptConfigIdentity, readAiBehaviour } from '../aiBehaviourProfiles'
 import { autonomyLimitFields } from './conversationalAutonomy'
+import { readSkillBindings, skillTarget, type SkillBinding } from './skillBindings'
 
 export type PreviewBaseline = 'applied' | 'new' | 'unavailable'
 export type PreviewValue = { id: string; label: string; current: string; proposed: string; kind: 'Added' | 'Removed' | 'Changed' }
@@ -80,6 +81,21 @@ function entries(key: string, config: Record<string, unknown>): NamedEntry[] {
   }) : []
 }
 
+// Compare the immutable pins by target, never by array position or today's available catalogue.
+export function skillRows(current: unknown, proposed: unknown, baseline: PreviewBaseline) {
+  const describe = (pin?: SkillBinding) => pin && `${pin.name} · ${pin.version}\nSHA-256: ${pin.digest}`
+  try {
+    const left = new Map((baseline === 'applied' ? readSkillBindings(current) : []).map(pin => [skillTarget(pin), pin]))
+    const right = new Map(readSkillBindings(proposed).map(pin => [skillTarget(pin), pin]))
+    return [...new Set([...left.keys(), ...right.keys()])].map(label => ({
+      label, current: describe(left.get(label)), proposed: describe(right.get(label)),
+      targetKind: (right.get(label) ?? left.get(label))!.targetKind,
+    }))
+  } catch {
+    return [{ label: 'Skill bindings', current: 'Unavailable', proposed: 'Comparison unavailable', targetKind: null }]
+  }
+}
+
 // Project only declared presentation fields. Never render arbitrary config values or credential references.
 export function buildChangePreview(key: string, current: unknown, proposed: unknown, baseline: PreviewBaseline, catalogue?: AiBehaviourCatalogue): ChangePreview {
   const [title, impact, editor, editorLabel] = areas[key] ?? [key, 'Saved configuration for this area.', 'advanced/configuration', 'Advanced configuration']
@@ -98,6 +114,17 @@ export function buildChangePreview(key: string, current: unknown, proposed: unkn
     if (baseline === 'applied' && !changed || left === undefined && right === undefined) return
     result.values.push({ id, label, current: baseline === 'unavailable' ? 'Unavailable' : baseline === 'new' ? 'Not applied' : left ?? 'Not configured',
       proposed: right ?? 'Not configured', kind: baseline !== 'applied' || left === undefined ? 'Added' : right === undefined ? 'Removed' : 'Changed' })
+  }
+  if (key === 'behaviorConfig') {
+    const rows = proposed === undefined ? [] : skillRows(current, proposed, baseline)
+    for (const row of rows) add(`skill:${row.label}`, row.label, row.current, row.proposed)
+    if (result.values.length) {
+      result.title = 'Skills and execution settings'
+      result.impact = 'Task skills affect every call to their task. Worker skills apply only to the named source phase. Permissions and approvals remain separate.'
+      const tasks = rows.some(row => row.targetKind === 'TASK')
+      result.editor = tasks ? 'tasks' : 'human-support/specialists'
+      result.editorLabel = tasks ? 'Managed Tasks' : 'Specialists'
+    }
   }
   if (key === 'promptConfig') {
     const oldMetadata = readAiBehaviour(current), newMetadata = readAiBehaviour(proposed)

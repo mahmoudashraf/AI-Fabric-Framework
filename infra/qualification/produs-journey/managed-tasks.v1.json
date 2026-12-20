@@ -1,0 +1,278 @@
+{
+  "enabled": true,
+  "tasks": [
+    {
+      "code": "journey-next",
+      "name": "Choose the next commitment",
+      "description": "Recommend one permitted next step for the current product decision, or ask one consequential question.",
+      "instructions": "Use the supplied journey.v1 snapshot only. Prioritize current customer harm and time-sensitive decisions. Otherwise choose the smallest step likely to change the commitment, explaining why it comes first. Separate buyer demand, product delivery and operating capacity. None proves the others. Use lastEffects to avoid proposing completed work again. Surface a material gap rather than forcing a stage sequence.\nChoose one nextAction from available. For request-evidence, put one focused question in suggestedOutcome. Otherwise put the proposed outcome there. Explain the reasoning in why, cite only supplied fact refs in evidenceRefs, and list material unknowns in unknowns. Lists may be empty. Report counts as integers and money in cents. This is a proposal for the owner, never an approval or a claim that work was performed.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["contract", "decisionRef", "goal", "scope", "available", "facts", "lastEffects"],
+        "properties": {
+          "contract": { "type": "string", "const": "journey.v1" },
+          "decisionRef": { "type": "string" },
+          "goal": { "type": "string" },
+          "scope": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["audience", "milestone", "constraints"],
+            "properties": { "audience": { "type": "string" }, "milestone": { "type": "string" }, "constraints": { "type": "string" } }
+          },
+          "available": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["request-evidence", "prepare-test", "review-results", "prepare-plan", "verify", "hold"]
+            }
+          },
+          "facts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["ref", "kind", "text"],
+              "properties": { "ref": { "type": "string" }, "kind": { "type": "string" }, "text": { "type": "string" } }
+            }
+          },
+          "lastEffects": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "outputMode": "JSON",
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nextAction", "why", "evidenceRefs", "unknowns", "suggestedOutcome"],
+        "properties": {
+          "nextAction": {
+            "type": "string",
+            "enum": ["request-evidence", "prepare-test", "review-results", "prepare-plan", "verify", "hold"]
+          },
+          "why": { "type": "string" },
+          "evidenceRefs": { "type": "array", "items": { "type": "string" } },
+          "unknowns": { "type": "array", "items": { "type": "string" } },
+          "suggestedOutcome": { "type": "string" }
+        }
+      },
+      "vectorSpaces": [],
+      "readActions": [],
+      "writeActions": [],
+      "deadlineSeconds": 45,
+      "maxOutputTokens": 1024
+    },
+    {
+      "code": "journey-experiment",
+      "name": "Draft a demand test",
+      "description": "Draft a small buyer experiment with criteria the owner can review before outreach.",
+      "instructions": "Use the supplied journey.v1 snapshot only. Specify a reachable buyer, a concrete offer and channel, an observable metric and its eligible population. Propose integer counts for denominator and threshold, a window in days, an effort cap, a fallback if the threshold is missed and a short guide of neutral questions about actual behaviour. Respect the supplied constraints. Distinguish proposed criteria from measured facts. Do not send an offer or change agreed criteria.\nChoose one nextAction from available. For request-evidence, put one focused question in suggestedOutcome. Otherwise put the proposed outcome there. Explain the reasoning in why, cite only supplied fact refs in evidenceRefs, and list material unknowns in unknowns. Lists may be empty. Report counts as integers and money in cents. This is a proposal for the owner, never an approval or a claim that work was performed.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["contract", "decisionRef", "goal", "scope", "available", "facts", "lastEffects"],
+        "properties": {
+          "contract": { "type": "string", "const": "journey.v1" },
+          "decisionRef": { "type": "string" },
+          "goal": { "type": "string" },
+          "scope": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["audience", "milestone", "constraints"],
+            "properties": { "audience": { "type": "string" }, "milestone": { "type": "string" }, "constraints": { "type": "string" } }
+          },
+          "available": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["request-evidence", "prepare-test", "review-results", "prepare-plan", "verify", "hold"]
+            }
+          },
+          "facts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["ref", "kind", "text"],
+              "properties": { "ref": { "type": "string" }, "kind": { "type": "string" }, "text": { "type": "string" } }
+            }
+          },
+          "lastEffects": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "outputMode": "JSON",
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nextAction", "why", "evidenceRefs", "unknowns", "suggestedOutcome", "experiment"],
+        "properties": {
+          "nextAction": {
+            "type": "string",
+            "enum": ["request-evidence", "prepare-test", "review-results", "prepare-plan", "verify", "hold"]
+          },
+          "why": { "type": "string" },
+          "evidenceRefs": { "type": "array", "items": { "type": "string" } },
+          "unknowns": { "type": "array", "items": { "type": "string" } },
+          "suggestedOutcome": { "type": "string" },
+          "experiment": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["buyer", "offer", "channel", "metric", "denominator", "threshold", "days", "effort", "fallback", "guide"],
+            "properties": {
+              "buyer": { "type": "string" },
+              "offer": { "type": "string" },
+              "channel": { "type": "string" },
+              "metric": { "type": "string" },
+              "denominator": { "type": "integer" },
+              "threshold": { "type": "integer" },
+              "days": { "type": "integer" },
+              "effort": { "type": "string" },
+              "fallback": { "type": "string" },
+              "guide": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        }
+      },
+      "vectorSpaces": [],
+      "readActions": [],
+      "writeActions": [],
+      "deadlineSeconds": 45,
+      "maxOutputTokens": 1024
+    },
+    {
+      "code": "journey-interpret",
+      "name": "Interpret buyer evidence",
+      "description": "Assess buyer demand against the agreed test and recommend a bounded decision.",
+      "instructions": "Use the supplied journey.v1 snapshot only. Compare the actual offer, segment, window, denominator and commitments with the agreed criteria where available. Explain supporting and contrary facts, assumptions and limits in why. Distinguish an incomplete test from a negative result. Do not count missing observations as refusals, praise as payment or a pilot as evidence of repeat demand. State what to test next, without declaring market fit or readiness to launch.\nChoose one nextAction from available. For request-evidence, put one focused question in suggestedOutcome. Otherwise put the proposed outcome there. Explain the reasoning in why, cite only supplied fact refs in evidenceRefs, and list material unknowns in unknowns. Lists may be empty. Report counts as integers and money in cents. This is a proposal for the owner, never an approval or a claim that work was performed.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["contract", "decisionRef", "goal", "scope", "available", "facts", "lastEffects"],
+        "properties": {
+          "contract": { "type": "string", "const": "journey.v1" },
+          "decisionRef": { "type": "string" },
+          "goal": { "type": "string" },
+          "scope": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["audience", "milestone", "constraints"],
+            "properties": { "audience": { "type": "string" }, "milestone": { "type": "string" }, "constraints": { "type": "string" } }
+          },
+          "available": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["request-evidence", "prepare-test", "review-results", "prepare-plan", "verify", "hold"]
+            }
+          },
+          "facts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["ref", "kind", "text"],
+              "properties": { "ref": { "type": "string" }, "kind": { "type": "string" }, "text": { "type": "string" } }
+            }
+          },
+          "lastEffects": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "outputMode": "JSON",
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nextAction", "why", "evidenceRefs", "unknowns", "suggestedOutcome"],
+        "properties": {
+          "nextAction": {
+            "type": "string",
+            "enum": ["request-evidence", "prepare-test", "review-results", "prepare-plan", "verify", "hold"]
+          },
+          "why": { "type": "string" },
+          "evidenceRefs": { "type": "array", "items": { "type": "string" } },
+          "unknowns": { "type": "array", "items": { "type": "string" } },
+          "suggestedOutcome": { "type": "string" }
+        }
+      },
+      "vectorSpaces": [],
+      "readActions": [],
+      "writeActions": [],
+      "deadlineSeconds": 45,
+      "maxOutputTokens": 1024
+    },
+    {
+      "code": "journey-plan",
+      "name": "Plan from accepted findings",
+      "description": "Prepare a selective work proposal from accepted findings, including dependencies and proof.",
+      "instructions": "Use the supplied journey.v1 snapshot only. Propose only work supported by accepted-finding facts. Respect exclusions and existing work. Give each step a unique local ref, kind, title, evidenceRefs from those accepted facts only, dependsOn pointing only to earlier step refs, and observable proof. Never use raw business IDs. Preserve uncertainty: propose verification where a fix is not justified. Leave steps empty when nothing is supported. Note exclusions or unresolved choices in the rationale. Do not assign work, order services or start a review.\nChoose one nextAction from available. For request-evidence, put one focused question in suggestedOutcome. Otherwise put the proposed outcome there. Explain the reasoning in why, cite only supplied fact refs in evidenceRefs, and list material unknowns in unknowns. Lists may be empty. Report counts as integers and money in cents. This is a proposal for the owner, never an approval or a claim that work was performed.",
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["contract", "decisionRef", "goal", "scope", "available", "facts", "lastEffects"],
+        "properties": {
+          "contract": { "type": "string", "const": "journey.v1" },
+          "decisionRef": { "type": "string" },
+          "goal": { "type": "string" },
+          "scope": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["audience", "milestone", "constraints"],
+            "properties": { "audience": { "type": "string" }, "milestone": { "type": "string" }, "constraints": { "type": "string" } }
+          },
+          "available": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": ["request-evidence", "prepare-test", "review-results", "prepare-plan", "verify", "hold"]
+            }
+          },
+          "facts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["ref", "kind", "text"],
+              "properties": { "ref": { "type": "string" }, "kind": { "type": "string" }, "text": { "type": "string" } }
+            }
+          },
+          "lastEffects": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+      "outputMode": "JSON",
+      "outputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["nextAction", "why", "evidenceRefs", "unknowns", "suggestedOutcome", "steps"],
+        "properties": {
+          "nextAction": {
+            "type": "string",
+            "enum": ["request-evidence", "prepare-test", "review-results", "prepare-plan", "verify", "hold"]
+          },
+          "why": { "type": "string" },
+          "evidenceRefs": { "type": "array", "items": { "type": "string" } },
+          "unknowns": { "type": "array", "items": { "type": "string" } },
+          "suggestedOutcome": { "type": "string" },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["ref", "kind", "title", "evidenceRefs", "dependsOn", "proof"],
+              "properties": {
+                "ref": { "type": "string" },
+                "kind": { "type": "string", "enum": ["test", "operations", "fix"] },
+                "title": { "type": "string" },
+                "evidenceRefs": { "type": "array", "items": { "type": "string" } },
+                "dependsOn": { "type": "array", "items": { "type": "string" } },
+                "proof": { "type": "string" }
+              }
+            }
+          }
+        }
+      },
+      "vectorSpaces": [],
+      "readActions": [],
+      "writeActions": [],
+      "deadlineSeconds": 45,
+      "maxOutputTokens": 1024
+    }
+  ]
+}

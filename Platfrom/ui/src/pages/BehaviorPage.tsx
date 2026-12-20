@@ -420,7 +420,7 @@ export function BehaviorPage() {
         {behavior.availabilityMessage}
       </Alert>
 
-      {draftQuery.data && <CustomerWorkflowAssistance draft={draftQuery.data} canEdit={canEdit} />}
+      {draftQuery.data && <CustomerWorkflowAssistance draft={draftQuery.data} canEdit={canEdit} canAdmin={workspace?.access.canAdmin === true} />}
 
       <Box component="section">
         <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" spacing={1}>

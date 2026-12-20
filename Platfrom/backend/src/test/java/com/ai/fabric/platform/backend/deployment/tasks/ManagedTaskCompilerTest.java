@@ -27,6 +27,37 @@ class ManagedTaskCompilerTest {
     }
 
     @Test
+    void limitsFinalProfileIncludingPolicyAndOutputPrefix() throws Exception {
+        var source = behavior(mapper);
+        var task = (ObjectNode) source.at("/managedTasks/tasks/0");
+        task.put("instructions", "a".repeat(7664));
+        var profile = resource(compiler.compileBehavior(source, null).at("/managedTasks/compiled"), "Specialist");
+        assertThat(profile.at("/spec/execution/writePolicy").asText()).isEqualTo("DISABLED");
+        task.put("instructions", "a".repeat(7665));
+        assertThatThrownBy(() -> compiler.compileBehavior(source, null)).hasMessageContaining("constraints limit by 1");
+        task.put("instructions", "Assess.");
+        var output = (ObjectNode) task.path("outputSchema");
+        output.put("description", "");
+        int available = 8000 - "Return only valid JSON satisfying this exact result schema: ".length() - compiler.serialized(output).length();
+        output.put("description", "x".repeat(available));
+        compiler.compileBehavior(source, null);
+        output.put("description", "x".repeat(available + 1));
+        assertThatThrownBy(() -> compiler.compileBehavior(source, null)).hasMessageContaining("outputContract limit by 1");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"status", "start", "steer", "cancel", "worker_record_proposal"})
+    void pausedWorkerStillOwnsItsCommands(String command) throws Exception {
+        var source = behavior(mapper);
+        source.putObject("workflowAssistance").put("entryPoint", "EXTERNAL_WORKER").put("enabled", false)
+            .putObject("worker").put("statusAction", "status").put("startAction", "start")
+            .put("steerAction", "steer").put("cancelAction", "cancel");
+        var task = (ObjectNode) source.at("/managedTasks/tasks/0");
+        task.withArray("status".equals(command) ? "readActions" : "writeActions").add(command);
+        assertThatThrownBy(() -> compiler.compileBehavior(source, null)).hasMessageContaining("reserved for the approved workflow");
+    }
+
+    @Test
     void compilesPureInputTasksWithoutVectorOrInstallationRequirements() throws Exception {
         JsonNode source = behavior(mapper);
         JsonNode result = compiler.compileBehavior(source, null);
@@ -145,6 +176,11 @@ class ManagedTaskCompilerTest {
         }).hasMessageContaining("owns its instructions");
         Files.writeString(Path.of("target/managed-tasks-reference-fixture.json"), compiler.serialized(bundle));
         Files.writeString(Path.of("target/managed-tasks-reference-assistance-fixture.json"), compiler.serialized(source.at("/specialistAssistance/compiled")));
+        var mixed = source.deepCopy();
+        mixed.putObject("workflowAssistance").put("entryPoint", "EXTERNAL_WORKER").putObject("worker")
+            .put("statusAction", "get_account_status");
+        assertThatThrownBy(() -> compiler.compileBehavior(mixed, SpecialistAssistanceFixtures.authority()))
+            .hasMessageContaining("reserved for the approved workflow");
     }
 
     @Test

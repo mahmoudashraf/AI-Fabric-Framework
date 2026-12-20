@@ -122,7 +122,7 @@ final class ProviderUsageTopUpStore {
 
     static void verifyReceipt(Command command, RuntimeReceipt receipt) {
         var expected = command.runtimeCommand();
-        if (receipt == null || receipt.schemaVersion() != 1 || !expected.topUpId().equals(receipt.topUpId())
+        if (receipt == null || receipt.schemaVersion() != expected.schemaVersion() || !expected.topUpId().equals(receipt.topUpId())
             || !expected.approvalId().equals(receipt.approvalId()) || !expected.storeUuid().equals(receipt.storeUuid())
             || !expected.runtimeFingerprint().equals(receipt.runtimeFingerprint())
             || !expected.expectedEffectiveLimits().equals(receipt.previousEffectiveLimits())

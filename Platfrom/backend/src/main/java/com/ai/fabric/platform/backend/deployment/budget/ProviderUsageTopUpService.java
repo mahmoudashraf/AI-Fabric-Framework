@@ -52,12 +52,20 @@ public class ProviderUsageTopUpService {
     }
 
     public Plan plan(ReviewRequest request) {
+        return plan(request, 1);
+    }
+
+    public Plan planTaskPool(ReviewRequest request) {
+        return plan(request, TASK_ONLY_TOP_UP);
+    }
+
+    private Plan plan(ReviewRequest request, int schemaVersion) {
         String actor = staff(); if (request == null) throw invalid();
         var allocation = allocation(request);
         var resolved = access.resolve(request.scope(), request.releaseId(), false);
-        String capabilityHash = capabilities.require(request.scope(), request.releaseId(), resolved);
+        String capabilityHash = capabilities.require(request.scope(), request.releaseId(), resolved, schemaVersion == TASK_ONLY_TOP_UP);
         verifyReadback(runtime.read(resolved.baseUrl(), resolved.headers()), allocation, request.expectedEffectiveLimits());
-        var body = new RuntimeCommand(1, request.topUpId(), allocation.approvalId(), allocation.storeUuid(),
+        var body = new RuntimeCommand(schemaVersion, request.topUpId(), allocation.approvalId(), allocation.storeUuid(),
             allocation.runtimeAllocationFingerprint(), request.expectedEffectiveLimits(), request.additionalLimits(), actor,
             request.approvalEvidenceRef(), request.payerRef(), request.reason());
         var command = new Command(request, body, resolved.baseUrl(), resolved.authorityFingerprint(), capabilityHash,
@@ -80,7 +88,8 @@ public class ProviderUsageTopUpService {
         // A durable intent is never another send, including a replay after a process restart.
         var previous = locks.locked(allocation, () -> resultIfAttempted(review, allocation));
         if (previous != null) return previous;
-        if (!command.capabilityManifestHash().equals(capabilities.require(command.review().scope(), command.review().releaseId(), resolved)))
+        if (!command.capabilityManifestHash().equals(capabilities.require(command.review().scope(), command.review().releaseId(), resolved,
+            command.runtimeCommand().schemaVersion() == TASK_ONLY_TOP_UP)))
             throw conflict("PROVIDER_USAGE_TOP_UP_CAPABILITY_CHANGED");
         verifyReadback(runtime.read(resolved.baseUrl(), resolved.headers()), allocation, command.runtimeCommand().expectedEffectiveLimits());
         var write = access.resolve(command.review().scope(), command.review().releaseId(), true); exactAccess(command, write);

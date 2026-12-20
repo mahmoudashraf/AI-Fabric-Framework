@@ -1,7 +1,7 @@
-name: Reviewed Brain recovery release
+name: Reviewed ProdUS journey API candidate
 on:
   push:
-    branches: [codex/xl-brain-recovery-20261220]
+    branches: [codex/produs-journey-cp-01084-20261220]
 permissions:
   contents: read
   packages: write

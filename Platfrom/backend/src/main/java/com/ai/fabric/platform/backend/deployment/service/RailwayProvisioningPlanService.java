@@ -76,6 +76,9 @@ public class RailwayProvisioningPlanService {
     private final TenantScopedVectorHandleResolver tenantScopedVectorHandleResolver;
     private final ObjectMapper objectMapper;
 
+    @Autowired
+    private TaskClientProperties taskClients = new TaskClientProperties(List.of());
+
     @Value("${platform.ai-fabric.executor-rag-similarity-threshold:0.5}")
     private double executorRagSimilarityThreshold = 0.5;
 
@@ -408,6 +411,9 @@ public class RailwayProvisioningPlanService {
         boolean workflowsEnabled = com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.enabled(behaviorConfig);
         boolean worker = com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(behaviorConfig);
         if (worker && customerHosted) throw new IllegalStateException("External workers require managed target authority.");
+        // Environment updates are upserts: rolling back to an unbound worker must also clear the old map.
+        if (!customerHosted) runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKER_METHOD_MAP_DIGEST",
+            com.ai.fabric.platform.backend.deployment.skills.SkillBindings.workerDigest(behaviorConfig)));
         if (worker) {
             runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_ASYNC_REPOSITORY", "JDBC"));
             runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_ASYNC_INITIALIZE_SCHEMA", "false"));
@@ -863,6 +869,11 @@ public class RailwayProvisioningPlanService {
         String runtimeAuthzBaseUrl = resolveRuntimeAuthzBaseUrl(securityConfig, connectorBaseUrl);
         addOptionalEnv(runtimeEnv, "AUTHZ_BASE_URL", runtimeAuthzBaseUrl);
 
+        TaskClientProperties.rejectAliases(runtimeEnv);
+        if (!customerHosted && StringUtils.hasText(targetProfileId)) {
+            runtimeEnv.addAll(taskClients.select(deployment, version, targetProfileId, behaviorConfig, platformSecretService));
+        }
+
         RailwayServicePlanSummary runtime = new RailwayServicePlanSummary(
             provisioningProperties.runtimeServiceNamePrefix() + "-" + deployment.getId(),
             resolveRootDirectory(provisioningProperties.runtimeDockerfilePath(), provisioningProperties.runtimeServiceRoot()),
@@ -955,6 +966,7 @@ public class RailwayProvisioningPlanService {
         if (!customerHosted) addShopifyBridgeConnectorEnv(connectorEnv, deployment);
         addCorsEnv(connectorEnv, securityConfig);
         addManagedDependencyEnvironment(connectorEnv, dependencyEnvironment.connector());
+        TaskClientProperties.rejectAliases(connectorEnv);
 
         RailwayServicePlanSummary restConnector = new RailwayServicePlanSummary(
             provisioningProperties.connectorServiceNamePrefix() + "-" + deployment.getId(),

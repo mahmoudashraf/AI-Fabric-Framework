@@ -38,6 +38,8 @@ public class ProviderUsageTopUpController {
 
     @PostMapping("/plan")
     public Plan plan(@RequestBody String body) { return service.plan(parse(body, ReviewRequest.class)); }
+    @PostMapping("/task-pool/plan")
+    public Plan planTaskPool(@RequestBody String body) { return service.planTaskPool(parse(body, ReviewRequest.class)); }
     @PostMapping("/{topUpId}/execute")
     public Result execute(@PathVariable String topUpId, @RequestBody String body) { return service.execute(topUpId, parse(body, Command.class)); }
     @GetMapping("/{topUpId}")

@@ -1,0 +1,34 @@
+{
+  "contractNotes": "All four tasks use this input. Every result has the five fields of journey-next. Only journey-experiment adds experiment and only journey-plan adds steps. No additional fields. Steps refer to accepted fact refs, never raw business IDs. Ask for evidence with nextAction=request-evidence, question in suggestedOutcome. All counts integer, money in cents. Empty lists are allowed.",
+  "workerMap": {
+    "encoding": "SHA-256 lowercase hex over exact UTF-8 bytes of canonical below including the final LF. Rows sorted by ASCII phase name. OVERVIEW is unskilled. Applies only to repository jobs. Saved evidence profile stays separate.",
+    "canonical": "produs.skills.v1\nPERFORMANCE:performance-review:0.1.0:510edafb01f92f9d51908afdee186c433affbce928e2af8a410553d71ed0acd5\nRELIABILITY:reliability-review:0.1.0:7953a03425480ecd356258e89f7050450931cd61af424eddbe2cc8e66c0204f7\n",
+    "digest": "19bd387584f189411c275f1a64237baf4af98912d2ea16ec799814505ab00936"
+  },
+  "input": {
+    "contract": "journey.v1",
+    "decisionRef": "decision-3",
+    "goal": "Test a first paid pilot",
+    "scope": {"audience": "Design studios", "milestone": "Pilot", "constraints": "Weekends only"},
+    "available": ["request-evidence", "prepare-test", "review-results", "prepare-plan", "verify", "hold"],
+    "facts": [{"ref":"e1","kind":"owner-reported","text":"Two of eight studios paid."},{"ref":"e2","kind":"accepted-finding","text":"Interrupted removal needs checking."}],
+    "lastEffects": ["Interview guide saved"]
+  },
+  "outputs": {
+    "journey-next": {
+      "nextAction":"request-evidence","why":"The buyer is unclear.","evidenceRefs":["e1"],"unknowns":["Budget owner"],"suggestedOutcome":"Who approved payment?"
+    },
+    "journey-experiment": {
+      "nextAction":"prepare-test","why":"Test repeat demand.","evidenceRefs":["e1"],"unknowns":[],"suggestedOutcome":"Offer a second project.",
+      "experiment":{"buyer":"Studio lead","offer":"Assisted file collection","channel":"Direct","metric":"Paid trials","denominator":8,"threshold":2,"days":14,"effort":"Two hours","fallback":"Interview buyers","guide":["Who approved payment?"]}
+    },
+    "journey-interpret": {
+      "nextAction":"review-results","why":"Two studios paid; repeat demand is unknown.","evidenceRefs":["e1"],"unknowns":["Renewal"],"suggestedOutcome":"Limit the pilot to the two studios."
+    },
+    "journey-plan": {
+      "nextAction":"prepare-plan","why":"Confirm recovery before expanding.","evidenceRefs":["e2"],"unknowns":[],"suggestedOutcome":"Prepare a brief.",
+      "steps":[{"ref":"s1","kind":"fix","title":"Check removal","evidenceRefs":["e2"],"dependsOn":[],"proof":"Confirm recovery on sample data."}]
+    }
+  },
+  "stepKinds":["test","operations","fix"]
+}

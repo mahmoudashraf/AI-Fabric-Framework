@@ -623,6 +623,10 @@ public class DeploymentBehaviorCatalogService {
                 capabilities.add(com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.CAPABILITY);
                 capabilities.add("mcp-live-progress-v1");
                 migrationIds.add("external-worker-runs-v31");
+                if (managedTasks) {
+                    capabilities.add("deployment-local-provider-budget-task-pool-v1");
+                    migrationIds.add("provider-budget-task-pool-v1");
+                }
                 endpointClasses.add("external-worker-control");
             }
             if (com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.businessChat(behaviorConfig))

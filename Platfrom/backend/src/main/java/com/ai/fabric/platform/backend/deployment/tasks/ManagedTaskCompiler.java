@@ -1,5 +1,6 @@
 package com.ai.fabric.platform.backend.deployment.tasks;
 
+import com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding;
 import com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistanceCompiler;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -28,6 +29,7 @@ public final class ManagedTaskCompiler {
     public static final String CAPABILITY = "managed-intelligence-tasks";
     public static final String EXTENDED_CAPABILITY = "managed-task-governed-actions";
     public static final int MAX_BUNDLE_BYTES = 65_536;
+    private static final int PROFILE_FIELD_LIMIT = 8_000;
     private final ObjectMapper mapper;
 
     public ManagedTaskCompiler(ObjectMapper mapper) { this.mapper = mapper; }
@@ -45,6 +47,7 @@ public final class ManagedTaskCompiler {
         require(tasks.isArray() && tasks.size() <= 16, "Configure at most 16 tasks.");
         require(!enabled(behavior) || !tasks.isEmpty(), "Enabled Tasks require at least one task.");
         Set<String> ids = new LinkedHashSet<>();
+        var reserved = ExternalWorkerBinding.reservedActions(behavior);
         for (JsonNode task : tasks) {
             onlyFields(task, Set.of("code", "name", "description", "instructions", "inputSchema", "outputMode", "outputSchema",
                 "vectorSpaces", "readActions", "writeActions", "specialistRef", "confirmationMode", "deadlineSeconds", "maxOutputTokens"));
@@ -70,6 +73,7 @@ public final class ManagedTaskCompiler {
             strings(task.path("vectorSpaces"));
             strings(task.path("readActions"));
             optionalStrings(task.path("writeActions"));
+            if (enabled(behavior)) requireTaskIsolation(task, reserved);
             integer(task, "maxOutputTokens", 128, 4096);
         }
     }
@@ -118,6 +122,10 @@ public final class ManagedTaskCompiler {
                 + "Do not claim execution without an actual action result. "
                 + "Report uncertainty or missing information within the result contract; never invent business facts.")
                 .put("outputContract", "Return only valid JSON satisfying this exact result schema: " + serialized(output));
+            for (String field : List.of("constraints", "outputContract")) {
+                int excess = prompt.path("spec").path(field).asText().trim().length() - PROFILE_FIELD_LIMIT;
+                require(excess <= 0, "Task " + code + " exceeds the compiled " + field + " limit by " + excess + " characters.");
+            }
             resources.add(prompt);
             ObjectNode specialist = resource("Specialist", ref);
             specialist.withObject("/metadata").put("displayName", task.path("name").asText()).put("description", task.path("description").asText());
@@ -168,11 +176,29 @@ public final class ManagedTaskCompiler {
             entry.set("outputSchema", output.deepCopy());
             if ("HUMAN_REVIEW".equals(task.path("confirmationMode").asText())) entry.put("confirmationMode", "HUMAN_REVIEW");
         }
+        var reserved = ExternalWorkerBinding.reservedActions(behavior);
+        for (var entry : catalogue) requireTaskIsolation(entry, reserved);
         bundle = (ObjectNode) mapper.valueToTree(canonical(bundle));
-        require(serialized(bundle).getBytes(StandardCharsets.UTF_8).length <= MAX_BUNDLE_BYTES, "The compiled task catalogue exceeds 65536 bytes. Reduce its schemas or instructions.");
+        int excess = serialized(bundle).getBytes(StandardCharsets.UTF_8).length - MAX_BUNDLE_BYTES;
+        require(excess <= 0, "The compiled task catalogue exceeds 65536 bytes by " + excess + " bytes. Reduce its schemas or instructions.");
         ((ObjectNode) result.path(FIELD)).set("compiled", bundle);
         ((ObjectNode) result.path(FIELD)).put("contentHash", hash(bundle));
         return result;
+    }
+
+    private void requireTaskIsolation(JsonNode entry, Set<String> reserved) {
+        var message = "External worker commands are reserved for the approved workflow and cannot be used by tasks.";
+        require(!overlapsWorker(reserved, entry.path("requiredScopes"), entry.path("readActions"), entry.path("writeActions")), message);
+    }
+
+    static boolean overlapsWorker(Set<String> reserved, JsonNode scopes, JsonNode... lists) {
+        if (reserved.isEmpty()) return false;
+        for (var list : lists) for (var action : list) if (reserved.contains(action.asText())) return true;
+        for (var scope : scopes) {
+            var value = scope.asText();
+            if (value.startsWith("action:") && reserved.contains(value.substring(7))) return true;
+        }
+        return false;
     }
 
     private void compileReference(JsonNode behavior, JsonNode task, ArrayNode catalogue) {

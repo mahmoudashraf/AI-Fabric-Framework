@@ -39,7 +39,7 @@ import { BrainCustomerReleaseTasks } from './BrainCustomerReleaseTasks'
 import { brainPath, brainTargetVisible } from './brainNavigation'
 import { BrainReleaseVersions } from './BrainReleaseVersions'
 import { environmentLabel, releaseInProgress, targetReleaseState } from './brainReleasePresentation'
-import { buildChangePreview, configurationFieldChanges, previewHeadline, sectionPreviewBaseline, type PreviewBaseline } from './brainChangePreview'
+import { buildChangePreview, configurationFieldChanges, previewHeadline, sectionPreviewBaseline, skillRows, type PreviewBaseline } from './brainChangePreview'
 import { BrainChangeComparison } from './BrainChangeComparison'
 import { environmentAllowed, stagingOnly } from '../developer/deploymentPolicy'
 import { BrainSetupChecks } from './BrainSetupChecks'
@@ -106,7 +106,9 @@ export function buildUpdateChanges(
   return sections.map(([key, label, serverKey]) => {
     const server = serverMatches ? diff?.sections.find(item => item.key === serverKey) : undefined
     const available = !appliedVersionId || Boolean(snapshot && Object.prototype.hasOwnProperty.call(snapshot, key))
-    const changed = server ? !server.draftMatchesLive
+    const pinsChanged = key === 'behaviorConfig' && available && !!appliedVersionId
+      && skillRows(snapshot?.[key], draft[key], 'applied').some(row => row.current !== row.proposed)
+    const changed = server ? pinsChanged || !server.draftMatchesLive
       : available ? !appliedVersionId || stableConfig(snapshot?.[key]) !== stableConfig(draft[key]) : null
     return { key, label, changed,
       current: (key === 'promptConfig' ? responseSummary(snapshot?.[key], catalogue) : null)
@@ -180,6 +182,7 @@ function OutcomeChanges({ changes, config, currentConfig, catalogue, baseline = 
     const headline = preview.baseline === 'unavailable' ? previewHeadline(preview) ?? 'Applied comparison unavailable'
       : item.changed === false ? 'No changes' : runtimeOnly ? 'Saved reply inputs match · runtime guidance differs' : previewHeadline(preview)
     const behavior = item.key === 'behaviorConfig' && record(config) ? config.behaviorConfig : null
+    const skills = preview.values.filter(value => value.id.startsWith('skill:'))
     const taskSummary = record(behavior) && record(behavior.managedTasks) && Array.isArray(behavior.managedTasks.tasks)
       ? `${preview.baseline === 'unavailable' ? 'Saved draft: ' : ''}${outcomeSummary('behaviorConfig', behavior, catalogue)}` : null
     const Icon = ['entityConfig', 'knowledgeSourceConfig', 'marketplaceDatasetConfig'].includes(item.key) ? LayersOutlined
@@ -187,9 +190,12 @@ function OutcomeChanges({ changes, config, currentConfig, catalogue, baseline = 
     const content = <>
       <Box sx={{ width: 34, height: 34, borderRadius: 1, bgcolor: 'action.hover', display: 'grid', placeItems: 'center', flexShrink: 0 }}><Icon sx={{ fontSize: 21 }} /></Box>
       <Box sx={{ flex: 1, minWidth: 0 }}><Typography fontSize={14} fontWeight={600}>{preview.title}</Typography>
-        <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
+        {skills.map(value => <Typography key={value.id} variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+          {value.label} · {value.current.split('\n')[0]} → {value.proposed.split('\n')[0]}
+        </Typography>)}
+        {(!skills.length || taskSummary) && <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: 'anywhere', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
           {taskSummary ?? headline ?? (item.changed === false ? 'No changes' : 'Settings updated · inspect details')}
-        </Typography></Box>
+        </Typography>}</Box>
       <Typography variant="caption" color={preview.baseline === 'unavailable' ? 'warning.main' : 'text.secondary'} sx={{ flexShrink: 0 }}>
         {preview.baseline === 'unavailable' ? 'Unavailable' : baseline === 'new' ? 'New' : item.changed && preview.fieldChanges.length ? `${preview.fieldChanges.length} ${preview.fieldChanges.length === 1 ? 'field' : 'fields'}` : runtimeOnly ? 'Runtime details' : item.changed ? 'Changed' : 'Unchanged'}
       </Typography>
@@ -198,6 +204,31 @@ function OutcomeChanges({ changes, config, currentConfig, catalogue, baseline = 
     return onSelect ? <ListItemButton key={item.key} aria-label={`Preview ${preview.title}`} onClick={() => onSelect(item.key)} sx={{ px: 0.5, py: 1.5, gap: 1.5, alignItems: 'center' }}>{content}</ListItemButton>
       : <Stack key={item.key} direction="row" gap={1.5} alignItems="center" sx={{ py: 1.25 }}>{content}</Stack>
   })}</Stack>
+}
+
+function SkillReleaseReview({ current, next, baseline, release, version }: {
+  current: unknown; next: unknown; baseline: PreviewBaseline; release?: DeploymentReleaseSummary | null; version?: string
+}) {
+  const comparison = sectionPreviewBaseline(current, 'behaviorConfig', baseline)
+  if (!record(next) || !Object.prototype.hasOwnProperty.call(next, 'behaviorConfig')) {
+    return <Alert severity="warning">Skill comparison unavailable. The proposed configuration is missing.</Alert>
+  }
+  const rows = skillRows(record(current) ? current.behaviorConfig : undefined, next.behaviorConfig, comparison)
+  if (!rows.length) return null
+  const verified = release?.status === 'APPLIED_VERIFIED' && release.verificationStatus === 'PASSED'
+  const currentLabel = comparison === 'unavailable' ? 'Unavailable' : comparison === 'new' ? 'Not applied'
+    : verified ? 'Applied (release verified)' : 'Applied (release not verified)'
+  return <Stack component="section" aria-label="Skill bindings" gap={1} sx={{ overflowWrap: 'anywhere' }}>
+    <Typography component="h3" variant="subtitle2">Skill bindings</Typography>
+    {rows.map(row => <Box key={row.label}>
+      <Typography variant="body2" fontWeight={600}>{row.label}</Typography>
+      <Typography variant="caption" component="div" color="text.secondary">{currentLabel}{comparison === 'applied' && `: ${row.current ?? 'No skill'}`}</Typography>
+      <Typography variant="caption" component="div">{version ? `Selected version ${version}` : 'Saved draft'}: {row.proposed ?? 'No skill'}</Typography>
+    </Box>)}
+    <Typography variant="caption" color="text.secondary">
+      {version ? 'Applying an earlier version restores its exact bindings, including removals.' : 'Draft changes are pending publication and application.'} Release verification does not prove a skill ran.
+    </Typography>
+  </Stack>
 }
 
 export function BrainUpdatesPage() {
@@ -391,8 +422,9 @@ function UpdatesWorkspace() {
   const queryError = [draft, versions, releases].find(query => query.isError)?.error
   const candidateSnapshot = record(candidateManifest.data) ? candidateManifest.data : null
   const applyRows = candidate && candidateSnapshot ? sections.map(([key, label]) => ({ key, label,
-    changed: !appliedVersionId ? true : !record(appliedManifest.data) || !Object.prototype.hasOwnProperty.call(appliedManifest.data, key) ? null
-      : stableConfig(appliedManifest.data[key]) !== stableConfig(candidateSnapshot[key]),
+    changed: !Object.prototype.hasOwnProperty.call(candidateSnapshot, key) ? null
+      : !appliedVersionId ? true : !record(currentConfig) || !Object.prototype.hasOwnProperty.call(currentConfig, key) ? null
+      : stableConfig(currentConfig[key]) !== stableConfig(candidateSnapshot[key]),
     current: appliedVersionId ? (key === 'promptConfig' && record(appliedManifest.data) ? responseSummary(appliedManifest.data[key], catalogue.data) : null)
       ?? summary(record(appliedManifest.data) ? appliedManifest.data[key] : undefined) : 'Not applied',
     next: (key === 'promptConfig' ? responseSummary(candidateSnapshot[key], catalogue.data) : null) ?? summary(candidateSnapshot[key]),
@@ -581,6 +613,7 @@ function UpdatesWorkspace() {
             {candidateReady && <>
               <Typography component="h3" fontSize={17} fontWeight={650}>What will change</Typography>
               <OutcomeChanges changes={applyRows.filter(item => item.changed !== false)} config={candidateManifest.data} currentConfig={currentConfig} catalogue={catalogue.data} baseline={baseline} />
+              <SkillReleaseReview current={currentConfig} next={candidateManifest.data} baseline={baseline} release={appliedRelease} version={candidate?.versionLabel ?? candidate?.id} />
               {applyRows.every(item => item.changed === false) && <Typography variant="body2" color="text.secondary">Configuration matches the applied version.</Typography>}
             </>}
             {review?.mode === 'apply' && <>
@@ -611,6 +644,7 @@ function UpdatesWorkspace() {
           </> : <>
             <Typography variant="body2">Saved shared draft r{draft.data?.revisionNumber} · {formatTime(draft.data?.updatedAt)}</Typography>
             <OutcomeChanges changes={outcomeRows} config={draft.data} currentConfig={currentConfig} catalogue={catalogue.data} baseline={baseline} />
+            <SkillReleaseReview current={currentConfig} next={draft.data} baseline={baseline} release={appliedRelease} />
             <Alert severity="info">Publishing saves a version. It does not update Staging or Production.</Alert>
           </>}
         </>}

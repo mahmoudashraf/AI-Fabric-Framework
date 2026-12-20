@@ -5,6 +5,8 @@ import com.ai.fabric.platform.backend.config.PlatformProductProvisioningProperti
 import com.ai.fabric.platform.backend.customerselfservice.repository.CustomerOfferDeploymentRepository;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentDraftEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
+import com.ai.fabric.platform.backend.deployment.skills.ReviewedSkillCatalog;
+import com.ai.fabric.platform.backend.deployment.skills.SkillBindings;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentManagedVectorResourceEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentProviderResourceHandleEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentReleaseEntity;
@@ -94,6 +96,8 @@ import static org.springframework.http.HttpStatus.NOT_FOUND;
 
 @Service
 public class DeploymentBundleExportImportService {
+    @org.springframework.beans.factory.annotation.Autowired
+    private ReviewedSkillCatalog skills;
 
     private static final Pattern ENV_REF_PATTERN = Pattern.compile("\\$\\{([A-Z0-9_]+)}");
     private static final Set<String> FORBIDDEN_SECRET_NAMES = Set.of(
@@ -313,7 +317,7 @@ public class DeploymentBundleExportImportService {
         ImportMode importMode = request == null ? ImportMode.CONFIG_ONLY_CLONE : request.normalizedImportMode();
         JsonNode bundle = requireBundle(request == null ? null : request.bundle());
         requirePrivateBundleScope(bundle, importMode, request == null ? null : request.targetCustomerId(), request == null ? null : request.targetDeploymentId());
-        ImportValidation validation = validateBundle(bundle, importMode, request == null ? null : request.targetDeploymentId());
+        ImportValidation validation = validateBundle(bundle, importMode, request.targetDeploymentId(), request.targetCustomerId(), request.targetTenantId());
         boolean secretsReadable = false;
         if (bundle.hasNonNull("secretEnvelope") && StringUtils.hasText(request == null ? null : request.privateKeyPem())) {
             sealingService.unseal(bundle.path("secretEnvelope"), request.privateKeyPem());
@@ -355,7 +359,7 @@ public class DeploymentBundleExportImportService {
         ImportMode importMode = request == null ? ImportMode.CONFIG_ONLY_CLONE : request.normalizedImportMode();
         JsonNode bundle = requireBundle(request == null ? null : request.bundle());
         requirePrivateBundleScope(bundle, importMode, request == null ? null : request.targetCustomerId(), request == null ? null : request.targetDeploymentId());
-        ImportValidation validation = validateBundle(bundle, importMode, request == null ? null : request.targetDeploymentId());
+        ImportValidation validation = validateBundle(bundle, importMode, request.targetDeploymentId(), request.targetCustomerId(), request.targetTenantId());
         if (!validation.blockingIssues().isEmpty()) {
             throw new ResponseStatusException(BAD_REQUEST, String.join(" | ", validation.blockingIssues()));
         }
@@ -428,7 +432,13 @@ public class DeploymentBundleExportImportService {
                 : "DEPLOYABLE_CONFIGURATION"
         );
         manifest.set("deployment", deploymentNode(deployment));
-        manifest.set("activeDraft", draftNode(draft));
+        ObjectNode active = draftNode(draft);
+        JsonNode behavior = active.at("/configs/behavior");
+        if (SkillBindings.bound(behavior)) {
+            active.set("skillAttribution", skills.resolve(deployment, behavior).attribution());
+            ((ObjectNode) active.get("configs")).set("behavior", SkillBindings.authored(behavior));
+        }
+        manifest.set("activeDraft", active);
         manifest.set("activeVersion", activeVersionNode(deployment.getActiveVersionId()));
         ArrayNode marketplaceInstalls = marketplaceInstallsNode(deployment.getId());
         manifest.set("marketplaceCatalog", marketplaceCatalogNode(marketplaceInstalls));
@@ -530,12 +540,18 @@ public class DeploymentBundleExportImportService {
         configs.set("knowledgeSource", readJson(version.getKnowledgeSourceConfigJson()));
         configs.set("shell", readJson(version.getShellConfigJson()));
         configs.set("marketplaceDataset", readJson(version.getMarketplaceDatasetConfigJson()));
-        configs.set("behavior", readJson(version.getBehaviorConfigJson()));
+        JsonNode behavior = readJson(version.getBehaviorConfigJson());
+        configs.set("behavior", SkillBindings.authored(behavior));
         ObjectNode artifacts = node.putObject("artifacts");
         artifacts.put("actionsYaml", version.getActionsArtifactYaml());
         artifacts.put("entityYaml", version.getEntityArtifactYaml());
         artifacts.put("routingYaml", version.getRoutingArtifactYaml());
-        artifacts.set("manifest", readJson(version.getManifestJson()));
+        JsonNode manifest = readJson(version.getManifestJson());
+        if (SkillBindings.bound(behavior) || SkillBindings.bound(manifest.path("behaviorConfig"))) {
+            // The version is historical evidence, not a second channel for exporting generated prompt text.
+            ((ObjectNode) manifest).set("behaviorConfig", SkillBindings.authored(behavior));
+        }
+        artifacts.set("manifest", manifest);
         artifacts.set("compositionProvenance", readJson(version.getCompositionProvenanceJson()));
         node.put("publishedAt", stringTime(version.getPublishedAt()));
         return node;
@@ -1142,7 +1158,8 @@ public class DeploymentBundleExportImportService {
         };
     }
 
-    private ImportValidation validateBundle(JsonNode bundle, ImportMode importMode, String targetDeploymentId) {
+    private ImportValidation validateBundle(JsonNode bundle, ImportMode importMode, String targetDeploymentId,
+                                            String targetCustomerId, String targetTenantId) {
         List<String> blocking = new ArrayList<>();
         List<String> warnings = new ArrayList<>();
         boolean schemaValid = SCHEMA_VERSION.equals(bundle.path("schemaVersion").asText(null));
@@ -1194,6 +1211,23 @@ public class DeploymentBundleExportImportService {
         }
         if (!manifest.path("activeDraft").path("configs").path("behavior").isObject()) {
             blocking.add("BUNDLE_BEHAVIOR_CONFIG_MISSING");
+        }
+        JsonNode behavior = manifest.at("/activeDraft/configs/behavior");
+        JsonNode attribution = manifest.at("/activeDraft/skillAttribution");
+        try {
+            SkillBindings.validateDraft(behavior);
+            if (SkillBindings.bound(behavior) || !attribution.isMissingNode()) {
+                if (importMode == ImportMode.RESTORE_IN_PLACE && StringUtils.hasText(targetDeploymentId)) {
+                    var target = requireDeploymentAdmin(targetDeploymentId.trim());
+                    targetCustomerId = target.getCustomerId();
+                    targetTenantId = target.getTenantId();
+                } else {
+                    targetCustomerId = firstNonBlank(targetCustomerId, manifest.at("/deployment/customerId").textValue());
+                }
+                skills.checkImport(targetCustomerId, targetTenantId, behavior, attribution);
+            }
+        } catch (ResponseStatusException invalid) {
+            blocking.add("SKILL_IMPORT_BLOCKED: " + invalid.getReason());
         }
         validateMarketplaceCatalogAvailability(manifest, blocking, warnings);
         return new ImportValidation(schemaValid, integrityValid, blocking, warnings);
@@ -1454,7 +1488,16 @@ public class DeploymentBundleExportImportService {
         draft.setKnowledgeSourceConfigJson(writeJson(rewrittenConfig(requiredConfig(configs, "knowledgeSource"), rewrite)));
         draft.setShellConfigJson(writeJson(rewrittenConfig(requiredConfig(configs, "shell"), rewrite)));
         draft.setMarketplaceDatasetConfigJson(writeJson(rewrittenConfig(requiredConfig(configs, "marketplaceDataset"), rewrite)));
-        draft.setBehaviorConfigJson(writeJson(requiredConfig(configs, "behavior")));
+        JsonNode behavior = requiredConfig(configs, "behavior");
+        if (SkillBindings.bound(behavior)) {
+            // Recheck the actual created/restored owner inside the transaction; preview IDs are not authority.
+            var target = requireDeploymentAdmin(draft.getDeploymentId());
+            var selection = skills.resolve(target, behavior);
+            if (!selection.attribution().equals(bundledDraft.path("skillAttribution"))) {
+                throw new ResponseStatusException(CONFLICT, "Destination skill attribution changed.");
+            }
+        }
+        draft.setBehaviorConfigJson(writeJson(SkillBindings.authored(behavior)));
     }
 
     private MarketplaceCatalogRestore restoreMarketplaceCatalog(JsonNode bundle) {

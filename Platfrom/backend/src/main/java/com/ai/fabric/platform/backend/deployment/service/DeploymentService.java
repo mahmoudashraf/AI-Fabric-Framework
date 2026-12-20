@@ -6,6 +6,8 @@ import com.ai.fabric.platform.backend.deployment.behavior.DeploymentBehaviorCata
 import com.ai.fabric.platform.backend.deployment.behavior.DeploymentBehaviorType;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentDraftEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
+import com.ai.fabric.platform.backend.deployment.skills.ReviewedSkillCatalog;
+import com.ai.fabric.platform.backend.deployment.skills.SkillBindings;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentPromptRevisionEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentReleaseEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity;
@@ -104,6 +106,8 @@ import static org.springframework.http.HttpStatus.NOT_FOUND;
 
 @Service
 public class DeploymentService {
+    @Autowired
+    private ReviewedSkillCatalog skills;
     @Autowired(required = false)
     private ProductionRecoveryReview productionRecovery;
 
@@ -647,6 +651,16 @@ public class DeploymentService {
             liveVersion == null ? null : liveVersion.getPromptConfigJson()
         ));
 
+        JsonNode draftBehavior = readJson(draft.getBehaviorConfigJson());
+        JsonNode publishedBehavior = latestVersion == null ? null : readJson(latestVersion.getBehaviorConfigJson());
+        JsonNode appliedBehavior = liveVersion == null ? null : readJson(liveVersion.getBehaviorConfigJson());
+        if (SkillBindings.bound(draftBehavior) || SkillBindings.bound(publishedBehavior) || SkillBindings.bound(appliedBehavior)) {
+            sections.add(sectionDiff("skills", "Reviewed skills",
+                SkillBindings.summary(draftBehavior), SkillBindings.summary(publishedBehavior), SkillBindings.summary(appliedBehavior),
+                SkillBindings.normalized(draftBehavior).toString(),
+                publishedBehavior == null ? null : SkillBindings.normalized(publishedBehavior).toString(),
+                appliedBehavior == null ? null : SkillBindings.normalized(appliedBehavior).toString()));
+        }
         long draftDriftCount = sections.stream()
             .filter(section -> !"ALIGNED".equals(section.driftState()))
             .count();
@@ -1016,6 +1030,10 @@ public class DeploymentService {
         }
         deployment.setCustomerId(binding.customer().getId());
         deployment.setTenantId(binding.tenant().getId());
+        if (StringUtils.hasText(deployment.getActiveDraftId())) {
+            JsonNode behavior = readJson(resolveActiveDraft(deployment).getBehaviorConfigJson());
+            if (SkillBindings.bound(behavior)) skills.resolve(deployment, behavior);
+        }
         deployment.setUpdatedAt(Instant.now());
         deploymentRepository.save(deployment);
 
@@ -1391,7 +1409,16 @@ public class DeploymentService {
             if (!behaviorValidation.valid()) {
                 throw new ResponseStatusException(BAD_REQUEST, behaviorValidation.message());
             }
-            draft.setBehaviorConfigJson(writeJson(behaviorValidation.normalizedConfig()));
+            JsonNode proposed = behaviorValidation.normalizedConfig();
+            SkillBindings.validateDraft(proposed);
+            if (SkillBindings.bound(proposed)) {
+                skills.resolve(deployment, proposed);
+                proposed = SkillBindings.authored(proposed);
+            } else if (SkillBindings.bound(readJson(draft.getBehaviorConfigJson()))) {
+                // Removing the last approved method also changes the executor's effective instructions.
+                deploymentAccessService.requireDeploymentAdminAccess(deployment);
+            }
+            draft.setBehaviorConfigJson(writeJson(proposed));
         }
 
         draft.setStatus("MODIFIED");
@@ -3253,7 +3280,14 @@ public class DeploymentService {
             && safeEquals(draft.getKnowledgeSourceConfigJson(), version.getKnowledgeSourceConfigJson())
             && safeEquals(draft.getShellConfigJson(), version.getShellConfigJson())
             && safeEquals(draft.getMarketplaceDatasetConfigJson(), version.getMarketplaceDatasetConfigJson())
-            && safeEquals(draft.getBehaviorConfigJson(), version.getBehaviorConfigJson());
+            && behaviorMatches(draft, version);
+    }
+
+    private boolean behaviorMatches(DeploymentDraftEntity draft, DeploymentVersionEntity version) {
+        if (safeEquals(draft.getBehaviorConfigJson(), version.getBehaviorConfigJson())) return true;
+        JsonNode authored = readJson(draft.getBehaviorConfigJson());
+        return SkillBindings.bound(authored) && SkillBindings.authored(authored).equals(
+            SkillBindings.authored(readJson(version.getBehaviorConfigJson())));
     }
 
     private boolean safeEquals(String left, String right) {

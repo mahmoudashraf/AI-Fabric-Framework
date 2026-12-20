@@ -11,6 +11,7 @@ public final class ProviderUsageTopUpContracts {
 
     /** Per-command staff funding bound: 10,000 interactive attempts, 100M tokens, USD 100. No validity change. */
     public static final Limits MAX_ADDITION = new Limits(10_000, 100_000_000, 100_000_000_000L);
+    public static final int TASK_ONLY_TOP_UP = 2;
 
     public record ReviewRequest(String topUpId, AllocationScope scope, String releaseId,
                                 String expectedApprovalFingerprint, UUID storeUuid,
@@ -30,7 +31,7 @@ public final class ProviderUsageTopUpContracts {
                                  String runtimeFingerprint, Limits expectedEffectiveLimits, Limits additionalLimits,
                                  String authorizedBy, String approvalEvidenceRef, String payerRef, String reason) {
         public RuntimeCommand {
-            if (schemaVersion != 1 || storeUuid == null || expectedEffectiveLimits == null) throw invalid();
+            if ((schemaVersion != 1 && schemaVersion != TASK_ONLY_TOP_UP) || storeUuid == null || expectedEffectiveLimits == null) throw invalid();
             topUpId = identifier(topUpId); approvalId = text(approvalId, 96); runtimeFingerprint = sha(runtimeFingerprint);
             authorizedBy = text(authorizedBy, 255); approvalEvidenceRef = text(approvalEvidenceRef, 255);
             payerRef = text(payerRef, 255); reason = text(reason, 512);

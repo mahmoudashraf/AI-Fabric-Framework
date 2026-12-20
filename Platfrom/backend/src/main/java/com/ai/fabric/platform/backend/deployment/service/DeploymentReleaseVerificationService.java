@@ -11,6 +11,7 @@ import com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistance
 import com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistanceVerificationPack;
 import com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler;
 import com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding;
+import com.ai.fabric.platform.backend.deployment.skills.SkillBindings;
 import com.ai.fabric.platform.backend.assistant.AuthoringNativeCapabilities;
 import com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService;
 import com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthorityBinding;
@@ -59,6 +60,8 @@ import java.util.UUID;
 
 @Service
 public class DeploymentReleaseVerificationService {
+    @Autowired
+    private TaskClientProperties taskClients = new TaskClientProperties(List.of());
     @Autowired
     private org.springframework.beans.factory.ObjectProvider<com.ai.fabric.platform.backend.assistant.ManagedAssistantRuntime> managedAssistant;
 
@@ -523,6 +526,10 @@ public class DeploymentReleaseVerificationService {
                 "Runtime auth overview probe skipped because the deployment is still using stub provisioning.");
             addSkippedCheck(checks, "runtime_actions_overview_http_probe",
                 "Runtime actions overview probe skipped because the deployment is still using stub provisioning.");
+            if (SkillBindings.bound(expectations.behaviorConfig())) {
+                addCheck(checks, "runtime_skill_release_ready", "FAILED",
+                    "Reviewed skills require verification against the actual applied runtime.", null);
+            }
             addSkippedCheck(checks, "runtime_indexing_overview_http_probe",
                 "Runtime indexing overview probe skipped because the deployment is still using stub provisioning.");
             addSkippedCheck(checks, "document_source_connector_ready",
@@ -630,6 +637,14 @@ public class DeploymentReleaseVerificationService {
         }
         validateSpecialistAssistance(checks, runtimeOverview, expectations);
         validateManagedTasks(checks, runtimeOverview, expectations);
+        String taskIdentity = runtimeOverview.body() == null ? "" : runtimeOverview.body().path("taskClientFingerprint").asText("");
+        if (!taskIdentity.isEmpty() || !taskClients.bindings().isEmpty()) {
+            boolean matches = runtimeOverview.success() && taskClients.matches(deployment, release.getTargetProfileId(),
+                expectations.behaviorConfig(), taskIdentity);
+            addCheck(checks, "runtime_task_client_identity", matches ? "PASSED" : "FAILED",
+                matches ? "The dedicated task caller matches its authorized scope."
+                    : "The task caller is missing, unavailable or differs from its authorization.", null);
+        }
         if (DeploymentConversationalAutonomyConfig.enabled(expectations.providerConfig())) {
             boolean matches = runtimeOverview.success() && runtimeOverview.body() != null
                 && DeploymentConversationalAutonomyConfig.statusMatches(expectations.providerConfig(), runtimeOverview.body().path("conversationalAutonomy"));
@@ -1618,6 +1633,7 @@ public class DeploymentReleaseVerificationService {
             return;
         }
         boolean matches = actual.path("enabled").asBoolean(false) && actual.path("ready").asBoolean(false)
+            && ExternalWorkerBinding.enabled(expectations.behaviorConfig()) == actual.path("requiresTaskPool").booleanValue()
             && com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler.CONTRACT.equals(actual.path("contractVersion").asText())
             && expected.path("contentHash").equals(actual.path("contentHash"))
             && expected.path("compiled").path("tasks").equals(actual.path("tasks"));
@@ -3138,6 +3154,7 @@ public class DeploymentReleaseVerificationService {
         String hash = behavior.at("/workflowAssistance/contentHash").textValue();
         return ExternalWorkerBinding.ENTRY_POINT.equals(actual.path("entryPoint").textValue())
             && actual.path("enabled").booleanValue() && actual.path("workerBound").booleanValue() && actual.path("ready").booleanValue()
+            && SkillBindings.workerDigest(behavior).equals(actual.path("workerMethodMapDigest").asText(""))
             && hash != null && !hash.isBlank() && hash.equals(actual.path("contentHash").textValue());
     }
 

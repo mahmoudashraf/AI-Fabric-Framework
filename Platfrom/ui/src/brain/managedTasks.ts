@@ -1,5 +1,6 @@
 import { isJsonObject, type JsonObject } from '../actions/actionDefinitionModel'
 import { parseExactObject, stringifyExactJson } from '../lib/losslessJson'
+import { readSkillBindings, withSkillBindings, type SkillBinding } from './skillBindings'
 
 export type ManagedTask = {
   code: string; name: string; description: string; instructions: string
@@ -11,7 +12,7 @@ export type ManagedTask = {
 export type TaskEditor = Omit<ManagedTask, 'inputSchema' | 'outputSchema'> & {
   key: string; inputSchemaText: string; outputSchemaText: string; writeActions: string[]; confirmationMode: 'CALLER' | 'HUMAN_REVIEW'
 }
-export type TasksEditor = { enabled: boolean; tasks: TaskEditor[] }
+export type TasksEditor = { enabled: boolean; tasks: TaskEditor[]; skillBindings?: SkillBinding[] }
 export const fieldTypes = ['string', 'number', 'integer', 'boolean', 'object', 'array'] as const
 export const TASK_LIMIT = 16
 export const SCHEMA_BYTES = 16 * 1024
@@ -29,7 +30,9 @@ export function newTask(): TaskEditor {
 export function readTasksEditor(behavior: unknown): TasksEditor {
   if (behavior != null && !isJsonObject(behavior)) throw new Error('Behaviour configuration must be an object. Repair it in Advanced configuration first.')
   const config = isJsonObject(behavior) ? behavior.managedTasks : undefined
-  if (config === undefined) return { enabled: false, tasks: [] }
+  const pins = readSkillBindings(behavior, 'TASK')
+  const skills = pins.length ? { skillBindings: pins } : {}
+  if (config === undefined) return { enabled: false, tasks: [], ...skills }
   if (!isJsonObject(config) || typeof config.enabled !== 'boolean' || !Array.isArray(config.tasks)) {
     throw new Error('Managed Tasks configuration is invalid. Repair it in Advanced configuration first.')
   }
@@ -59,7 +62,7 @@ export function readTasksEditor(behavior: unknown): TasksEditor {
       inputSchemaText: stringifyExactJson(value.inputSchema ?? (referenceMode ? objectSchema() : null), 2),
       outputSchemaText: stringifyExactJson(value.outputSchema ?? answerSchema(), 2) }
   })
-  return { enabled: config.enabled, tasks }
+  return { enabled: config.enabled, tasks, ...skills }
 }
 
 export function parseTaskSchema(source: string, label: string): JsonObject {
@@ -105,15 +108,32 @@ export function taskErrors(task: TaskEditor, tasks: TaskEditor[]): string[] {
 export function tasksErrors(editor: TasksEditor): string[] {
   return [...(editor.enabled && editor.tasks.length === 0 ? ['Add at least one task before enabling Managed Tasks.'] : []),
     ...(editor.tasks.length > TASK_LIMIT ? ['A Brain supports at most 16 tasks.'] : []),
+    ...taskSkillErrors(editor),
     ...editor.tasks.flatMap((task, index) => taskErrors(task, editor.tasks).map(error => `${task.name || `Task ${index + 1}`}: ${error}`))]
 }
 
-// Own only managedTasks. Runtime-compiled fields and hashes never originate in this editor.
+export function taskSkillBlock(task: TaskEditor, enabled: boolean) {
+  if (task.specialistRef?.trim()) return 'A referenced specialist owns its instructions. Task skills are unavailable.'
+  if (!enabled) return 'Enable Managed Tasks to select a skill.'
+  if (!taskCodeValid(task.code)) return 'A task code is required to check compatible skills.'
+  if (task.outputMode !== 'JSON' || task.writeActions.length) return 'Task skills require a structured JSON answer and no write actions.'
+}
+
+export function taskSkillErrors(editor: TasksEditor): string[] {
+  return (editor.skillBindings ?? []).flatMap(pin => {
+    const task = editor.tasks.find(task => task.code === pin.target)
+    if (!task) return [`Missing task ${pin.target}. Remove its skill binding before saving.`]
+    const blocked = taskSkillBlock(task, editor.enabled)
+    return blocked ? [`${pin.target}: ${blocked} Remove the binding in Resources or restore the task.`] : []
+  })
+}
+
+// Own only managedTasks and its sibling TASK pins. Never author compiled fields or hashes.
 export function taskBehaviorPatch(behavior: unknown, editor: TasksEditor): JsonObject {
   const errors = tasksErrors(editor)
   if (errors.length) throw new Error(errors[0])
   if (behavior != null && !isJsonObject(behavior)) throw new Error('Behaviour configuration must be an object.')
-  return { ...(behavior ?? {}) as JsonObject, managedTasks: { enabled: editor.enabled, tasks: editor.tasks.map(task => ({
+  return { ...withSkillBindings(behavior ?? {}, 'TASK', editor.skillBindings ?? []), managedTasks: { enabled: editor.enabled, tasks: editor.tasks.map(task => ({
     code: task.code, name: task.name, description: task.description, deadlineSeconds: task.deadlineSeconds, confirmationMode: task.confirmationMode,
     ...(task.specialistRef?.trim() ? { specialistRef: task.specialistRef } : { instructions: task.instructions,
     inputSchema: parseTaskSchema(task.inputSchemaText, 'Input schema'), outputMode: task.outputMode,
@@ -124,7 +144,7 @@ export function taskBehaviorPatch(behavior: unknown, editor: TasksEditor): JsonO
 }
 
 export function tasksIdentity(editor: TasksEditor): string {
-  return JSON.stringify({ ...editor, tasks: editor.tasks.map(({ key: _key, ...task }) => task) })
+  return JSON.stringify({ ...editor, skillBindings: editor.skillBindings ?? [], tasks: editor.tasks.map(({ key: _key, ...task }) => task) })
 }
 
 export function managedTasksConfigIdentity(behavior: unknown): string {
@@ -133,7 +153,9 @@ export function managedTasksConfigIdentity(behavior: unknown): string {
     if (isJsonObject(value)) return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${identity(value[key])}`).join(',')}}`
     return value === undefined ? 'undefined' : stringifyExactJson(value)
   }
-  return identity(isJsonObject(behavior) ? behavior.managedTasks : undefined)
+  if (!isJsonObject(behavior)) return identity(undefined)
+  const pins = behavior.skillBindings
+  return identity([behavior.managedTasks, Array.isArray(pins) ? pins.filter(pin => isJsonObject(pin) && pin.targetKind === 'TASK') : pins ?? []])
 }
 
 export function editSchemaField(source: string, name: string, operation: { type?: string; required?: boolean; add?: boolean; remove?: boolean }): string {
