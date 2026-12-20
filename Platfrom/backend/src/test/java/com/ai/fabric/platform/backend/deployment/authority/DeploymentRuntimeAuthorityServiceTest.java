@@ -387,6 +387,27 @@ class DeploymentRuntimeAuthorityServiceTest {
         });
     }
 
+    @Test void workerReadsOnlyFrozenNamesOnceEachCheckAndDoesNotReuseDeletedRows() throws Exception {
+        var frozen = release("staging", "release-batch");
+        var converter = encryptedConverter((byte) 1);
+        withFreshJdbcSecrets(frozen, converter, converter::convertToDatabaseColumn, jdbc -> {
+            var worker = (JdbcTemplate) ReflectionTestUtils.getField(service, "workerReadback");
+            var release = releases.findById(frozen.releaseId()).orElseThrow();
+            jdbc.update("insert into platform_secrets(name,secret_value) values (?,?)","other-target","loomai-secret:v1:invalid");
+            assertThat(service.requireReleaseUnchangedForProvisioning(deployment,version,release)).isEqualTo(frozen);
+            var expected = frozen.binding().secrets().values().stream().map(value -> value.reference()).toList();
+            assertThat(expected.size()).isGreaterThan(1);
+            var calls = org.mockito.Mockito.mockingDetails(worker).getInvocations().stream()
+                .filter(c -> c.getArgument(0).toString().contains("from platform_secrets")).toList();
+            assertThat(calls).hasSize(1);
+            assertThat((Object[]) calls.getFirst().getRawArguments()[2]).containsExactlyInAnyOrderElementsOf(expected);
+            assertThat(jdbc.update("delete from platform_secrets where name=?",expected.getLast())).isOne();
+            assertThatThrownBy(() -> service.requireReleaseUnchangedForProvisioning(deployment,version,release))
+                .hasMessageContaining("Exact frozen worker authority row is unavailable");
+            verifyNoInteractions(secrets, audit);
+        });
+    }
+
     @Test void freshEncryptedJdbcSecretsRejectTheWrongInstallationKeyWithoutFallback() throws Exception {
         var frozen = release("staging", "release-wrong-jdbc-key");
         withFreshJdbcSecrets(frozen, encryptedConverter((byte) 2),

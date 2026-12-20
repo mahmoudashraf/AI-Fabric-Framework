@@ -824,14 +824,24 @@ public class DeploymentRuntimeAuthorityService {
 
     private Map<String, PlatformSecretEntity> workerSecrets(RuntimeAuthorityEntity authority) {
         if (workerReadback == null) return null;
+        // One fresh read per check, never a cached or cross-release collection of credentials.
+        var names = new java.util.LinkedHashSet<String>();
+        revisions(authority).forEach((purpose, revision) -> {
+            if (revision == null || !reference(authority, purpose).equals(revision.reference())
+                || !names.add(revision.reference())) throw conflict("Target secret reference ownership is inconsistent.");
+        });
+        if (names.isEmpty()) throw conflict("Exact frozen worker authority row is unavailable.");
+        var placeholders = String.join(",", java.util.Collections.nCopies(names.size(), "?"));
+        var rows = workerReadback.query("select * from platform_secrets where name in (" + placeholders + ")",
+            BeanPropertyRowMapper.newInstance(PlatformSecretEntity.class), names.toArray());
         var current = new LinkedHashMap<String, PlatformSecretEntity>();
-        for (var revision : revisions(authority).values()) {
-            var secret = workerRow(PlatformSecretEntity.class, "select * from platform_secrets where name=?",
-                () -> secrets.findById(revision.reference()).orElseThrow(), revision.reference());
+        for (var secret : rows) {
+            if (!names.contains(secret.getName()) || current.putIfAbsent(secret.getName(),secret) != null)
+                throw conflict("Exact frozen worker authority row is unavailable.");
             // This fresh detached JDBC row bypasses JPA's attribute converter.
             secret.setSecretValue(secretValueConverter.convertToEntityAttribute(secret.getSecretValue()));
-            current.put(revision.reference(), secret);
         }
+        if (current.size() != names.size()) throw conflict("Exact frozen worker authority row is unavailable.");
         return current;
     }
 
