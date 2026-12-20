@@ -1,7 +1,7 @@
-name: Reviewed shared service release
+name: Reviewed Brain recovery release
 on:
   push:
-    branches: [codex/xl-shared-reviewed-20261220]
+    branches: [codex/xl-brain-recovery-20261220]
 permissions:
   contents: read
   packages: write

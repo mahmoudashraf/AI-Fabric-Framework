@@ -9,6 +9,7 @@ import com.ai.fabric.platform.backend.documentstorage.service.CustomerDocumentSt
 import com.ai.fabric.platform.backend.security.PlatformSecurityContext;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -22,7 +23,7 @@ import java.util.Objects;
 
 import static org.springframework.http.HttpStatus.CONFLICT;
 
-/** A reviewed, fenced staging placement, not permission to take over missing Coolify resources. */
+/** A reviewed replacement on a separate target, never adoption of existing Coolify resources. */
 @Service
 @RequiredArgsConstructor
 public class BrainRebuildService {
@@ -52,6 +53,19 @@ public class BrainRebuildService {
     @Value("${platform.recovery.unplaced-release:}")
     private String unplacedRelease;
 
+    @Autowired(required = false)
+    private ProductionRecoveryReview production;
+
+    public ProductionRecoveryReview.Result inspectProduction(String id, String sourceId) {
+        if (production == null) throw new ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
+        return production.inspect(id, sourceId);
+    }
+
+    private boolean productionPlacement(String id, String sourceId) {
+        return production != null && production.armed(id,sourceId)
+            && !StringUtils.hasText(unplacedRelease) && !StringUtils.hasText(placement);
+    }
+
     public record Preview(String mode, String deploymentId, String targetProfileId, String releaseId,
                           String version, String environment, List<String> documents, String operationId,
                           String destination, long expires, String reviewId, Job existing) {}
@@ -67,6 +81,7 @@ public class BrainRebuildService {
     }
 
     private boolean matches(String id, String sourceId) {
+        if (productionPlacement(id,sourceId)) return true;
         return StringUtils.hasText(placement) && placement.matches("[A-Za-z0-9_-]+:[A-Za-z0-9_-]+:[A-Za-z0-9_-]+")
             && placement.startsWith(id + ":" + sourceId + ":")
             && sourceId.matches("[A-Za-z0-9_-]+") && id.matches("[A-Za-z0-9_-]+");
@@ -82,7 +97,7 @@ public class BrainRebuildService {
         }
         long expires = Instant.now().getEpochSecond()+300;
         return new Preview("replacement",id,ctx.source().getTargetProfileId(),sourceId,ctx.version().getVersionLabel(),
-            "staging",ctx.library().documents().stream().map(BrainRecoveryDocuments.Document::name).toList(),
+            ctx.to().getEnvironmentName(),ctx.library().documents().stream().map(BrainRecoveryDocuments.Document::name).toList(),
             ctx.key(),ctx.to().getName(),expires,reviewId(ctx.key(),expires),
             current == null ? null : status(ctx,current));
     }
@@ -115,8 +130,10 @@ public class BrainRebuildService {
             if (!ctx.library().documents().isEmpty()) {
                 documents.checkBinding(ctx.brain(),ctx.version(),ctx.to().getId(),ctx.library());
             }
-            var release = deployments.applyVersion(id,ctx.version().getId(),null,ctx.to().getId(),
-                ctx.source().getSourceArtifactId(),ctx.key());
+            var release = "production".equals(ctx.to().getEnvironmentName())
+                ? deployments.applyReviewedRecovery(ctx.brain(),ctx.version(),ctx.source(),ctx.to(),ctx.key())
+                : deployments.applyVersion(id,ctx.version().getId(),null,ctx.to().getId(),
+                    ctx.source().getSourceArtifactId(),ctx.key());
             audit.record(REQUESTED,"DEPLOYMENT_RELEASE",release.id(), Map.of("deploymentId",id,
                 "sourceRelease",sourceId,"target",ctx.to().getId(),"operationId",ctx.key(),
                 "approvedCount",ctx.library().documents().size()));
@@ -153,7 +170,8 @@ public class BrainRebuildService {
         check(matches(id,sourceId),"This release has no reviewed recovery destination.");
         var brain = storage.requireDeployment(id);
         access.requireDeploymentOperatorAccess(brain);
-        check("staging".equals(brain.getEnvironmentName()) && StringUtils.hasText(brain.getCustomerId())
+        check((productionPlacement(id,sourceId) || "staging".equals(brain.getEnvironmentName()))
+            && StringUtils.hasText(brain.getCustomerId())
             && StringUtils.hasText(brain.getTenantId()),
             "Review ownership before recovery.");
         return brain;
@@ -163,13 +181,20 @@ public class BrainRebuildService {
         var brain = authorize(id,sourceId);
         var source = releases.findById(sourceId).filter(r -> id.equals(r.getDeploymentId())).orElseThrow(BrainRebuildService::blocked);
         var from = targets.findById(source.getTargetProfileId()).orElseThrow(BrainRebuildService::blocked);
-        var to = targets.findById(placement.split(":")[2]).orElseThrow(BrainRebuildService::blocked);
-        requirePlacement(from,to);
+        boolean reviewedProduction = productionPlacement(id,sourceId);
+        if (!reviewedProduction && !StringUtils.hasText(placement)) throw blocked();
+        var to = targets.findById(reviewedProduction ? production.destination() : placement.split(":")[2])
+            .orElseThrow(BrainRebuildService::blocked);
+        if (!reviewedProduction) requirePlacement(from,to);
         var history = releases.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc(id,from.getId());
         check(!history.isEmpty() && sourceId.equals(history.getFirst().getId()) && verified(source)
             && StringUtils.hasText(source.getSourceArtifactId()),"Review the most recent applied release.");
         var version = versions.findById(source.getDeploymentVersionId()).filter(v -> id.equals(v.getDeploymentId())
             && "PUBLISHED".equals(v.getStatus())).orElseThrow(BrainRebuildService::blocked);
+        if (reviewedProduction) {
+            check(to.isActive(), "Recovery destination is inactive.");
+            production.verify(brain,source,version,from,to);
+        }
         var image = artifacts.require(source.getSourceArtifactId()).getImageDigest();
         check(image != null && image.matches("sha256:[a-f0-9]{64}"),"A retained runtime image is required.");
         var library = documents.approved(brain,version,source);
@@ -261,7 +286,7 @@ public class BrainRebuildService {
         return new Job(ctx.key(),release.getId(),phase,0);
     }
 
-    private static boolean verified(DeploymentReleaseEntity release) {
+    static boolean verified(DeploymentReleaseEntity release) {
         return "APPLIED_VERIFIED".equals(release.getStatus()) && "ACTIVE".equals(release.getProvisioningStatus())
             && "PASSED".equals(release.getVerificationStatus()) && StringUtils.hasText(release.getVerificationRunId());
     }

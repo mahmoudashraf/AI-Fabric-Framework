@@ -104,6 +104,9 @@ import static org.springframework.http.HttpStatus.NOT_FOUND;
 
 @Service
 public class DeploymentService {
+    @Autowired(required = false)
+    private ProductionRecoveryReview productionRecovery;
+
     @Autowired
     private CustomerEnvironmentQuotaService environmentQuota;
     @Autowired(required = false)
@@ -1794,6 +1797,21 @@ public class DeploymentService {
     private DeploymentReleaseSummary applyVersionInternal(String deploymentId, String versionId, String approvalId,
                                                           boolean skipAccessCheck, String targetProfileId,
                                                           String sourceArtifactId, String operationKey) {
+        return applyVersionInternal(deploymentId, versionId, approvalId, skipAccessCheck, targetProfileId,
+            sourceArtifactId, operationKey, null);
+    }
+
+    @Transactional
+    DeploymentReleaseSummary applyReviewedRecovery(DeploymentEntity brain, DeploymentVersionEntity version,
+            DeploymentReleaseEntity source, DeploymentTargetProfileEntity to, String operationKey) {
+        return applyVersionInternal(brain.getId(), version.getId(), null, false, to.getId(),
+            source.getSourceArtifactId(), operationKey, source);
+    }
+
+    private DeploymentReleaseSummary applyVersionInternal(String deploymentId, String versionId, String approvalId,
+                                                          boolean skipAccessCheck, String targetProfileId,
+                                                          String sourceArtifactId, String operationKey,
+                                                          DeploymentReleaseEntity recoverySource) {
         DeploymentEntity deployment = deploymentRepository.findByIdForUpdate(deploymentId)
             .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "Deployment not found: " + deploymentId));
         if (!skipAccessCheck) {
@@ -1806,6 +1824,12 @@ public class DeploymentService {
             throw new ResponseStatusException(BAD_REQUEST, "Version does not belong to deployment: " + deploymentId);
         }
         DeploymentTargetProfileEntity targetProfile = deploymentProvisioningService.selectedTargetProfile(targetProfileId);
+        if (recoverySource != null) {
+            if (productionRecovery == null) throw new ResponseStatusException(CONFLICT, "Recovery is disabled.");
+            productionRecovery.requireApply(deployment, recoverySource, version, targetProfile);
+        } else if (productionRecovery != null && productionRecovery.destination().equals(targetProfile.getId())) {
+            throw new ResponseStatusException(CONFLICT, "This destination is reserved for reviewed recovery.");
+        }
         if (CustomerHostedTargetOwnership.isCustomerHosted(targetProfile)) {
             throw new ResponseStatusException(CONFLICT,
                 "CUSTOMER_HOSTED_USE_INSTALLATION_FLOW: Prepare and verify a deployment bundle under Run on your infrastructure. "

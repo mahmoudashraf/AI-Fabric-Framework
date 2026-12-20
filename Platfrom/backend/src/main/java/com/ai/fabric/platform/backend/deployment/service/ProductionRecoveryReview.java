@@ -1,0 +1,169 @@
+package com.ai.fabric.platform.backend.deployment.service;
+
+import com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService;
+import com.ai.fabric.platform.backend.deployment.entity.*;
+import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType;
+import com.ai.fabric.platform.backend.deployment.repository.*;
+import com.ai.fabric.platform.backend.security.PlatformRole;
+import com.ai.fabric.platform.backend.security.PlatformSecurityContext;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.Base64;
+import java.util.List;
+import java.util.Objects;
+
+import static org.springframework.http.HttpStatus.*;
+
+/** Operator-supplied pins are independent of the current database and never accepted from an API caller. */
+@Service
+@ConditionalOnProperty(name="platform.recovery.production-enabled", havingValue="true")
+public class ProductionRecoveryReview {
+    record Pin(String brain, String customer, String tenant, String source, String release, String version,
+               String config, String authority, String artifact, String image, String framework, String kind) {}
+    record Review(String destination, String placementHash, long until, String armed, List<Pin> pins) {}
+    public record Result(String release, String framework, String worker, String route, boolean armed) {}
+
+    private final Review review;
+    private final ObjectMapper mapper;
+    private final DeploymentRepository brains;
+    private final DeploymentReleaseRepository releases;
+    private final DeploymentVersionRepository versions;
+    private final DeploymentTargetProfileRepository targets;
+    private final DeploymentAccessService access;
+    private final DeploymentSourceArtifactService artifacts;
+    private final DeploymentRuntimeAuthorityService authorities;
+    private final CoolifyTargetProfileResolver coolify;
+
+    public ProductionRecoveryReview(@Value("${platform.recovery.production-review}") String encoded,
+            ObjectMapper mapper, DeploymentRepository brains, DeploymentReleaseRepository releases,
+            DeploymentVersionRepository versions, DeploymentTargetProfileRepository targets,
+            DeploymentAccessService access, DeploymentSourceArtifactService artifacts,
+            DeploymentRuntimeAuthorityService authorities, CoolifyTargetProfileResolver coolify) {
+        try {
+            review = mapper.readValue(Base64.getDecoder().decode(encoded), Review.class);
+            validate(review);
+        } catch (Exception invalid) {
+            throw new IllegalArgumentException("Invalid production recovery review.");
+        }
+        this.mapper = mapper;
+        this.brains = brains;
+        this.releases = releases;
+        this.versions = versions;
+        this.targets = targets;
+        this.access = access;
+        this.artifacts = artifacts;
+        this.authorities = authorities;
+        this.coolify = coolify;
+    }
+
+    static void validate(Review r) {
+        check(r != null && r.destination().matches("[a-zA-Z0-9_-]+") && r.placementHash().matches("[a-f0-9]{64}")
+            && r.until() > 0 && !r.pins().isEmpty() && r.pins().size() <= 4
+            && r.pins().stream().map(Pin::brain).distinct().count() == r.pins().size()
+            && r.pins().stream().map(Pin::release).distinct().count() == r.pins().size());
+        for (var pin : r.pins()) {
+            check(List.of(pin.brain(), pin.customer(), pin.tenant(), pin.source(), pin.version(), pin.release(),
+                    pin.artifact(), pin.framework()).stream().allMatch(StringUtils::hasText)
+                && !pin.source().equals(r.destination()) && pin.config().matches("[a-f0-9]{64}")
+                && pin.image().matches("sha256:[a-f0-9]{64}") && pin.authority().matches("[a-f0-9]{64}")
+                && List.of("runtime","documents","authoring").contains(pin.kind()));
+        }
+        check(r.armed() == null || r.pins().stream().anyMatch(p -> p.release().equals(r.armed())
+            && !"authoring".equals(p.kind())));
+    }
+
+    private Pin match(String id, String release) {
+        if (java.time.Instant.now().getEpochSecond() >= review.until()) return null;
+        return review.pins().stream().filter(p -> p.brain().equals(id) && p.release().equals(release))
+            .findFirst().orElse(null);
+    }
+
+    boolean armed(String id, String release) {
+        return release != null && release.equals(review.armed()) && match(id,release) != null;
+    }
+
+    String destination() { return review.destination(); }
+
+    static String placementHash(ObjectMapper mapper, DeploymentTargetProfileEntity target) {
+        return DeploymentEvidenceFingerprint.hash(mapper, mapper.valueToTree(List.of(target.getId(),
+            target.getCredentialRefId(), target.getProviderConfigJson(), target.getResourceDefaultsJson(),
+            target.getNetworkPolicyJson())));
+    }
+
+    static void requireDestination(ObjectMapper mapper, Review r, DeploymentTargetProfileEntity target) {
+        check(target != null && r.destination().equals(target.getId())
+            && target.getProviderType() == DeploymentProviderType.COOLIFY
+            && "production".equals(target.getEnvironmentName()) && "IMAGE_SOURCE".equals(target.getSourceStrategy())
+            && !target.isPlatformServicesAllowed() && !target.isDefaultForRuntime()
+            && !target.isDefaultForRestartableServices() && !CustomerHostedTargetOwnership.isCustomerHosted(target)
+            && r.placementHash().equals(placementHash(mapper,target)));
+    }
+
+    void verify(DeploymentEntity brain, DeploymentReleaseEntity source, DeploymentVersionEntity version,
+                DeploymentTargetProfileEntity from, DeploymentTargetProfileEntity to) {
+        var actor = PlatformSecurityContext.currentPrincipal();
+        if (actor == null || actor.role() != PlatformRole.PLATFORM_ADMIN) throw new ResponseStatusException(FORBIDDEN);
+        var p = match(brain.getId(), source.getId());
+        check(p != null && "ACTIVE".equals(brain.getStatus()) && brain.getArchivedAt() == null && p.customer().equals(brain.getCustomerId())
+            && p.tenant().equals(brain.getTenantId()) && p.version().equals(brain.getActiveVersionId())
+            && p.source().equals(source.getTargetProfileId()) && p.source().equals(from.getId())
+            && from.getProviderType() == DeploymentProviderType.COOLIFY && from.isActive()
+            && "production".equals(from.getEnvironmentName()) && !CustomerHostedTargetOwnership.isCustomerHosted(from)
+            && p.brain().equals(source.getDeploymentId()) && p.brain().equals(version.getDeploymentId())
+            && p.authority().equals(source.getRuntimeAuthorityFingerprint()) && p.artifact().equals(source.getSourceArtifactId())
+            && p.version().equals(source.getDeploymentVersionId()) && p.version().equals(version.getId())
+            && "PUBLISHED".equals(version.getStatus()) && p.config().equals(version.getConfigHash())
+            && p.framework().equals(version.getAiFabricFrameworkVersion())
+            && BrainRebuildService.verified(source) && source.getAppliedAt() != null
+            && ("documents".equals(p.kind()) == StringUtils.hasText(source.getDocumentBindingFingerprint()))
+            && ("authoring".equals(p.kind()) == "loomai-configuration-assistant".equals(p.brain())));
+        requireDestination(mapper,review,to);
+        DeploymentEnvironmentPolicyGuard.requireAllowed(brain,to);
+        var history = releases.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc(p.brain(),p.source());
+        check(!history.isEmpty() && p.release().equals(history.getFirst().getId()));
+        var artifact = artifacts.require(p.artifact());
+        check(p.image().equals(artifact.getImageDigest()) && "production".equals(artifact.getPromotionChannel())
+            && artifact.getPromotedAt() != null && "RUNTIME".equals(Objects.toString(artifact.getArtifactRole())));
+        authorities.requireReleaseUnchangedForRead(brain,version,source);
+    }
+
+    void requireApply(DeploymentEntity brain, DeploymentReleaseEntity source, DeploymentVersionEntity version,
+                      DeploymentTargetProfileEntity to) {
+        check(armed(brain.getId(),source.getId()) && to.isActive());
+        var from = targets.findById(source.getTargetProfileId()).orElseThrow(ProductionRecoveryReview::blocked);
+        verify(brain,source,version,from,to);
+        requirePreflight(to);
+    }
+
+    private void requirePreflight(DeploymentTargetProfileEntity to) {
+        var preflight = coolify.preflight(to);
+        check("PASSED".equals(preflight.status()) && to.getId().equals(preflight.targetProfileId()));
+    }
+
+    // Unlike Apply, inspection works on an inactive target. It creates no resources or bindings.
+    @Transactional(readOnly = true)
+    public Result inspect(String id, String sourceId) {
+        var pin = match(id,sourceId);
+        check(pin != null);
+        var brain = brains.findById(id).orElseThrow(ProductionRecoveryReview::blocked);
+        access.requireDeploymentOperatorAccess(brain);
+        var source = releases.findById(sourceId).orElseThrow(ProductionRecoveryReview::blocked);
+        var version = versions.findById(pin.version()).orElseThrow(ProductionRecoveryReview::blocked);
+        var from = targets.findById(pin.source()).orElseThrow(ProductionRecoveryReview::blocked);
+        var to = targets.findById(destination()).orElseThrow(ProductionRecoveryReview::blocked);
+        verify(brain,source,version,from,to);
+        requirePreflight(to);
+        return new Result(sourceId,pin.framework(),to.getId(),pin.kind(),to.isActive() && armed(id,sourceId));
+    }
+
+    private static ResponseStatusException blocked() {
+        return new ResponseStatusException(CONFLICT, "Review the approved production release, ownership and worker placement.");
+    }
+    private static void check(boolean ok) { if (!ok) throw blocked(); }
+}
