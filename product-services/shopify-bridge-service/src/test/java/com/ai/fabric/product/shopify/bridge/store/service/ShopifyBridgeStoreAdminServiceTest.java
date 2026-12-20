@@ -12,7 +12,14 @@ import com.ai.fabric.product.shopify.bridge.install.service.ShopifyInstallRecord
 import com.ai.fabric.product.shopify.bridge.store.model.ShopifyBridgeRecordBillingStateRequest;
 import com.ai.fabric.product.shopify.bridge.store.model.ShopifyBridgeStoreSummary;
 import com.ai.fabric.product.shopify.bridge.store.model.ShopifyBridgeSupportSubscriptionSummary;
+import com.ai.fabric.product.shopify.bridge.web.ShopifyBridgeAdminController;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
@@ -24,8 +31,28 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class ShopifyBridgeStoreAdminServiceTest {
+
+    @ParameterizedTest
+    @CsvSource({"401,403","403,403","404,404","429,503","500,502","503,503","504,503","0,503"})
+    void adminReadsReturnSafeErrors(int upstream, int expected) throws Exception {
+        var client = mock(PlatformShopifyStoreClient.class);
+        var admin = new ShopifyBridgeStoreAdminService(client,null,null,null,null,null,null,null,null,null);
+        var mvc = MockMvcBuilders.standaloneSetup(new ShopifyBridgeAdminController(null,admin,null)).build();
+        var failure = upstream == 0 ? new ResourceAccessException("internal-host")
+            : new RestClientResponseException("internal-host", HttpStatusCode.valueOf(upstream),
+                "restricted",null,"private-response".getBytes(java.nio.charset.StandardCharsets.UTF_8),null);
+        when(client.listStores()).thenThrow(failure);
+        when(client.getStore("example.test")).thenThrow(failure);
+        for (var path : List.of("/api/admin/stores","/api/admin/stores/example.test")) {
+            var response = mvc.perform(get(path)).andExpect(status().is(expected)).andReturn().getResponse();
+            assertThat(response.getErrorMessage()).doesNotContain("internal-host","private-response","restricted");
+            assertThat(response.getContentAsString()).isEmpty();
+        }
+    }
 
     @Test
     void runSourcePreflightUsesPersistedMaterialWhenAvailable() {

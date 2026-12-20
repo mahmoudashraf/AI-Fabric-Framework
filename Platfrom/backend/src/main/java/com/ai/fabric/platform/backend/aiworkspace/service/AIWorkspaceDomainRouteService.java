@@ -5,7 +5,6 @@ import com.ai.fabric.platform.backend.deployment.repository.DeploymentTargetProf
 import com.ai.fabric.platform.backend.deployment.service.CoolifyApiClient;
 import com.ai.fabric.platform.backend.deployment.service.CoolifyApplicationSummary;
 import com.ai.fabric.platform.backend.deployment.service.CoolifyTargetProfileResolver;
-import com.ai.fabric.platform.backend.deployment.service.DeploymentTargetProfileIdentity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType;
 import com.ai.fabric.platform.backend.productservice.entity.PlatformManagedProductServiceEntity;
@@ -209,8 +208,7 @@ public class AIWorkspaceDomainRouteService {
     }
 
     private String profileIdentity(DeploymentTargetProfileEntity profile) {
-        return AIWorkspaceRouteStore.fingerprint(List.of(DeploymentTargetProfileIdentity.fingerprint(mapper, profile),
-            Boolean.toString(profile.isActive()), Boolean.toString(profile.isPlatformServicesAllowed())));
+        return AIWorkspaceRouteStore.profileIdentity(mapper, profile);
     }
 
     static List<String> merge(String fqdn, List<String> managed, List<String> inflight, List<String> desired) {

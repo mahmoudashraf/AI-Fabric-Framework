@@ -296,7 +296,8 @@ public class PlatformManagedProductProvisioningService {
     private PlatformManagedProductServiceSummary reconcileCoolify(PlatformManagedProductServiceEntity service, String targetOverride) {
         CoolifyBinding binding = resolveCoolifyBinding(service, targetOverride);
         var context = sharedServiceOwnership.context(service, binding.profile(), binding.connection(), sharedServiceName(service));
-        boolean docker = PlatformManagedProductServiceService.STANDALONE_AI_WORKSPACE_SERVICE.equals(upper(service.getServiceKind()));
+        boolean docker = PlatformManagedProductServiceService.STANDALONE_AI_WORKSPACE_SERVICE.equals(upper(service.getServiceKind()))
+            || mutableDetails(service).path("reviewedDockerTransfer").asBoolean(false);
         var publicRequest = docker ? null : coolifyPublicApplicationRequest(service, binding, sharedServiceName(service));
         var dockerRequest = docker ? coolifyDockerImageApplicationRequest(service, binding, sharedServiceName(service)) : null;
         var owned = sharedServiceOwnership.reconcile(context, docker ? dockerRequest.domains() : publicRequest.domains(),
@@ -466,7 +467,7 @@ public class PlatformManagedProductProvisioningService {
         }
     }
 
-    private CoolifyApplicationRuntimeSettings coolifyManagedServiceRuntimeSettings(
+    CoolifyApplicationRuntimeSettings coolifyManagedServiceRuntimeSettings(
         PlatformManagedProductServiceEntity service
     ) {
         if (!PlatformManagedProductServiceService.STANDALONE_AI_WORKSPACE_SERVICE.equals(
@@ -1020,7 +1021,7 @@ public class PlatformManagedProductProvisioningService {
         );
     }
 
-    private String sharedServiceName(PlatformManagedProductServiceEntity service) {
+    String sharedServiceName(PlatformManagedProductServiceEntity service) {
         return switch (upper(service.getServiceKind())) {
             case "SHOPIFY_BRIDGE_SERVICE" ->
                 trimProjectName(productProvisioningProperties.shopifyBridgeServiceNamePrefix() + "-" + normalizeToken(service.getServiceRef()));

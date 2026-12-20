@@ -12,6 +12,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -24,6 +25,7 @@ import static com.ai.fabric.platform.backend.deployment.service.PlatformManagedS
 @Service
 public class PlatformManagedServiceOwnership {
     static final String RECEIPT = "serviceOwnershipReceiptId";
+    static final String ENGAGE_ORIGIN_PROOF = "reviewedEngageOriginFingerprint";
     record Context(PlatformManagedServiceOwnershipJournal.Owner owner, CoolifyConnection connection,
                    CoolifyResourceOwnership.Location placement, PlatformManagedServiceOwnershipJournal.Location location,
                    String targetFingerprint) { }
@@ -54,6 +56,14 @@ public class PlatformManagedServiceOwnership {
 
     Context context(PlatformManagedProductServiceEntity service, DeploymentTargetProfileEntity profile,
                     CoolifyConnection connection, String name) {
+        var context = placementContext(service, profile, connection, name);
+        registry(context);
+        return context;
+    }
+
+    // A prospective placement alone conveys no authority to read secrets or mutate a service.
+    Context placementContext(PlatformManagedProductServiceEntity service, DeploymentTargetProfileEntity profile,
+                             CoolifyConnection connection, String name) {
         if (profile == null || profile.getProviderType() != DeploymentProviderType.COOLIFY
             || !profile.isActive() || !profile.isPlatformServicesAllowed()) throw denied();
         var owner = new PlatformManagedServiceOwnershipJournal.Owner(service.getId(),service.getServiceRef(),
@@ -61,10 +71,8 @@ public class PlatformManagedServiceOwnership {
         var placement = readback.location(connection,connection.config().projectUuid(),connection.config().environmentUuid());
         String fingerprint = profileFingerprint(profile);
         if (!fingerprint.equals(targetFingerprint(profile.getId()))) throw denied();
-        var context = new Context(owner,connection,placement,new PlatformManagedServiceOwnershipJournal.Location(
+        return new Context(owner,connection,placement,new PlatformManagedServiceOwnershipJournal.Location(
             placement.endpoint(),readback.parent(placement),required(name,255)),fingerprint);
-        registry(context);
-        return context;
     }
 
     Binding existing(Context context) {
@@ -90,9 +98,7 @@ public class PlatformManagedServiceOwnership {
             requireFresh(context,registry(context),previous);
         },() -> {
             // Inventory collisions block creation; they never identify a resource to adopt or delete.
-            for (var other : api.listApplications(context.connection())) {
-                if (context.location().name().equalsIgnoreCase(other.name()) || domainsOverlap(domains,other.fqdn())) throw denied();
-            }
+            requireVacant(context,domains);
             String uuid = required(create.get(),128);
             return live(context,uuid,false).orElseThrow(PlatformManagedServiceOwnershipJournal::denied);
         },CoolifyApplicationSummary::uuid);
@@ -120,7 +126,7 @@ public class PlatformManagedServiceOwnership {
         requireBindingRegistry(binding);
         var receipt = journal.require(binding.receipt().id(),binding.context().owner(),binding.context().location(),binding.uuid(),deleting);
         boolean allowAbsent = deleting && List.of("DELETE_PENDING","DELETED").contains(receipt.state());
-        var observed = live(binding.context(),binding.uuid(),allowAbsent);
+        var observed = live(binding.context(),binding.uuid(),allowAbsent,deleting);
         if ("DELETED".equals(receipt.state()) && observed.isPresent()) throw denied();
         return observed;
     }
@@ -232,6 +238,35 @@ public class PlatformManagedServiceOwnership {
     }
 
     private Registry registry(Context context) {
+        Registry row = readRegistry(context);
+        if (text(row.railwayProject()) || text(row.railwayEnvironment()) || text(row.railwayService())) throw denied();
+        return row;
+    }
+
+    // Read-only exception for the original Bridge import. This never supplies an owned binding.
+    private Registry transferSource(Context context) {
+        Registry row = readRegistry(context);
+        JsonNode d = row.details();
+        if (!"COOLIFY".equals(d.path("providerType").asText())
+            || !context.owner().targetProfileId().equals(d.path("targetProfileId").asText())
+            || d.hasNonNull(RECEIPT) || d.hasNonNull("sharedOwnershipState")) throw denied();
+        if (row.railwayProject()==null && row.railwayEnvironment()==null && row.railwayService()==null) return row;
+        if (!"shopify-bridge-prod".equals(row.ref()) || !"SHOPIFY_BRIDGE_SERVICE".equals(row.kind())
+            || !context.placement().project().equals(row.railwayProject())
+            || !context.placement().environment().equals(row.railwayEnvironment())
+            || !row.railwayProject().equals(d.path("coolifyProjectUuid").asText(null))
+            || !row.railwayEnvironment().equals(d.path("coolifyEnvironmentUuid").asText(null))
+            || !required(row.railwayService(),128).equals(d.path("coolifyApplicationUuid").asText(null))) throw denied();
+        return row;
+    }
+
+    boolean transferHasLegacyAliases(Context context, String sourceApplication) {
+        Registry row = transferSource(context);
+        if (!sourceApplication.equals(row.details().path("coolifyApplicationUuid").asText(null))) throw denied();
+        return row.railwayService()!=null;
+    }
+
+    private Registry readRegistry(Context context) {
         return reads.execute(tx -> {
             if (!context.targetFingerprint().equals(targetFingerprint(context.owner().targetProfileId()))) throw denied();
             var rows = jdbc.query("""
@@ -245,8 +280,7 @@ public class PlatformManagedServiceOwnership {
             if (rows.size()!=1) throw denied();
             Registry row = rows.getFirst();
             if (!context.owner().serviceRef().equals(row.ref()) || !context.owner().serviceKind().equals(row.kind())
-                || PlatformManagedProductServiceService.OWNED_DEPENDENCY_SERVICE.equalsIgnoreCase(row.kind())
-                || text(row.railwayProject()) || text(row.railwayEnvironment()) || text(row.railwayService())) throw denied();
+                || PlatformManagedProductServiceService.OWNED_DEPENDENCY_SERVICE.equalsIgnoreCase(row.kind())) throw denied();
             JsonNode details = row.details();
             if (details.hasNonNull("targetProfileId") && !context.owner().targetProfileId().equals(details.path("targetProfileId").asText())) throw denied();
             if (details.hasNonNull("providerType") && !"COOLIFY".equalsIgnoreCase(details.path("providerType").asText())) throw denied();
@@ -270,7 +304,7 @@ public class PlatformManagedServiceOwnership {
         });
     }
 
-    private String targetFingerprint(String id) {
+    String targetFingerprint(String id) {
         return reads.execute(tx -> {
             var rows = jdbc.query("""
                 SELECT provider_type,active,platform_services_allowed,provider_config_json,resource_defaults_json,
@@ -332,7 +366,47 @@ public class PlatformManagedServiceOwnership {
         return new Parents(project,environment.raw());
     }
 
+    private void requireVacant(Context context, String domains) {
+        requireExclusivePlacement(context, domains, null);
+    }
+
+    void requireExclusivePlacement(Context context, String domains, String expectedUuid) {
+        int found = 0;
+        for (var other : api.listApplications(context.connection())) {
+            if (expectedUuid != null && expectedUuid.equals(other.uuid())) {
+                if (!context.location().name().equals(other.name()) || !domains.equals(other.fqdn())) throw denied();
+                found++;
+                continue;
+            }
+            if (context.location().name().equalsIgnoreCase(other.name()) || domainsOverlap(domains,other.fqdn())) throw denied();
+        }
+        if (expectedUuid != null && found != 1) throw denied();
+    }
+
+    void verifyVacantDestination(Context context, String domains) {
+        parents(context);
+        requireVacant(context,domains);
+    }
+
+    // The legacy source is read-only. Only a journalled create can own the new application.
+    CoolifyApplicationSummary inspectTransfer(Context registered, Context placement, String uuid) {
+        var source = transferSource(registered);
+        if (registered.equals(placement) && !uuid.equals(source.details().path("coolifyApplicationUuid").asText(null))) throw denied();
+        var parents = parents(placement);
+        var app = api.getApplication(placement.connection(),uuid).orElseThrow(PlatformManagedServiceOwnershipJournal::denied);
+        requirePlacement(placement,uuid,app,parents);
+        if (!placement.equals(registered)) {
+            requireDescription(placement,app);
+            unreferenced(registered,placement,uuid,app.fqdn(),true);
+        }
+        return app;
+    }
+
     private Optional<CoolifyApplicationSummary> live(Context context, String uuid, boolean allowAbsent) {
+        return live(context,uuid,allowAbsent,false);
+    }
+
+    private Optional<CoolifyApplicationSummary> live(Context context, String uuid, boolean allowAbsent, boolean deleting) {
         var parents = parents(context);
         var observed = api.getApplication(context.connection(),uuid);
         if (observed.isEmpty()) {
@@ -342,18 +416,30 @@ public class PlatformManagedServiceOwnership {
             return Optional.empty();
         }
         var app = observed.get();
-        readback.requireLive(context.placement(),"APPLICATION",context.location().name(),uuid,app.uuid(),app.name(),
-            app.raw(),parents.project(),parents.environment());
-        if (!Objects.equals("Managed product service " + context.owner().serviceRef(),app.raw().path("description").asText(null))) throw denied();
-        // Shared application creates have no volume journal. Unknown mounts cannot become owned implicitly.
-        if (!api.listApplicationStorages(context.connection(),uuid).isEmpty()) throw denied();
-        unreferenced(context,uuid,app.fqdn());
+        requirePlacement(context,uuid,app,parents);
+        requireDescription(context,app);
+        unreferenced(context,context,uuid,app.fqdn(),!deleting);
         return observed;
     }
 
+    private void requireDescription(Context context, CoolifyApplicationSummary app) {
+        if (!Objects.equals("Managed product service " + context.owner().serviceRef(),app.raw().path("description").asText(null))) throw denied();
+    }
+
+    private void requirePlacement(Context context, String uuid, CoolifyApplicationSummary app, Parents parents) {
+        readback.requireLive(context.placement(),"APPLICATION",context.location().name(),uuid,app.uuid(),app.name(),
+            app.raw(),parents.project(),parents.environment());
+        // Shared application creates have no volume journal. Unknown mounts cannot become owned implicitly.
+        if (!api.listApplicationStorages(context.connection(),uuid).isEmpty()) throw denied();
+    }
+
     private void unreferenced(Context context, String uuid, String fqdn) {
+        unreferenced(context,context,uuid,fqdn,text(fqdn));
+    }
+
+    private void unreferenced(Context registered, Context context, String uuid, String fqdn, boolean allowReviewedOrigins) {
         reads.executeWithoutResult(tx -> {
-            Registry own = registry(context);
+            Registry own = registered.equals(context) ? registry(registered) : transferSource(registered);
             String recorded = own.details().path("coolifyFqdn").asText(null);
             String domains = text(fqdn) ? fqdn : text(recorded) ? recorded : own.baseUrl();
             for (var row : jdbc.queryForList("SELECT id,details_json,base_url,private_network_url FROM platform_managed_product_services")) {
@@ -361,8 +447,13 @@ public class PlatformManagedServiceOwnership {
                 if (references(document((String)row.get("details_json")),uuid,domains) || scalarReference(row.get("base_url"),uuid,domains)
                     || scalarReference(row.get("private_network_url"),uuid,domains)) throw denied();
             }
-            for (String json : jdbc.queryForList("SELECT state_json FROM deployment_managed_dependency_graphs",String.class))
-                if (references(document(json),uuid,domains)) throw denied();
+            boolean transfer = !registered.equals(context);
+            boolean reviewedApp = text(fqdn) && uuid.equals(own.details().path("coolifyApplicationUuid").asText(null))
+                && own.details().path("reviewedDockerTransfer").asBoolean(false)
+                && own.details().hasNonNull(RECEIPT) && own.details().hasNonNull(ENGAGE_ORIGIN_PROOF);
+            var origins = checkGraphReferences(own,uuid,domains,allowReviewedOrigins && (transfer || reviewedApp),false);
+            if (!transfer && origins.count()>0
+                && !origins.fingerprint().equals(own.details().path(ENGAGE_ORIGIN_PROOF).asText(null))) throw denied();
             for (var row : jdbc.queryForList("SELECT provider_resource_uuid,fqdn,metadata_json FROM deployment_provider_resource_handles WHERE status IS NULL OR status<>'DELETED'"))
                 if (uuid.equals(row.get("provider_resource_uuid")) || references(document((String)row.get("metadata_json")),uuid,domains)
                     || scalarReference(row.get("fqdn"),uuid,domains)) throw denied();
@@ -376,6 +467,65 @@ public class PlatformManagedServiceOwnership {
                 if (uuid.equals(identity) || identity != null && identity.startsWith("{") && references(document(identity),uuid,domains)) throw denied();
             }
         });
+    }
+
+    record OriginReview(int count, String fingerprint) { }
+
+    OriginReview reviewEngageOrigins(Context source, String uuid, String domains) {
+        return checkGraphReferences(transferSource(source),uuid,domains,true,true);
+    }
+
+    // A dependency's allowed website is a consumer, not the application's owner. Never
+    // exempt its node URLs, callbacks, resource IDs, arbitrary origins or deletion checks.
+    private OriginReview checkGraphReferences(Registry service, String uuid, String domains,
+                                               boolean reviewOrigins, boolean lock) {
+        var links = new ArrayList<List<String>>();
+        for (var graph : jdbc.queryForList("SELECT id,state_json FROM deployment_managed_dependency_graphs ORDER BY id")) {
+            String json = (String)graph.get("state_json");
+            var state = document(json);
+            if (!references(state,uuid,domains)) continue;
+            if (!reviewOrigins || state.has(uuid) || !"loomai-engage-web".equals(service.ref())
+                || !PlatformManagedProductServiceService.STANDALONE_AI_WORKSPACE_SERVICE.equals(service.kind())
+                || !state.path("origins").isArray()) throw denied();
+            var origins = ((com.fasterxml.jackson.databind.node.ObjectNode)state).remove("origins");
+            if (references(state,uuid,domains)) throw denied();
+            for (var value : origins) {
+                if (!value.isTextual() || uuid.equals(value.textValue())) throw denied();
+                String url = value.textValue();
+                if (!domainsOverlap(domains,url)) continue;
+                if (!List.of(domains.split(",")).contains(url) || !url.startsWith("https://")) throw denied();
+                links.add(verifiedOrigin((String)graph.get("id"),json,url,lock));
+            }
+        }
+        return new OriginReview(links.size(),links.isEmpty() ? null : DeploymentEvidenceFingerprint.hash(mapper,mapper.valueToTree(links)));
+    }
+
+    private List<String> verifiedOrigin(String graph, String state, String url, boolean lock) {
+        var matches = jdbc.queryForList("""
+            SELECT g.state_json,g.customer_id,g.tenant_id,g.deployment_id,d.id AS domain_id,
+                   i.id AS app_id,p.id AS consumer_id,i.allowed_origins_json
+              FROM deployment_managed_dependency_graphs g
+              JOIN platform_customers c ON c.id=g.customer_id AND c.status='ACTIVE'
+              JOIN platform_deployments b ON b.id=g.deployment_id AND b.customer_id=c.id
+                   AND b.tenant_id=g.tenant_id AND b.archived_at IS NULL
+              JOIN platform_consumers p ON p.customer_id=c.id AND p.bound_deployment_id=b.id AND p.status='ACTIVE'
+              JOIN ai_workspace_installations i ON i.consumer_entity_id=p.id AND i.customer_id=c.id
+                   AND i.status='ACTIVE' AND i.delivery_mode='STANDALONE'
+              JOIN ai_workspace_domains d ON d.installation_entity_id=i.id AND d.status='VERIFIED'
+             WHERE g.id=? AND g.status='READY' AND g.worker_token IS NULL AND d.hostname=?
+            """ + (lock ? " FOR UPDATE" : ""),graph,url.substring("https://".length()));
+        if (matches.size()!=1 || !state.equals(matches.getFirst().get("state_json"))) throw denied();
+        var row = matches.getFirst();
+        JsonNode allowed;
+        try { allowed = mapper.readTree((String)row.get("allowed_origins_json")); }
+        catch (Exception invalid) { throw denied(); }
+        if (allowed!=null && allowed.isArray()) {
+            for (var item : allowed) if (url.equals(item.textValue()))
+                return List.of(graph,url,(String)row.get("customer_id"),(String)row.get("tenant_id"),
+                    (String)row.get("deployment_id"),(String)row.get("domain_id"),
+                    (String)row.get("app_id"),(String)row.get("consumer_id"));
+        }
+        throw denied();
     }
 
     private boolean scalarReference(Object value, String uuid, String fqdn) {

@@ -1,6 +1,8 @@
 package com.ai.fabric.platform.backend.aiworkspace.service;
 
 import com.ai.fabric.platform.backend.audit.service.PlatformAuditService;
+import com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity;
+import com.ai.fabric.platform.backend.deployment.service.DeploymentTargetProfileIdentity;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -8,6 +10,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -60,6 +64,48 @@ public class AIWorkspaceRouteStore {
     public record Binding(String serviceId, String profileId, String profileFingerprint, String applicationUuid, List<String> historicManaged) {
         public Binding { historicManaged = List.copyOf(historicManaged); }
         String key() { return fingerprint(List.of(profileId, applicationUuid)); }
+    }
+
+    public static String profileIdentity(ObjectMapper mapper, DeploymentTargetProfileEntity profile) {
+        return fingerprint(List.of(DeploymentTargetProfileIdentity.fingerprint(mapper, profile),
+            Boolean.toString(profile.isActive()), Boolean.toString(profile.isPlatformServicesAllowed())));
+    }
+
+    public record TransferRoutes(long generation, List<String> managed, List<String> expected, String fingerprint) { }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public TransferRoutes inspectTransfer(String serviceId, DeploymentTargetProfileEntity source, String application) {
+        var binding = new Binding(serviceId, source.getId(), profileIdentity(mapper, source), application, List.of());
+        State state = locked(binding);
+        Desired desired = desired();
+        if (!"IDLE".equals(state.phase) || state.token != null || state.leaseUntil != null || state.error != null
+            || !state.inflight.isEmpty() || state.generation <= 0 || state.generation != state.appliedGeneration
+            || !state.fingerprint.equals(desired.fingerprint) || !state.desired.equals(desired.hosts)
+            || !state.managed.equals(desired.hosts) || new LinkedHashSet<>(state.expected).size() != state.expected.size()
+            || !state.managed.stream().allMatch(host -> state.expected.contains("https://" + host))) {
+            throw new ResponseStatusException(CONFLICT, "Engage route review is stale or busy.");
+        }
+        var statuses = jdbc.queryForList("""
+            SELECT id, hostname, status, installation_entity_id FROM ai_workspace_domains ORDER BY id FOR UPDATE
+            """);
+        return new TransferRoutes(state.generation, state.managed, state.expected,
+            fingerprint(List.of(state.fingerprint, json(statuses))));
+    }
+
+    // The unique service_id prevents a stale worker from re-seeding the old route key.
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void transfer(String serviceId, DeploymentTargetProfileEntity source, String application,
+                         DeploymentTargetProfileEntity destination, String replacement, TransferRoutes approved) {
+        if (!inspectTransfer(serviceId, source, application).equals(approved)) {
+            throw new ResponseStatusException(CONFLICT, "Engage route approval no longer matches.");
+        }
+        var next = new Binding(serviceId, destination.getId(), profileIdentity(mapper, destination), replacement, approved.managed());
+        if (jdbc.update("""
+            UPDATE ai_workspace_route_reconciliations SET route_key=?, target_profile_id=?, target_profile_fingerprint=?,
+                   application_uuid=?, deployment_uuid=NULL, updated_at=CURRENT_TIMESTAMP
+             WHERE service_id=? AND target_profile_id=? AND application_uuid=? AND generation=?
+            """, next.key(), next.profileId(), next.profileFingerprint(), replacement, serviceId, source.getId(),
+            application, approved.generation()) != 1) throw new ResponseStatusException(CONFLICT, "Engage route transfer failed.");
     }
     public record Claim(Binding binding, String token, long generation, String fingerprint,
                         List<String> desired, List<String> managed, List<String> inflight,

@@ -23,13 +23,20 @@ import com.ai.fabric.product.shopify.bridge.store.model.ShopifyBridgeSupportSubs
 import com.ai.fabric.product.shopify.bridge.store.model.ShopifyBridgeVectorizationSourcePageResponse;
 import com.ai.fabric.product.shopify.bridge.webhook.model.ShopifyWebhookSubscriptionStatusSummary;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Supplier;
 
 import static org.springframework.http.HttpStatus.BAD_REQUEST;
+import static org.springframework.http.HttpStatus.BAD_GATEWAY;
 import static org.springframework.http.HttpStatus.CONFLICT;
+import static org.springframework.http.HttpStatus.FORBIDDEN;
+import static org.springframework.http.HttpStatus.NOT_FOUND;
+import static org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE;
 
 @Service
 public class ShopifyBridgeStoreAdminService {
@@ -68,11 +75,27 @@ public class ShopifyBridgeStoreAdminService {
     }
 
     public List<ShopifyBridgeStoreSummary> listStores() {
-        return platformShopifyStoreClient.listStores();
+        return readStores(platformShopifyStoreClient::listStores);
     }
 
     public ShopifyBridgeStoreSummary getStore(String shopDomain) {
-        return platformShopifyStoreClient.getStore(shopDomain);
+        return readStores(() -> platformShopifyStoreClient.getStore(shopDomain));
+    }
+
+    // Only admin reads translate Platform failures. Install and renewal flows need the original exceptions.
+    private <T> T readStores(Supplier<T> lookup) {
+        try {
+            return lookup.get();
+        } catch (RestClientResponseException ex) {
+            throw switch (ex.getStatusCode().value()) {
+                case 401, 403 -> new ResponseStatusException(FORBIDDEN, "Store access denied.");
+                case 404 -> new ResponseStatusException(NOT_FOUND, "Store not found.");
+                case 429, 503, 504 -> new ResponseStatusException(SERVICE_UNAVAILABLE, "Store lookup unavailable.");
+                default -> new ResponseStatusException(BAD_GATEWAY, "Store lookup failed.");
+            };
+        } catch (RestClientException ex) {
+            throw new ResponseStatusException(SERVICE_UNAVAILABLE, "Store lookup unavailable.");
+        }
     }
 
     public ShopifyBridgeBillingSummary billingSummary(String shopDomain) {
