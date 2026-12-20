@@ -5,12 +5,17 @@ import com.ai.fabric.budget.BudgetException;
 import java.util.Objects;
 import java.util.UUID;
 
-/** Correlation only. It neither carries nor selects a billing approval, scope or credential. */
-public record OpenAiBudgetInvocation(UUID operationId, DenialObserver observer, CompletionObserver completionObserver) {
+/** A task receipt narrows spending under the server-resolved approval. It cannot select an approval or credential. */
+public record OpenAiBudgetInvocation(UUID operationId, DenialObserver observer, CompletionObserver completionObserver,
+                                     UUID taskIngressId) {
     public static final OpenAiBudgetInvocation NONE = new OpenAiBudgetInvocation(null, failure -> { });
 
     public OpenAiBudgetInvocation(UUID operationId, DenialObserver observer) {
         this(operationId, observer, completion -> { });
+    }
+
+    public OpenAiBudgetInvocation(UUID operationId, DenialObserver observer, CompletionObserver completionObserver) {
+        this(operationId, observer, completionObserver, null);
     }
 
     public OpenAiBudgetInvocation {

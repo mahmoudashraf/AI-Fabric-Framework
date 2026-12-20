@@ -65,6 +65,81 @@ public class RuntimeRequestAuthResolver {
         );
     }
 
+    public boolean dedicatedTask(String code) {
+        return properties.getIngress().getTaskClient().getCodes().contains(code);
+    }
+
+    private boolean usableTaskClient() {
+        var ingress = properties.getIngress();
+        var client = ingress.getTaskClient();
+        String key = trimToNull(client.getApiKey()), signing = trimToNull(client.getSigningKey());
+        if (key == null || key.length() < 32 || signing == null || signing.length() < 32 || key.equals(signing)
+            || !StringUtils.hasText(client.getSubject()) || !StringUtils.hasText(client.getIssuer())
+            || !StringUtils.hasText(client.getAudience()) || client.getCodes().isEmpty()) return false;
+        for (String reserved : new String[]{ingress.getTrustedBackend().getApiKeyValue(),
+            ingress.getPrivateAssertions().getSigningKey(), properties.getPublicTokens().getSigningKey()}) {
+            if (key.equals(trimToNull(reserved)) || signing.equals(trimToNull(reserved))) return false;
+        }
+        return true;
+    }
+
+    /** Only the approved identity and exact list of tasks are compared, never any credential material. */
+    public String taskClientFingerprint() {
+        var client = properties.getIngress().getTaskClient();
+        if (client.getCodes().isEmpty() && !StringUtils.hasText(client.getApiKey())
+            && !StringUtils.hasText(client.getSigningKey()) && !StringUtils.hasText(client.getSubject())
+            && !StringUtils.hasText(client.getIssuer()) && !StringUtils.hasText(client.getAudience())) return "";
+        if (!usableTaskClient()) return "unavailable";
+        try {
+            String descriptor = String.join("\n", "task-client.v1", client.getSubject(), client.getIssuer(),
+                client.getAudience(), String.join(",", client.getCodes()));
+            return java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(descriptor.getBytes(StandardCharsets.UTF_8)));
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    /** A task-only credential is never considered by chat, worker, catalogue or decision endpoints. */
+    public RuntimeResolvedIdentity resolveTaskExecution(HttpServletRequest request, String code) {
+        if (!dedicatedTask(code)) return resolveVerifiedPrivateContext(request, "managed tasks");
+        var ingress = properties.getIngress();
+        var client = ingress.getTaskClient();
+        if (!usableTaskClient()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Dedicated task authentication is unavailable.");
+        }
+        var isolated = new RuntimeAuthProperties();
+        isolated.setPublicTokens(properties.getPublicTokens());
+        isolated.getIngress().getTrustedBackend().setApiKeyHeader(ingress.getTrustedBackend().getApiKeyHeader());
+        isolated.getIngress().getTrustedBackend().setApiKeyValue(client.getApiKey());
+        isolated.getIngress().getPrivateAssertions().setAuthorizationHeader(ingress.getPrivateAssertions().getAuthorizationHeader());
+        isolated.getIngress().getPrivateAssertions().setTokenScheme(ingress.getPrivateAssertions().getTokenScheme());
+        // The marker chooses a verifier, not a grant. Console needs the task key AND a valid
+        // operator session signed by Platform; the task client cannot sign its own operator session.
+        boolean console = "console".equals(request.getHeader("X-AIFABRIC-TASK-CALLER"));
+        isolated.getIngress().getPrivateAssertions().setSigningKey(console
+            ? ingress.getPrivateAssertions().getSigningKey() : client.getSigningKey());
+        isolated.getIngress().setAcceptedIssuers(console ? ingress.getAcceptedIssuers() : List.of(client.getIssuer()));
+        isolated.getIngress().setAcceptedAudiences(console ? ingress.getAcceptedAudiences() : List.of(client.getAudience()));
+        var verified = new RuntimeRequestAuthResolver(isolated).resolveVerifiedPrivateContext(request, "task execution");
+        var context = verified.getAuthContext();
+        boolean approved = console
+            ? context.getSubjectType() == RuntimeAuthSubjectType.INTERNAL_PLATFORM_USER
+                && context.getCallerType() == RuntimeAuthCallerType.PLATFORM_PROXY
+                && context.getAuthMode() == RuntimeAuthMode.PLATFORM_PROXY_SESSION && StringUtils.hasText(context.getSessionId())
+            : context.getSubjectType() == RuntimeAuthSubjectType.TRUSTED_BACKEND
+                && context.getCallerType() == RuntimeAuthCallerType.TRUSTED_BACKEND
+                && context.getAuthMode() == RuntimeAuthMode.PRIVATE_RUNTIME_BACKEND_MEDIATED
+                && client.getSubject().equals(context.getSubjectId()) && List.of(client.getAudience()).equals(context.getAudiences());
+        if (!approved || !List.of("task:" + code + ":execute").equals(context.getGrantedScopes())
+            || context.getExpiresAt().isAfter(java.time.Instant.now().plusSeconds(RuntimeAuthProperties.MAX_AUTHENTICATED_TOKEN_LIFETIME_SECONDS))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Task client scope denied.");
+        }
+        if (!StringUtils.hasText(request.getHeader("If-Match")))
+            throw new ResponseStatusException(HttpStatus.PRECONDITION_FAILED, "The applied task version is required.");
+        return verified;
+    }
+
     public void requireTrustedBackendIngress(HttpServletRequest request, String surface) {
         requireTrustedBackendAuthentication(request);
         if (StringUtils.hasText(surface)) {

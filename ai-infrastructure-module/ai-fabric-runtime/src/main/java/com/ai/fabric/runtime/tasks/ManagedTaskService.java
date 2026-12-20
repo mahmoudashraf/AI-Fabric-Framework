@@ -31,6 +31,7 @@ import com.ai.fabric.runtime.auth.RuntimeResolvedIdentity;
 import com.ai.fabric.runtime.budget.RuntimeBudgetTurnScopes;
 import com.ai.fabric.runtime.review.HumanReviewRuntimeConfiguration;
 import com.ai.fabric.runtime.specialist.assistance.SpecialistAssistanceBundle;
+import com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
@@ -56,6 +57,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public final class ManagedTaskService {
     private final ManagedTasksBundle bundle;
+    private final boolean isolatedTaskFunding;
     private final ObjectProvider<SpecialistRegistry> registries;
     private final ObjectProvider<SpecialistClientFactory> clients;
     private final ObjectProvider<RuntimeBudgetTurnScopes> turns;
@@ -79,7 +81,8 @@ public final class ManagedTaskService {
         @Value("${AI_FABRIC_RUNTIME_DEPLOYMENT_ID:}") String deploymentId,
         @Value("${AI_FABRIC_RUNTIME_TENANT_ID:}") String tenantId,
         @Value("${AI_FABRIC_RUNTIME_CUSTOMER_ID:}") String customerId,
-        @Value("${PLATFORM_DEPLOYMENT_VERSION_ID:}") String configurationVersion) {
+        @Value("${PLATFORM_DEPLOYMENT_VERSION_ID:}") String configurationVersion, WorkflowAssistanceBundle workflows) {
+        this.isolatedTaskFunding = workflows.externalWorker();
         this.bundle = bundle; this.registries = registries; this.clients = clients; this.turns = turns;
         this.assistance = assistance; this.proposals = proposals; this.reviews = reviews; this.actions = actions;
         this.guards = guards; this.mapper = mapper; this.workers = workers;
@@ -94,6 +97,7 @@ public final class ManagedTaskService {
         result.put("contractVersion", ManagedTasksBundle.CONTRACT);
         result.put("enabled", bundle.enabled()); result.put("ready", ready());
         result.put("contentHash", bundle.contentHash());
+        if (bundle.enabled() && isolatedTaskFunding) result.put("requiresTaskPool", true);
         // Plain values also serialize correctly through Boot's Jackson 3 admin converter.
         result.put("tasks", mapper.convertValue(bundle.catalogue(), List.class));
         return result;
@@ -308,7 +312,10 @@ public final class ManagedTaskService {
         var budgets = turns.getIfAvailable();
         if (!Instant.now().isBefore(deadline))
             throw new OrchestrationControlException("TASK_DEADLINE_EXCEEDED", "Task deadline exceeded.");
-        try (var turn = budgets == null ? null : budgets.openTask(identity, task.code());
+        if (isolatedTaskFunding && budgets == null)
+            throw new OrchestrationControlException("PROVIDER_BUDGET_INTERRUPTED", "A dedicated task allowance is required.");
+        try (var turn = budgets == null ? null : isolatedTaskFunding
+                ? budgets.openIsolatedTask(identity, task.code()) : budgets.openTask(identity, task.code());
              var guard = guards.open(task, trace, deadline, turn)) {
             guard.check();
             var client = clients.getObject().bind(SpecialistId.parse(task.specialistRef()), JsonNode.class, JsonNode.class);
@@ -333,6 +340,13 @@ public final class ManagedTaskService {
             || !tenantId.equals(auth.getTenantId()) || (!customerId.isBlank() && !customerId.equals(auth.getCustomerId())))
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "TASK_RUNTIME_IDENTITY_MISMATCH");
         return auth;
+    }
+
+    void requireIsolatedTask(String code) {
+        var task = bundle.find(code);
+        if (!isolatedTaskFunding || task == null || "DIRECT".equals(task.inputBinding())
+            || !task.readActions().isEmpty() || !task.writeActions().isEmpty() || !task.vectorSpaces().isEmpty())
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "TASK_CLIENT_SCOPE_DENIED");
     }
 
     void requireAppliedVersion(String ifMatch, RuntimeResolvedIdentity identity, String taskCode, String operation) {

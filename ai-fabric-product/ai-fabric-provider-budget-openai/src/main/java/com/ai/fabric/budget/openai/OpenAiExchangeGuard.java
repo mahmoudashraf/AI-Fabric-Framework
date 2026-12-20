@@ -78,7 +78,10 @@ final class OpenAiExchangeGuard implements Interceptor {
             plan = plan(request);
             binding = binding(request, plan);
             meteringStops.requireUnbreached(binding);
-            var receipt = ledger.reserveAttempt(binding.approvalId(), binding.scope(), attemptId, plan.upperBound());
+            var invocation = request.tag(OpenAiBudgetInvocation.class);
+            var receipt = invocation != null && invocation.taskIngressId() != null
+                ? ledger.reserveTaskAttempt(binding.approvalId(), binding.scope(), invocation.taskIngressId(), attemptId, plan.upperBound())
+                : ledger.reserveAttempt(binding.approvalId(), binding.scope(), attemptId, plan.upperBound());
             if (receipt == null || !receipt.newlyReserved()) throw new OpenAiBudgetException(ATTEMPT_REPLAY);
         } catch (RuntimeException denied) {
             OpenAiBudgetTransportException failure = binding != null && meteringStops.contains(binding)

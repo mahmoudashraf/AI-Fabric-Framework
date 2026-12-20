@@ -128,6 +128,6 @@ class ManagedTaskReferenceStartupTest {
             provider(RuntimeBudgetTurnScopes.class, null), provider(SpecialistAssistanceBundle.class, assistance),
             provider(ActionProposalCoordinator.class, null), provider(ReviewDecisionGateway.class, null), provider(AIActionRegistry.class, null),
             new ManagedTaskGuard(provider(ActionOutcomeProjectorRegistry.class, null)), MAPPER, workers,
-            "dep-123", "tenant-123", "customer-123", "version-123");
+            "dep-123", "tenant-123", "customer-123", "version-123", new com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle(MAPPER, "", ""));
     }
 }

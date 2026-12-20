@@ -60,6 +60,7 @@
     "deployment-local-provider-budget-v1",
     "deployment-local-provider-budget-validity-extension-v1",
     "deployment-local-provider-budget-top-up-v1",
+    "deployment-local-provider-budget-task-pool-v1",
     "deployment-local-provider-budget-pricing-amendment-v1",
     "deployment-local-reranking-budget-v1",
     "shared-profiled-retrieval-v1",
@@ -151,6 +152,7 @@
     ,"provider-budget-accounting-v1"
     ,"provider-budget-validity-extensions-v1"
     ,"provider-budget-top-ups-v1"
+    ,"provider-budget-task-pool-v1"
     ,"reranking-budget-binding-v1"
     ,"runtime-release-scoped-retirement-v24"
     ,"workflow-execution-checkpoint-v27"
@@ -171,6 +173,7 @@
     ,"provider-budget-hard-limit-v1"
     ,"provider-budget-validity-extension-v1"
     ,"provider-budget-top-up-v1"
+    ,"provider-budget-task-pool-v1"
     ,"reranking-hard-limit-v1"
   ],
   "specialistBundles": [

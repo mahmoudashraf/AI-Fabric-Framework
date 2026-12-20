@@ -115,7 +115,7 @@ class RuntimeAdminOverviewControllerTest {
                 .locations("classpath:db/runtime-migration").load();
             v20.migrate(); v20.validate();
             beans.addBean("flyway", v20);
-            assertThat(v20.info().current().getVersion().getVersion()).isEqualTo("31");
+            assertThat(v20.info().current().getVersion().getVersion()).isEqualTo("32");
             var after = migrationOverview(controller, authProperties);
             assertThat(after).containsEntry("available", true);
             assertThat((List<String>) after.get("appliedMigrationIds")).contains("provider-budget-accounting-v1", "provider-budget-validity-extensions-v1", "provider-budget-top-ups-v1", "loomai-document-preparation-evaluation-v1")
@@ -127,7 +127,8 @@ class RuntimeAdminOverviewControllerTest {
                 "version", "24", "description", "release scoped retirement", "state", "SUCCESS"));
             assertThat((List<String>) after.get("appliedMigrationIds")).contains("reranking-budget-binding-v1")
                 .contains("provider-pricing-amendment-v30", "external-worker-runs-v31")
-                .hasSize(((List<?>) before.get("appliedMigrationIds")).size() + 11);
+                .contains("provider-budget-task-pool-v1")
+                .hasSize(((List<?>) before.get("appliedMigrationIds")).size() + 12);
         }
     }
 

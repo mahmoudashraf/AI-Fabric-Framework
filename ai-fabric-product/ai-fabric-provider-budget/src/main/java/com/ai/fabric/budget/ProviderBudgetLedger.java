@@ -11,6 +11,27 @@ public interface ProviderBudgetLedger {
     /** Allocate a fresh server UUID for each ingress, including each HTTP retry. */
     ChatReceipt recordChatIngress(String approvalId, Scope scope, UUID serverAttemptId);
 
+    /** Mixed worker/task deployments must never fall back to the original allowance. */
+    default ChatReceipt recordTaskIngress(String approvalId, Scope scope, UUID serverAttemptId) {
+        throw new BudgetException(BudgetException.Code.STORAGE_UNAVAILABLE);
+    }
+
+    default ReservationReceipt reserveTaskAttempt(String approvalId, Scope scope, UUID taskIngressId,
+                                                   UUID attemptId, Usage upperBound) {
+        throw new BudgetException(BudgetException.Code.STORAGE_UNAVAILABLE);
+    }
+
+    record TaskPool(Limits limits, Limits accounted) { }
+
+    default Optional<TaskPool> readTaskPool(String approvalId, Scope scope) {
+        throw new BudgetException(BudgetException.Code.STORAGE_UNAVAILABLE);
+    }
+
+    /** Read atomically so a task-only top-up cannot invalidate a running worker's funding pin. */
+    default Limits generalLimits(String approvalId, Scope scope) {
+        throw new BudgetException(BudgetException.Code.STORAGE_UNAVAILABLE);
+    }
+
     /** Only newlyReserved=true may correspond to a new send. A replay never authorizes retransmission. */
     ReservationReceipt reserveAttempt(String approvalId, Scope scope, UUID attemptId, Usage upperBound);
 
@@ -32,11 +53,13 @@ public interface ProviderBudgetLedger {
         throw new BudgetException(BudgetException.Code.STORAGE_UNAVAILABLE);
     }
 
+    // A distinct wire version prevents an older runtime from silently adding task funds to general capacity.
+    int TASK_ONLY_TOP_UP = 2;
     record TopUpCommand(int schemaVersion, String topUpId, String approvalId, UUID storeUuid,
                         String runtimeFingerprint, Limits expectedEffectiveLimits, Limits additionalLimits,
                         String authorizedBy, String approvalEvidenceRef, String payerRef, String reason) {
         public TopUpCommand {
-            if (schemaVersion != 1 || storeUuid == null || expectedEffectiveLimits == null || additionalLimits == null
+            if ((schemaVersion != 1 && schemaVersion != TASK_ONLY_TOP_UP) || storeUuid == null || expectedEffectiveLimits == null || additionalLimits == null
                 || runtimeFingerprint == null || !runtimeFingerprint.matches("[a-f0-9]{64}")) throw invalid();
             topUpId = text(topUpId, 128); approvalId = text(approvalId, 128);
             if (!topUpId.matches("[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")) throw invalid();

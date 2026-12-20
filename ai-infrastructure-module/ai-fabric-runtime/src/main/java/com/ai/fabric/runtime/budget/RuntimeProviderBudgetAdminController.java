@@ -50,6 +50,14 @@ public final class RuntimeProviderBudgetAdminController {
         return budgets.extendValidity(command);
     }
 
+    @GetMapping("/task-pool")
+    public com.ai.fabric.budget.ProviderBudgetLedger.TaskPool taskPool(HttpServletRequest request) {
+        administration.authorize(request, PATH + "/task-pool",
+            com.ai.fabric.runtime.web.admin.RuntimeAdminScopeCatalog.RUNTIME_ADMIN_OVERVIEW);
+        return budgets.taskPool().orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
+            HttpStatus.NOT_FOUND, "RUNTIME_BUDGET_TASK_POOL_NOT_FUNDED"));
+    }
+
     @PostMapping("/top-ups")
     public com.ai.fabric.budget.ProviderBudgetLedger.TopUpReceipt topUp(HttpServletRequest request,
         @RequestBody com.ai.fabric.budget.ProviderBudgetLedger.TopUpCommand command) {

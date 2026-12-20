@@ -51,6 +51,13 @@ ai:
           trusted-backend:
             api-key-header: ${AI_FABRIC_RUNTIME_TRUSTED_BACKEND_API_KEY_HEADER:X-AIFABRIC-RUNTIME-API-KEY}
             api-key-value: ${AI_FABRIC_RUNTIME_TRUSTED_BACKEND_API_KEY:}
+          task-client:
+            api-key: ${LOOMAI_TASK_CLIENT_API_KEY:}
+            signing-key: ${LOOMAI_TASK_CLIENT_SIGNING_KEY:}
+            subject: ${LOOMAI_TASK_CLIENT_SUBJECT:}
+            codes: ${LOOMAI_TASK_CLIENT_CODES:}
+            issuer: ${LOOMAI_TASK_CLIENT_ISSUER:}
+            audience: ${LOOMAI_TASK_CLIENT_AUDIENCE:}
           integration-service:
             enabled: ${AI_FABRIC_RUNTIME_AUTH_INGRESS_INTEGRATION_SERVICE_ENABLED:false}
             api-key-header: ${AI_FABRIC_RUNTIME_AUTH_INGRESS_INTEGRATION_SERVICE_API_KEY_HEADER:X-AIFABRIC-INTEGRATION-KEY}

@@ -5,6 +5,7 @@ on:
     branches:
       - Platform-V11
       - release/loomai-01081-01082-0875
+      - codex/produs-journey-rt-01084-20261220
     paths:
       - ".github/workflows/publish-ai-fabric-runtime-image.yml"
       - "ai-infrastructure-module/ai-fabric-runtime/**"
@@ -35,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      RELEASE_BUILD: ${{ github.ref == 'refs/heads/release/loomai-01081-01082-0875' }}
+      RELEASE_BUILD: ${{ github.ref == 'refs/heads/release/loomai-01081-01082-0875' || github.ref == 'refs/heads/codex/produs-journey-rt-01084-20261220' }}
     steps:
       - name: Checkout exact source revision
         uses: actions/checkout@v4

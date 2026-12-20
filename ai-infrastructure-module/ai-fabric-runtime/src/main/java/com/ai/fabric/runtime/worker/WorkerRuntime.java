@@ -45,7 +45,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
     final WorkerChannel channel;
     final WorkerJournal journal;
     final JsonNode binding;
-    private final String tenant, customer, deployment, release;
+    private final String tenant, customer, deployment, release, methodMapDigest;
     private final ScheduledExecutorService recovery;
     private final System.Logger log = System.getLogger(getClass().getName());
 
@@ -63,6 +63,9 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
         customer = env.getProperty("AI_FABRIC_RUNTIME_CUSTOMER_ID", "");
         deployment = env.getProperty("AI_FABRIC_RUNTIME_DEPLOYMENT_ID", "");
         release = env.getProperty("PLATFORM_DEPLOYMENT_RELEASE_ID", env.getProperty("PLATFORM_DEPLOYMENT_VERSION_ID", ""));
+        methodMapDigest = env.getProperty("LOOMAI_WORKER_METHOD_MAP_DIGEST", "");
+        if (!methodMapDigest.isEmpty() && (!bundle.externalWorker() || !methodMapDigest.matches("[a-f0-9]{64}")))
+            throw new IllegalStateException("Invalid external worker method map identity.");
         if (!bundle.externalWorker()) {
             binding = null; repository = null; security = null; channel = null; journal = null; recovery = null;
             return;
@@ -87,6 +90,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
     public static WorkerSession current() { return ACTIVE.get(); }
 
     @Override public Map<String,Object> drainStatus() { return journal.drainStatus(false); }
+    @Override public String methodMapDigest() { return methodMapDigest; }
 
     Map<String,Object> beginDrain(String expectedRelease) {
         consistent(release.equals(expectedRelease));
@@ -120,6 +124,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
 
     private void pinned(JsonNode s) {
         if (!bundle.contentHash().equals(s.path("bindingHash").asText()) || !release.equals(s.path("release").asText())
+            || !methodMapDigest.equals(s.path("workerMethodMapDigest").asText(""))
             || !deployment.equals(s.path("deployment").asText()) || !tenant.equals(s.path("tenant").asText())
             || !customer.equals(s.path("customer").asText())) throw WorkerJournal.missing();
     }
@@ -159,6 +164,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
             .put("objective", text(input, "objective", 8000)).put("fingerprint", security.canonicalHash(input))
             .put("delegationId", UUID.randomUUID().toString()).put("created", System.currentTimeMillis())
             .put("revision", 1).put("status", "ADMITTING");
+        if (!methodMapDigest.isEmpty()) s.put("workerMethodMapDigest", methodMapDigest);
         s.set("audiences", mapper.valueToTree(auth.getAudiences()));
         var grant = channel.authorize(s);
         s.set("scope", grant.required("evidenceScope"));
@@ -172,7 +178,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
             if (!row.has("budgetReceipt")) {
                 var ledger = budgets.getObject();
                 var snapshot = ledger.requireActive();
-                var limits = snapshot.effectiveLimits();
+                var limits = ledger.workerLimits(snapshot.approval());
                 // A dedicated allocation is a conservative ceiling even with concurrent reviews.
                 if (limits.totalTokens() > binding.path("maxTokens").asLong()
                     || limits.costNanoUsd() > binding.path("maxCostMicros").asLong() * 1000)
@@ -217,9 +223,10 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
     }
     private void requireAuthority(JsonNode s) {
         channel.authorize(s);
-        var ledger = budgets.getObject().requireActive();
+        var account = budgets.getObject();
+        var ledger = account.requireActive();
         if (!ledger.approval().id().equals(s.path("approval").asText())
-            || !mapper.valueToTree(ledger.effectiveLimits()).toString().equals(s.path("limits").toString()))
+            || !mapper.valueToTree(account.workerLimits(ledger.approval())).toString().equals(s.path("limits").toString()))
             throw new SecurityException("WORKER_ALLOCATION_CHANGED");
     }
     public AIExecutionRequest<?> prepareSubmission(GoalExecutionRequest submission) {

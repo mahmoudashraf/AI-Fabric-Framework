@@ -29,6 +29,32 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class RuntimeBudgetTurnScopesTest extends RuntimeBudgetFixture.TestScope {
+    @Test void isolatedTaskNeedsItsOwnApprovedReceiptAndCarriesItOnlyIntoItsChildren() throws Exception {
+        var budgets = new RuntimeBudgetFixture().register();
+        var turns = new RuntimeBudgetTurnScopes(budgets);
+        var auth = identity("customer", "deployment", List.of("task:decide:execute"));
+        assertThatThrownBy(() -> turns.openIsolatedTask(auth, "decide")).isInstanceOf(OrchestrationControlException.class);
+        assertThat(budgets.readCurrent().chatAttempts()).isZero();
+        var binding = budgets.readStore().binding();
+        budgets.topUp(new com.ai.fabric.budget.ProviderBudgetLedger.TopUpCommand(2, "isolated", APPROVAL.id(),
+            binding.storeUuid(), binding.runtimeFingerprint(), APPROVAL.limits(), new Limits(1, 100_000, 1_000_000_000),
+            "staff", "new-approval", "owner", "isolated task"));
+        assertThatThrownBy(() -> turns.openIsolatedTask(chatIdentity(), "decide"))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        try (var task = turns.openIsolatedTask(auth, "decide"); var executor = Executors.newSingleThreadExecutor()) {
+            var receipt = task.chatReceipt().orElseThrow().serverAttemptId();
+            assertThat(turns.capture(OpenAiBudgetInvocation.Operation.CHAT_COMPLETION).taskIngressId()).isEqualTo(receipt);
+            executor.submit(turns.propagateTask(() -> assertThat(turns.capture(OpenAiBudgetInvocation.Operation.EMBEDDING)
+                .taskIngressId()).isEqualTo(receipt))).get(5, TimeUnit.SECONDS);
+        }
+        assertThatThrownBy(() -> turns.openIsolatedTask(auth, "decide")).isInstanceOf(OrchestrationControlException.class);
+        try (var chat = turns.openChat(chatIdentity(), null)) {
+            assertThat(turns.capture(OpenAiBudgetInvocation.Operation.CHAT_COMPLETION).taskIngressId()).isNull();
+        }
+        assertThat(budgets.taskPool().orElseThrow().accounted().chatAttempts()).isEqualTo(1);
+        assertThat(budgets.readCurrent().chatAttempts()).isEqualTo(2);
+    }
+
     @Test
     void durableSegmentsReuseTheAdmittedRootButRecheckCurrentFundingAndIdentity() throws Exception {
         var budgets = new RuntimeBudgetFixture().register();

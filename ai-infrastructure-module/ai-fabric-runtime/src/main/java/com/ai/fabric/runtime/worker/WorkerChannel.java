@@ -73,6 +73,7 @@ final class WorkerChannel {
             || !state.required("snapshotRef").equals(grant.path("snapshotRef"))
             || !state.required("reviewGrantRef").equals(grant.path("reviewGrantRef")))
             throw new ResponseStatusException(FORBIDDEN, "WORKER_REVIEW_NOT_AUTHORIZED");
+        requireMethodMap(state, grant);
         var refs = grant.path("evidenceScope");
         WorkerEvents.refs(state.has("scope") ? state.get("scope") : refs, refs);
         if (refs.isEmpty() || grant.path("expiresAt").asLong() <= Instant.now().toEpochMilli()
@@ -81,6 +82,15 @@ final class WorkerChannel {
             throw new ResponseStatusException(FORBIDDEN, "WORKER_SCOPE_CHANGED");
         return grant;
     }
+    // Compare on every authenticated grant, including retries. Older releases have no map on either side.
+    static void requireMethodMap(JsonNode state, JsonNode grant) {
+        var expected = state.path("workerMethodMapDigest");
+        var actual = grant.path("workerMethodMapDigest");
+        if (expected.isMissingNode() && actual.isMissingNode()) return;
+        if (!expected.isTextual() || !expected.textValue().matches("[a-f0-9]{64}") || !expected.equals(actual))
+            throw new ResponseStatusException(FORBIDDEN, "WORKER_METHOD_MAP_CHANGED");
+    }
+
     void deliver(ObjectNode entry) {
         requireReceipt(entry, post(destination, entry));
     }

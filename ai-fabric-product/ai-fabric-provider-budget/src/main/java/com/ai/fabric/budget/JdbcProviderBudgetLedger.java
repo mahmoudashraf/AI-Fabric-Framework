@@ -68,36 +68,58 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
     }
 
     @Override public ChatReceipt recordChatIngress(String approvalId, Scope scope, UUID serverAttemptId) {
+        return recordIngress(approvalId, scope, serverAttemptId, false);
+    }
+
+    @Override public ChatReceipt recordTaskIngress(String approvalId, Scope scope, UUID serverAttemptId) {
+        return recordIngress(approvalId, scope, serverAttemptId, true);
+    }
+
+    private ChatReceipt recordIngress(String approvalId, Scope scope, UUID serverAttemptId, boolean task) {
         check(approvalId, scope, serverAttemptId);
         return decided(transaction(connection -> {
             Snapshot snapshot = require(connection, approvalId, scope);
             try (var query = connection.prepareStatement("""
-                SELECT ordinal FROM provider_budget_chat_ingress WHERE approval_id = ? AND server_attempt_id = ?
+                SELECT ordinal, task_only FROM provider_budget_chat_ingress WHERE approval_id = ? AND server_attempt_id = ?
                 """)) {
                 bind(query, approvalId, serverAttemptId.toString());
                 try (var rows = query.executeQuery()) {
-                    if (rows.next()) return Decision.value(new ChatReceipt(serverAttemptId, rows.getLong(1), false));
+                    if (rows.next()) {
+                        if (task != rows.getBoolean(2)) throw new BudgetException(ATTEMPT_CONFLICT);
+                        return Decision.value(new ChatReceipt(serverAttemptId, rows.getLong(1), false));
+                    }
                 }
             }
             active(connection, snapshot);
-            if (snapshot.chatAttempts() >= snapshot.effectiveLimits().chatAttempts())
+            if (remaining(connection, snapshot, task).chatAttempts() == 0)
                 return capacityDenied("CHAT_LIMIT");
             long ordinal = checkedAdd(snapshot.chatAttempts(), 1);
-            execute(connection, "INSERT INTO provider_budget_chat_ingress (approval_id, server_attempt_id, ordinal) VALUES (?, ?, ?)",
-                approvalId, serverAttemptId.toString(), ordinal);
+            execute(connection, "INSERT INTO provider_budget_chat_ingress (approval_id, server_attempt_id, ordinal, task_only) VALUES (?, ?, ?, ?)",
+                approvalId, serverAttemptId.toString(), ordinal, task);
+            if (task) execute(connection, "UPDATE provider_budget_task_pool SET starts = starts + 1 WHERE approval_id = ?", approvalId);
             execute(connection, "UPDATE provider_budget_approval SET chat_attempts = ? WHERE approval_id = ?", ordinal, approvalId);
             return Decision.value(new ChatReceipt(serverAttemptId, ordinal, true));
         }));
     }
 
     @Override public ReservationReceipt reserveAttempt(String approvalId, Scope scope, UUID attemptId, Usage upperBound) {
+        return reserve(approvalId, scope, null, attemptId, upperBound);
+    }
+
+    @Override public ReservationReceipt reserveTaskAttempt(String approvalId, Scope scope, UUID taskIngressId, UUID attemptId, Usage upperBound) {
+        check(approvalId, scope, taskIngressId);
+        return reserve(approvalId, scope, taskIngressId, attemptId, upperBound);
+    }
+
+    private ReservationReceipt reserve(String approvalId, Scope scope, UUID ingress, UUID attemptId, Usage upperBound) {
         check(approvalId, scope, attemptId);
         if (upperBound == null) throw new BudgetException(INVALID_REQUEST);
         return decided(transaction(connection -> {
             Snapshot snapshot = require(connection, approvalId, scope);
             Attempt previous = attempt(connection, approvalId, attemptId, false);
             if (previous != null) {
-                if (!previous.upperBound().equals(upperBound)) throw new BudgetException(ATTEMPT_CONFLICT);
+                if (!previous.upperBound().equals(upperBound) || !Objects.equals(ingress, taskIngress(connection, approvalId, attemptId)))
+                    throw new BudgetException(ATTEMPT_CONFLICT);
                 return Decision.value(new ReservationReceipt(previous, false));
             }
             active(connection, snapshot);
@@ -112,14 +134,28 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
             }
             if (next.totalTokens() > snapshot.effectiveLimits().totalTokens()) return capacityDenied("TOKEN_LIMIT");
             if (next.costNanoUsd() > snapshot.effectiveLimits().costNanoUsd()) return capacityDenied("COST_LIMIT");
+            if (ingress != null) {
+                try (var query = connection.prepareStatement(
+                    "SELECT task_only FROM provider_budget_chat_ingress WHERE approval_id = ? AND server_attempt_id = ?")) {
+                    bind(query, approvalId, ingress.toString());
+                    try (var rows = query.executeQuery()) {
+                        if (!rows.next() || !rows.getBoolean(1)) throw new BudgetException(INVALID_REQUEST);
+                    }
+                }
+            }
+            Limits available = remaining(connection, snapshot, ingress != null);
+            if (upperBound.totalTokens() > available.totalTokens()) return capacityDenied("TOKEN_LIMIT");
+            if (upperBound.costNanoUsd() > available.costNanoUsd()) return capacityDenied("COST_LIMIT");
             long attempts;
             try { attempts = checkedAdd(snapshot.providerAttempts(), 1); }
             catch (BudgetException overflow) { return integrityDenied(connection, approvalId, "ARITHMETIC_OVERFLOW", ARITHMETIC_OVERFLOW); }
             execute(connection, """
                 INSERT INTO provider_budget_attempt
-                (approval_id, attempt_id, bound_input_tokens, bound_output_tokens, bound_cost_nano_usd, attempt_state)
-                VALUES (?, ?, ?, ?, ?, 'RESERVED')
-                """, approvalId, attemptId.toString(), upperBound.inputTokens(), upperBound.outputTokens(), upperBound.costNanoUsd());
+                (approval_id, attempt_id, bound_input_tokens, bound_output_tokens, bound_cost_nano_usd, attempt_state, task_ingress_id)
+                VALUES (?, ?, ?, ?, ?, 'RESERVED', ?)
+                """, approvalId, attemptId.toString(), upperBound.inputTokens(), upperBound.outputTokens(), upperBound.costNanoUsd(),
+                ingress == null ? null : ingress.toString());
+            if (ingress != null) adjustTaskUsage(connection, approvalId, upperBound.totalTokens(), upperBound.costNanoUsd());
             execute(connection, """
                 UPDATE provider_budget_approval SET provider_attempts = ?, accounted_input_tokens = ?,
                     accounted_output_tokens = ?, accounted_cost_nano_usd = ? WHERE approval_id = ?
@@ -152,6 +188,9 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
             Usage next = new Usage(replace(snapshot.accountedUsage().inputTokens(), previous.upperBound().inputTokens(), settledUsage.inputTokens()),
                 replace(snapshot.accountedUsage().outputTokens(), previous.upperBound().outputTokens(), settledUsage.outputTokens()),
                 replace(snapshot.accountedUsage().costNanoUsd(), previous.upperBound().costNanoUsd(), settledUsage.costNanoUsd()));
+            if (taskIngress(connection, approvalId, attemptId) != null)
+                adjustTaskUsage(connection, approvalId, settledUsage.totalTokens() - previous.upperBound().totalTokens(),
+                    settledUsage.costNanoUsd() - previous.upperBound().costNanoUsd());
             execute(connection, """
                 UPDATE provider_budget_attempt SET attempt_state = 'SETTLED', actual_input_tokens = ?, actual_output_tokens = ?,
                     actual_cost_nano_usd = ?, evidence_reference = ? WHERE approval_id = ? AND attempt_id = ?
@@ -214,7 +253,8 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
             sameApproval(snapshot, original);
             TopUpReceipt previous = topUp(connection, command.topUpId(), snapshot);
             if (previous != null) {
-                if (!previous.storeUuid().equals(command.storeUuid()) || !previous.runtimeFingerprint().equals(command.runtimeFingerprint())
+                if (previous.schemaVersion() != command.schemaVersion()
+                    || !previous.storeUuid().equals(command.storeUuid()) || !previous.runtimeFingerprint().equals(command.runtimeFingerprint())
                     || !previous.previousEffectiveLimits().equals(command.expectedEffectiveLimits())
                     || !previous.additionalLimits().equals(command.additionalLimits()) || !previous.authorizedBy().equals(command.authorizedBy())
                     || !previous.approvalEvidenceRef().equals(command.approvalEvidenceRef()) || !previous.payerRef().equals(command.payerRef())
@@ -224,21 +264,29 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
             active(connection, snapshot);
             if (!snapshot.effectiveLimits().equals(command.expectedEffectiveLimits())) throw new BudgetException(TOP_UP_LIMITS_CHANGED);
             Limits next = addLimits(snapshot.effectiveLimits(), command.additionalLimits());
+            var pool = taskPool(connection, original.id());
             Instant now = clock.instant();
             try {
                 execute(connection, """
                     INSERT INTO provider_budget_top_up
                     (top_up_id,approval_id,store_uuid,runtime_fingerprint,previous_chat,previous_tokens,previous_cost,
                      additional_chat,additional_tokens,additional_cost,authorized_by,approval_evidence_ref,payer_ref,
-                     reason_sha256,authorized_second,authorized_nano) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                     reason_sha256,authorized_second,authorized_nano,task_only) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """, command.topUpId(), original.id(), command.storeUuid().toString(), command.runtimeFingerprint(),
                     snapshot.effectiveLimits().chatAttempts(), snapshot.effectiveLimits().totalTokens(), snapshot.effectiveLimits().costNanoUsd(),
                     command.additionalLimits().chatAttempts(), command.additionalLimits().totalTokens(), command.additionalLimits().costNanoUsd(),
                     command.authorizedBy(), command.approvalEvidenceRef(), command.payerRef(), reasonDigest(command.reason()),
-                    now.getEpochSecond(), now.getNano());
+                    now.getEpochSecond(), now.getNano(), command.schemaVersion() == TASK_ONLY_TOP_UP);
             } catch (SQLException collision) {
                 if ("23505".equals(collision.getSQLState())) throw new BudgetException(TOP_UP_CONFLICT);
                 throw collision;
+            }
+            if (command.schemaVersion() == TASK_ONLY_TOP_UP) {
+                var limits = pool == null ? command.additionalLimits() : addLimits(pool.limits(), command.additionalLimits());
+                execute(connection, pool == null
+                    ? "INSERT INTO provider_budget_task_pool (max_starts,max_tokens,max_cost,approval_id) VALUES (?,?,?,?)"
+                    : "UPDATE provider_budget_task_pool SET max_starts=?,max_tokens=?,max_cost=? WHERE approval_id=?",
+                    limits.chatAttempts(), limits.totalTokens(), limits.costNanoUsd(), original.id());
             }
             execute(connection, "UPDATE provider_budget_approval SET max_chat_attempts=?,max_total_tokens=?,max_cost_nano_usd=? WHERE approval_id=?",
                 next.chatAttempts(), next.totalTokens(), next.costNanoUsd(), original.id());
@@ -259,7 +307,7 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
                 if (!snapshot.approval().id().equals(rows.getString("approval_id"))) throw new BudgetException(TOP_UP_CONFLICT);
                 Limits before = new Limits(rows.getLong("previous_chat"), rows.getLong("previous_tokens"), rows.getLong("previous_cost"));
                 Limits addition = new Limits(rows.getLong("additional_chat"), rows.getLong("additional_tokens"), rows.getLong("additional_cost"));
-                return new TopUpReceipt(1, id, snapshot.approval().id(), snapshot.approval().scope(),
+                return new TopUpReceipt(rows.getBoolean("task_only") ? TASK_ONLY_TOP_UP : 1, id, snapshot.approval().id(), snapshot.approval().scope(),
                     UUID.fromString(rows.getString("store_uuid")), rows.getString("runtime_fingerprint"), before, addition, addLimits(before, addition),
                     rows.getString("authorized_by"), rows.getString("approval_evidence_ref"), rows.getString("payer_ref"), rows.getString("reason_sha256"),
                     Instant.ofEpochSecond(rows.getLong("authorized_second"), rows.getInt("authorized_nano")));
@@ -349,6 +397,82 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
                     Instant.ofEpochSecond(rows.getLong("authorized_second"), rows.getInt("authorized_nano")));
             }
         }
+    }
+
+    @Override public Limits generalLimits(String approvalId, Scope scope) {
+        check(approvalId, scope, new UUID(0, 0));
+        return transaction(connection -> {
+            var snapshot = require(connection, approvalId, scope);
+            active(connection, snapshot);
+            var pool = taskPool(connection, approvalId);
+            return pool == null ? snapshot.effectiveLimits() : subtract(snapshot.effectiveLimits(), pool.limits());
+        });
+    }
+
+    @Override public Optional<TaskPool> readTaskPool(String approvalId, Scope scope) {
+        check(approvalId, scope, new UUID(0, 0));
+        return transaction(connection -> {
+            require(connection, approvalId, scope);
+            return Optional.ofNullable(taskPool(connection, approvalId));
+        });
+    }
+
+    // The approval row is locked first for every operation. An unsettled hold belongs to both
+    // the aggregate and its original pool; only settlement of that exact attempt releases it.
+    private static Limits remaining(Connection connection, Snapshot snapshot, boolean task) throws SQLException {
+        var usage = snapshot.accountedUsage();
+        var total = subtract(snapshot.effectiveLimits(), new Limits(snapshot.chatAttempts(), usage.totalTokens(), usage.costNanoUsd()));
+        var pool = taskPool(connection, snapshot.approval().id());
+        if (pool == null) return task ? new Limits(0, 0, 0) : total;
+        var taskBalance = subtract(pool.limits(), pool.accounted());
+        var originalBalance = subtract(total, taskBalance);
+        return task ? taskBalance : originalBalance;
+    }
+
+    private static Limits subtract(Limits limit, Limits used) {
+        if (used.chatAttempts() > limit.chatAttempts() || used.totalTokens() > limit.totalTokens()
+            || used.costNanoUsd() > limit.costNanoUsd()) throw new BudgetException(STORAGE_UNAVAILABLE);
+        return new Limits(limit.chatAttempts() - used.chatAttempts(), limit.totalTokens() - used.totalTokens(),
+            limit.costNanoUsd() - used.costNanoUsd());
+    }
+
+    private static TaskPool taskPool(Connection connection, String id) throws SQLException {
+        // A missing or partially restored task row must never become spendable general capacity.
+        try (var query = connection.prepareStatement("""
+            SELECT p.*, approved.*
+              FROM (SELECT SUM(additional_chat) AS granted_starts, SUM(additional_tokens) AS granted_tokens,
+                           SUM(additional_cost) AS granted_cost
+                      FROM provider_budget_top_up WHERE approval_id = ? AND task_only = TRUE) approved
+              LEFT JOIN provider_budget_task_pool p ON p.approval_id = ?
+            """)) {
+            bind(query, id, id);
+            try (var rows = query.executeQuery()) {
+                if (!rows.next() || rows.getLong("max_starts") != rows.getLong("granted_starts")
+                    || rows.getLong("max_tokens") != rows.getLong("granted_tokens")
+                    || rows.getLong("max_cost") != rows.getLong("granted_cost")) throw new BudgetException(STORAGE_UNAVAILABLE);
+                if (rows.getString("approval_id") == null) return null;
+                return new TaskPool(new Limits(rows.getLong("max_starts"), rows.getLong("max_tokens"), rows.getLong("max_cost")),
+                    new Limits(rows.getLong("starts"), rows.getLong("accounted_tokens"), rows.getLong("accounted_cost")));
+            }
+        }
+    }
+
+    private static UUID taskIngress(Connection connection, String id, UUID attempt) throws SQLException {
+        try (var query = connection.prepareStatement("SELECT task_ingress_id FROM provider_budget_attempt WHERE approval_id = ? AND attempt_id = ?")) {
+            bind(query, id, attempt.toString());
+            try (var rows = query.executeQuery()) {
+                if (!rows.next()) throw new BudgetException(STORAGE_UNAVAILABLE);
+                String ingress = rows.getString(1);
+                return ingress == null ? null : UUID.fromString(ingress);
+            }
+        }
+    }
+
+    private static void adjustTaskUsage(Connection connection, String id, long tokens, long cost) throws SQLException {
+        execute(connection, """
+            UPDATE provider_budget_task_pool SET accounted_tokens = accounted_tokens + ?, accounted_cost = accounted_cost + ?
+            WHERE approval_id = ?
+            """, tokens, cost, id);
     }
 
     private static String reasonDigest(String reason) {

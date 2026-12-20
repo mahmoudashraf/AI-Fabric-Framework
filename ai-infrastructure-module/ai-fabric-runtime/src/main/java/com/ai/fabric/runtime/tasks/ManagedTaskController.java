@@ -33,8 +33,9 @@ public final class ManagedTaskController {
     @PostMapping("/{taskCode}/execute")
     public ResponseEntity<ManagedTaskResponse> execute(@PathVariable String taskCode,
         @RequestBody ManagedTaskRequest body, HttpServletRequest request) {
-        var caller = auth.resolveVerifiedPrivateContext(request, "managed tasks");
+        var caller = auth.resolveTaskExecution(request, taskCode);
         tasks.requireAppliedVersion(request.getHeader("If-Match"), caller, taskCode, "execute");
+        if (auth.dedicatedTask(taskCode)) tasks.requireIsolatedTask(taskCode);
         return tasks.execute(taskCode, body, caller);
     }
 

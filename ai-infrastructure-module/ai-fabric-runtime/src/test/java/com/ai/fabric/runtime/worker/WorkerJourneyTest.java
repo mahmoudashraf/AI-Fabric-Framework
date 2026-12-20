@@ -70,6 +70,20 @@ class WorkerJourneyTest {
         return result;
     }
 
+    @Test void authorizationMustPinTheSameReviewedMethodsOnBothSides() {
+        var state = mapper.createObjectNode();
+        var grant = mapper.createObjectNode();
+        WorkerChannel.requireMethodMap(state, grant);
+        state.put("workerMethodMapDigest", "a".repeat(64));
+        assertThatThrownBy(() -> WorkerChannel.requireMethodMap(state, grant)).isInstanceOf(ResponseStatusException.class);
+        grant.put("workerMethodMapDigest", "a".repeat(64));
+        WorkerChannel.requireMethodMap(state, grant);
+        grant.put("workerMethodMapDigest", "b".repeat(64));
+        assertThatThrownBy(() -> WorkerChannel.requireMethodMap(state, grant)).isInstanceOf(ResponseStatusException.class);
+        state.remove("workerMethodMapDigest");
+        assertThatThrownBy(() -> WorkerChannel.requireMethodMap(state, grant)).isInstanceOf(ResponseStatusException.class);
+    }
+
     private WorkerRuntime open() {
         var env = new MockEnvironment().withProperty("AI_FABRIC_RUNTIME_TENANT_ID","tenant")
             .withProperty("AI_FABRIC_RUNTIME_CUSTOMER_ID","customer").withProperty("AI_FABRIC_RUNTIME_DEPLOYMENT_ID","deployment")
@@ -137,6 +151,7 @@ class WorkerJourneyTest {
         var approval = new Approval("test",scope,limits,deadline);
         when(budget.scope()).thenReturn(scope);
         when(budget.requireActive()).thenReturn(new Snapshot(approval,0,0,new Usage(0,0,0),false,null,limits));
+        when(budget.workerLimits(approval)).thenReturn(limits);
         when(budget.recordVerifiedWorkerIngress(owner)).thenReturn(new ChatReceipt(UUID.randomUUID(),1,true));
         when(records.supportsExternalGoals()).thenReturn(true);
         when(records.findById("run")).thenReturn(Optional.of(record));

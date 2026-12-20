@@ -19,6 +19,19 @@ public class SpecialistAssistanceConfiguration {
         ManagedTasksBundle tasks, com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle workflows) {
         var official = new DefaultSpecialistManifestLoader(mapper);
         if (!bundle.enabled() && !tasks.enabled() && !workflows.enabled()) return official;
+        if (tasks.enabled() && workflows.externalWorker()) {
+            var root = workflows.workerProfile();
+            var reserved = root.allowedActions();
+            for (var task : tasks.tasks()) {
+                if (task.specialistRef().equals(root.specialist().toString())
+                    || task.requiredScopes().contains("specialist:" + root.specialist())
+                    || !java.util.Collections.disjoint(task.readActions(), reserved)
+                    || !java.util.Collections.disjoint(task.writeActions(), reserved)
+                    || reserved.stream().anyMatch(action -> task.requiredScopes().contains("action:" + action))) {
+                    throw new IllegalStateException("Managed tasks cannot invoke the external worker or its reserved commands.");
+                }
+            }
+        }
         return properties -> {
             try {
                 var locations = new ArrayList<>(properties.getLocations());

@@ -16,6 +16,7 @@ public class WorkflowAssistanceStatus implements HealthIndicator {
     public interface WorkerReadiness {
         boolean ready(WorkflowAssistanceBundle bundle);
         default Map<String,Object> drainStatus() { return Map.of(); }
+        default String methodMapDigest() { return ""; }
     }
     private final WorkflowAssistanceBundle bundle;
     private final ObjectProvider<ConversationTeamGuard> teams;
@@ -53,7 +54,10 @@ public class WorkflowAssistanceStatus implements HealthIndicator {
             result.put(business ? "teamBound" : "workerBound", bound);
             if (!business && workers.getIfUnique() != null) {
                 var host = workers.getIfUnique().hosts().getIfUnique();
-                if (host != null) result.put("workerDrain", host.drainStatus());
+                if (host != null) {
+                    result.put("workerDrain", host.drainStatus());
+                    if (!host.methodMapDigest().isEmpty()) result.put("workerMethodMapDigest", host.methodMapDigest());
+                }
             }
             result.put("ready", bound);
             result.put("autonomousEnabled", bound);

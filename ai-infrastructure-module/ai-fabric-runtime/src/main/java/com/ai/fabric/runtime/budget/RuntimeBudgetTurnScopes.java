@@ -63,6 +63,22 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
         }
     }
 
+    /** Only for a task co-hosted with a worker. The receipt is minted here, never accepted from the client. */
+    public Turn openIsolatedTask(RuntimeResolvedIdentity verifiedIdentity, String taskCode) {
+        requireNoScope();
+        try {
+            var receipt = budgets.recordVerifiedTaskIngress(verifiedIdentity, taskCode, true);
+            var turn = new Turn(receipt, null, new AtomicReference<>(), new CompletionObservations(), true,
+                Objects.requireNonNull(receipt.serverAttemptId()));
+            current.set(turn);
+            return turn;
+        } catch (BudgetException denied) {
+            throw control(denied);
+        } catch (RuntimeBudgetBindingException denied) {
+            throw control(denied);
+        }
+    }
+
     public Turn openSuggestions(RuntimeResolvedIdentity verifiedIdentity) {
         requireNoScope();
         try {
@@ -108,7 +124,7 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
             throw new IllegalArgumentException("RUNTIME_BUDGET_GOAL_AUTHORITY_REQUIRED");
         try {
             budgets.requireActive();
-            Turn turn = new Turn(rootReceipt, guard, new AtomicReference<>(), new CompletionObservations(), true);
+            Turn turn = new Turn(rootReceipt, guard, new AtomicReference<>(), new CompletionObservations(), true, null);
             current.set(turn);
             return turn;
         }
@@ -130,7 +146,7 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
             throw new OpenAiBudgetException(OpenAiBudgetException.Code.UNSUPPORTED_REQUEST);
         }
         Turn turn = current.get();
-        if (turn != null) return new OpenAiBudgetInvocation(UUID.randomUUID(), turn::observeFailure, turn.observations::add);
+        if (turn != null) return new OpenAiBudgetInvocation(UUID.randomUUID(), turn::observeFailure, turn.observations::add, turn.taskIngressId);
         EmbeddingWork work = indexing.get();
         if (work != null && operation == OpenAiBudgetInvocation.Operation.EMBEDDING) {
             return new OpenAiBudgetInvocation(UUID.randomUUID(), work::observeFailure);
@@ -195,7 +211,7 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
         if (parent == null) return task;
         return () -> {
             requireNoScope();
-            Turn child = new Turn(parent.receipt, parent.delegate, parent.interruption, parent.observations, parent.stopAfterDenial);
+            Turn child = new Turn(parent.receipt, parent.delegate, parent.interruption, parent.observations, parent.stopAfterDenial, parent.taskIngressId);
             current.set(child);
             try (child) {
                 try {
@@ -269,18 +285,20 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
     public final class Turn implements OrchestrationTurnGuard, AutoCloseable {
         private final Thread owner = Thread.currentThread();
         private final ChatReceipt receipt;
+        private final UUID taskIngressId;
         private final OrchestrationTurnGuard delegate;
         private final AtomicReference<BudgetInterruption> interruption;
         private final boolean stopAfterDenial;
         private final CompletionObservations observations;
 
         private Turn(ChatReceipt receipt, OrchestrationTurnGuard delegate) {
-            this(receipt, delegate, new AtomicReference<>(), new CompletionObservations(), false);
+            this(receipt, delegate, new AtomicReference<>(), new CompletionObservations(), false, null);
         }
 
         private Turn(ChatReceipt receipt, OrchestrationTurnGuard delegate, AtomicReference<BudgetInterruption> interruption,
-                     CompletionObservations observations, boolean stopAfterDenial) {
+                     CompletionObservations observations, boolean stopAfterDenial, UUID taskIngressId) {
             this.receipt = receipt;
+            this.taskIngressId = taskIngressId;
             this.delegate = delegate;
             this.interruption = interruption;
             this.observations = observations;

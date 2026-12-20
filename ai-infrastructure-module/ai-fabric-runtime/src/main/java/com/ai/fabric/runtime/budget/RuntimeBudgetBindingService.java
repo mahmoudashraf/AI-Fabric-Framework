@@ -280,9 +280,13 @@ public final class RuntimeBudgetBindingService {
 
     /** A managed task consumes one existing request allowance, with no unrelated chat grant. */
     public ChatReceipt recordVerifiedTaskIngress(RuntimeResolvedIdentity identity, String taskCode) {
+        return recordVerifiedTaskIngress(identity, taskCode, false);
+    }
+
+    ChatReceipt recordVerifiedTaskIngress(RuntimeResolvedIdentity identity, String taskCode, boolean separatePool) {
         if (taskCode == null || taskCode.length() > 40 || !taskCode.matches("[a-z][a-z0-9]*(?:-[a-z0-9]+)*"))
             throw new IllegalArgumentException("A stable managed task code is required.");
-        return recordVerifiedInteractiveIngress(identity, "task:" + taskCode + ":execute");
+        return recordVerifiedInteractiveIngress(identity, "task:" + taskCode + ":execute", separatePool);
     }
 
     /** Queries and suggestions share the allocation's nonrefundable interactive-request ceiling. */
@@ -304,14 +308,30 @@ public final class RuntimeBudgetBindingService {
     }
 
     private ChatReceipt recordVerifiedInteractiveIngress(RuntimeResolvedIdentity identity, String requiredScope) {
+        return recordVerifiedInteractiveIngress(identity, requiredScope, false);
+    }
+
+    private ChatReceipt recordVerifiedInteractiveIngress(RuntimeResolvedIdentity identity, String requiredScope, boolean separatePool) {
         RuntimeAuthContext auth = requireVerifiedDeployment(identity);
         if (auth.getGrantedScopes() == null || !auth.getGrantedScopes().contains(requiredScope)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "RUNTIME_BUDGET_INTERACTIVE_SCOPE_REQUIRED");
         }
         Approval expected = approval();
-        ChatReceipt receipt = ledger.recordChatIngress(expected.id(), expected.scope(), UUID.randomUUID());
+        ChatReceipt receipt = separatePool
+            ? ledger.recordTaskIngress(expected.id(), expected.scope(), UUID.randomUUID())
+            : ledger.recordChatIngress(expected.id(), expected.scope(), UUID.randomUUID());
         if (receipt == null || !receipt.newlyCounted()) throw failure(STORAGE_UNAVAILABLE);
         return receipt;
+    }
+
+    public Optional<ProviderBudgetLedger.TaskPool> taskPool() {
+        var store = readCurrent();
+        return ledger.readTaskPool(store.approval().id(), configuration.scope());
+    }
+
+    public ProviderBudgetLedger.Limits workerLimits(Approval approval) {
+        if (!configuration.scope().equals(approval.scope())) throw failure(ALLOCATION_SCOPE_MISMATCH);
+        return ledger.generalLimits(approval.id(), configuration.scope());
     }
 
     public RuntimeAuthContext requireVerifiedDeployment(RuntimeResolvedIdentity identity) {

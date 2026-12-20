@@ -47,6 +47,9 @@ public class RuntimeAdminOverviewController {
     private com.ai.fabric.runtime.tasks.ManagedTaskService managedTasks;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ai.fabric.runtime.auth.RuntimeRequestAuthResolver taskAuth;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
     private com.ai.fabric.runtime.workflow.WorkflowAssistanceStatus workflowAssistance;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -215,6 +218,10 @@ public class RuntimeAdminOverviewController {
         body.put("managedTasks", managedTasks == null
             ? Map.of("contractVersion", "LOOMAI_MANAGED_TASKS_V1", "enabled", false, "ready", true, "tasks", List.of())
             : managedTasks.status());
+        if (taskAuth != null) {
+            String identity = taskAuth.taskClientFingerprint();
+            if (identity != null && !identity.isEmpty()) body.put("taskClientFingerprint", identity);
+        }
         body.put("runtimeMigrations", runtimeMigrationDiagnostics(flywayProvider.getIfAvailable()));
         body.put("productSourceCommit", blankToUnknown(productSourceCommit));
         body.put("productBuildTime", blankToUnknown(productBuildTime));
@@ -360,6 +367,7 @@ public class RuntimeAdminOverviewController {
             case "provider-budget-accounting" -> "provider-budget-accounting-v1";
             case "provider-budget-validity-extensions" -> "provider-budget-validity-extensions-v1";
             case "provider-budget-top-ups" -> "provider-budget-top-ups-v1";
+            case "provider-budget-task-pool" -> "provider-budget-task-pool-v1";
             case "provider-budget-pricing-amendment" -> "provider-pricing-amendment-v30";
             case "reranking-budget-binding" -> "reranking-budget-binding-v1";
             default -> slug + "-v" + version.trim();
