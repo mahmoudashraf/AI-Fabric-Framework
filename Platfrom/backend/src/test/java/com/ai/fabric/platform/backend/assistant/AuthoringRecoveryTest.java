@@ -102,15 +102,16 @@ class AuthoringRecoveryTest {
             new ProductionRecoveryReview.Result(pin.release(),"f",worker.getId(),"authoring",false));
         when(handles.findByTargetProfileIdOrderByUpdatedAtDesc(target.getId())).thenReturn(java.util.List.of(old));
         when(connections.requireConnection(worker)).thenReturn(new CoolifyConnection(null,null,mock(CoolifyTargetProfileConfig.class)));
-        var adoption = new AuthoringStandbyAdoption(old.getId(),jdbc,handles,targets,brains,releases,connections,audit,mapper);
+        var adoption = new AuthoringStandbyAdoption(old.getId(),jdbc,handles,targets,brains,releases,connections,audit,mapper,
+            null,null,null);
         var budget = mapper.createObjectNode().put("storeUuid",pin.store());
-        assertThatThrownBy(() -> adoption.commit(pin,worker.getId(),url,budget,runtime,reviews))
+        assertThatThrownBy(() -> adoption.commit(pin,worker.getId(),url,budget,runtime,reviews,null))
             .isInstanceOf(ResponseStatusException.class);
         verify(handles,never()).saveAndFlush(any());
         assertThat(old.getStatus()).isEqualTo("ACTIVE");
         when(jdbc.queryForObject(anyString(),eq(Boolean.class),eq(target.getId()),eq(AuthoringRecovery.BRAIN),
             eq(AuthoringRecovery.BRAIN),eq(pin.release()))).thenReturn(true);
-        var proof = adoption.commit(pin,worker.getId(),url,budget,runtime,reviews);
+        var proof = adoption.commit(pin,worker.getId(),url,budget,runtime,reviews,null);
         assertThat(proof.get("state")).isEqualTo("AUTHORING_REPLACEMENT_BOUND");
         assertThat(target.getCredentialRefId()).isEqualTo("new-ref");
         assertThat(old.getStatus()).isEqualTo("SUPERSEDED");
@@ -215,6 +216,57 @@ class AuthoringRecoveryTest {
         assertThatThrownBy(() -> AuthoringRecovery.requireApp("app",app,target,"runtime","sha256:image"))
             .isInstanceOf(ResponseStatusException.class);
     }
+
+    @Test void aPreviewAloneCannotApproveAnotherReleaseOrExtendItsLimits() {
+        var image = new AuthoringRecovery.PreviewImage(pin.release(),pin.app(),"worker","old","artifact","new","revision","build");
+        var review = new AuthoringRecovery.ReleaseApproval(image,"rel-cafe0123",400,20,12000,100,500);
+        var now = Instant.ofEpochSecond(300);
+        var budget = mapper.createObjectNode().put("effectiveExpiresAt",Instant.ofEpochSecond(500).toString());
+        budget.putObject("effectiveLimits").put("chatAttempts",20).put("totalTokens",12000).put("costNanoUsd",100);
+        review.check(image,review.release(),budget,now);
+        assertThatThrownBy(()->review.check(null,review.release(),budget,now)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(()->review.check(image,pin.release(),budget,now)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(()->review.check(image,review.release(),budget,Instant.ofEpochSecond(400)))
+            .isInstanceOf(ResponseStatusException.class);
+        for(String name:java.util.List.of("chatAttempts","totalTokens","costNanoUsd")) {
+            var changed=budget.deepCopy();
+            ((ObjectNode)changed.get("effectiveLimits")).put(name,99999);
+            assertThatThrownBy(()->review.check(image,review.release(),changed,now)).isInstanceOf(ResponseStatusException.class);
+        }
+        budget.put("effectiveExpiresAt",Instant.ofEpochSecond(501).toString());
+        assertThatThrownBy(()->review.check(image,review.release(),budget,now)).isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test void softwareReplacementFreezesItsOwnSnapshotWithoutModifyingSource() {
+        var authority=mock(com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService.class);
+        var candidates=mock(com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthoritySnapshotRepository.class);
+        var repo=mock(DeploymentReleaseRepository.class);
+        var adoption=new AuthoringStandbyAdoption("old",null,null,null,null,repo,null,null,mapper,authority,candidates,null);
+        var source=new DeploymentReleaseEntity();
+        source.setId(pin.release()); source.setDeploymentVersionId("v"); source.setSourceArtifactId("original");
+        source.setRuntimeAuthorityFingerprint("fingerprint"); source.setRuntimeAuthoritySnapshotId("oldSnapshot");
+        var image = new AuthoringRecovery.PreviewImage(pin.release(),pin.app(),"worker","old","artifact","new","revision","build");
+        var review = new AuthoringRecovery.ReleaseApproval(image,"rel-cafe0123",400,20,12000,100,500);
+        assertThatThrownBy(()->adoption.prepareSoftwareRelease(source,review,Instant.now())).isInstanceOf(ResponseStatusException.class);
+        verify(repo,never()).saveAndFlush(any());
+        var candidate=new com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthoritySnapshotEntity();
+        candidate.setId("candidate");
+        when(candidates.findByDeploymentIdAndTargetProfileIdAndVersionIdAndFingerprintAndReleaseIdIsNull(
+            AuthoringRecovery.BRAIN,AuthoringRecovery.TARGET,"v","fingerprint")).thenReturn(java.util.List.of(candidate));
+        when(authority.freezeRelease(AuthoringRecovery.BRAIN,AuthoringRecovery.TARGET,review.release(),"candidate","fingerprint"))
+            .thenReturn(new com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthorityBinding.Snapshot(
+                "newSnapshot",review.release(),"fingerprint",null));
+        var copy=adoption.prepareSoftwareRelease(source,review,Instant.now());
+        assertThat(copy.getRuntimeAuthoritySnapshotId()).isEqualTo("newSnapshot");
+        assertThat(copy.getSourceArtifactId()).isEqualTo("artifact");
+        assertThat(copy.getStatus()).isEqualTo("VERIFYING");
+        assertThat(copy.getVerificationRunId()).isNull();
+        assertThat(source.getSourceArtifactId()).isEqualTo("original");
+        assertThat(source.getRuntimeAuthoritySnapshotId()).isEqualTo("oldSnapshot");
+        when(repo.existsById(review.release())).thenReturn(true);
+        assertThatThrownBy(()->adoption.prepareSoftwareRelease(source,review,Instant.now())).isInstanceOf(ResponseStatusException.class);
+    }
+
 
     @Test void rejectsAnyLedgerDriftOrWrongPublishedWorkflow() {
         ObjectNode info = mapper.createObjectNode().put("success",true)

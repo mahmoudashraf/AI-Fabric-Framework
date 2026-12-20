@@ -26,6 +26,9 @@ import static com.ai.fabric.platform.backend.deployment.model.PreservedExternalB
 @Service
 @ConditionalOnProperty(name="platform.recovery.authoring-enabled", havingValue="true")
 class AuthoringStandbyAdoption {
+    private final com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService authority;
+    private final com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthoritySnapshotRepository snapshots;
+    private final DeploymentVerificationRunRepository verifications;
     private final String expectedHandle;
     private final JdbcTemplate jdbc;
     private final DeploymentProviderResourceHandleRepository handles;
@@ -39,7 +42,13 @@ class AuthoringStandbyAdoption {
     AuthoringStandbyAdoption(@Value("${platform.recovery.authoring-retire-handle:}") String expectedHandle,
             JdbcTemplate jdbc, DeploymentProviderResourceHandleRepository handles, DeploymentTargetProfileRepository targets,
             DeploymentRepository brains, DeploymentReleaseRepository releases, CoolifyTargetProfileResolver connections,
-            PlatformAuditService audit, ObjectMapper mapper) {
+            PlatformAuditService audit, ObjectMapper mapper,
+            com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService authority,
+            com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthoritySnapshotRepository snapshots,
+            DeploymentVerificationRunRepository verifications) {
+        this.authority = authority;
+        this.snapshots = snapshots;
+        this.verifications = verifications;
         this.expectedHandle = expectedHandle;
         this.jdbc = jdbc;
         this.handles = handles;
@@ -70,7 +79,8 @@ class AuthoringStandbyAdoption {
 
     @Transactional
     public Map<String,String> commit(Pin pin, String workerId, String url, JsonNode budget,
-                                    ManagedAssistantRuntime runtime, ProductionRecoveryReview reviews) {
+                                    ManagedAssistantRuntime runtime, ProductionRecoveryReview reviews,
+                                    ReleaseApproval patch) {
         require(!expectedHandle.isBlank());
         var brain = brains.findByIdForUpdate(BRAIN).orElseThrow();
         var release = releases.findByIdForUpdate(pin.release()).orElseThrow();
@@ -109,6 +119,7 @@ class AuthoringStandbyAdoption {
               and (select id from platform_deployment_releases where deployment_id=? order by created_at desc limit 1)=?
             """, Boolean.class,TARGET,BRAIN,BRAIN,pin.release())));
         Instant now = Instant.now();
+        var installed = patch==null ? release : prepareSoftwareRelease(release,patch,now);
         var replacement = new DeploymentProviderResourceHandleEntity();
         replacement.setId("asst-" + UUID.randomUUID());
         replacement.setDeploymentId(BRAIN);
@@ -120,7 +131,7 @@ class AuthoringStandbyAdoption {
         replacement.setProviderProjectUuid(config.projectUuid());
         replacement.setProviderEnvironmentUuid(config.environmentUuid());
         replacement.setFqdn(url);
-        replacement.setReleaseId(pin.release());
+        replacement.setReleaseId(installed.getId());
         replacement.setStatus("ACTIVE");
         replacement.setCreatedAt(now);
         replacement.setUpdatedAt(now);
@@ -143,15 +154,93 @@ class AuthoringStandbyAdoption {
         targets.saveAndFlush(target);
         details.put("applicationId",pin.app()).put("budgetStoreUuid",pin.store())
             .put("providerResourceHandleId",replacement.getId());
-        release.setProviderResourceHandleId(replacement.getId());
-        release.setProvisioningDetailsJson(details.toString());
-        release.setUpdatedAt(now);
-        releases.saveAndFlush(release);
-        runtime.requireInstalled(brain,release);
-        audit.record("AUTHORING_REPLACEMENT_BOUND","DEPLOYMENT_RELEASE",pin.release(),
+        installed.setProviderResourceHandleId(replacement.getId());
+        if (patch!=null) {
+            require(Instant.now().getEpochSecond()<patch.until());
+            details.put("previousRelease",release.getId()).put("reviewedDigest",patch.image().digest())
+                .put("sourceArtifactId",patch.image().artifact());
+            installed.setProvisioningDetailsJson(details.toString());
+            releases.saveAndFlush(installed);
+            // Verify with the new release's authority in this transaction; worker readback cannot see it until commit.
+            var headers=authority.issueSystemHeaders(BRAIN,TARGET,installed.getId(),installed.getRuntimeAuthorityFingerprint(),
+                "platform-release-verification","release-verification-"+installed.getId(),
+                com.ai.fabric.platform.backend.security.RuntimePrivateAccessSupport.adminReadScopes(),java.time.Duration.ofMinutes(2));
+            var observed=runtime.read("/api/admin/provider-budget",headers);
+            requireReadback(pin,version,reviewed.framework(),runtime.read("/api/admin/overview",headers),observed);
+            patch.check(patch.image(),installed.getId(),observed,Instant.now());
+            require(budget.equals(observed));
+            recordVerification(installed,patch,now);
+        }
+        installed.setProvisioningDetailsJson(details.toString());
+        installed.setUpdatedAt(now);
+        releases.saveAndFlush(installed);
+        runtime.requireInstalled(brain,installed);
+        audit.record("AUTHORING_REPLACEMENT_BOUND","DEPLOYMENT_RELEASE",installed.getId(),
             Map.of("priorHandle",expectedHandle,"newHandle",replacement.getId(),"worker",workerId,
-                "workflow",pin.workflow(),"replacementModel",MODEL));
-        return Map.of("state","AUTHORING_REPLACEMENT_BOUND","release",pin.release());
+                "workflow",pin.workflow(),"replacementModel",MODEL,"sourceRelease",pin.release()));
+        return Map.of("state","AUTHORING_REPLACEMENT_BOUND","release",installed.getId());
+    }
+
+    // Freeze the existing candidate, never synthesize permissions or reuse a release snapshot.
+    DeploymentReleaseEntity prepareSoftwareRelease(DeploymentReleaseEntity original, ReleaseApproval approval, Instant now) {
+        require(original.getId().equals(approval.image().release())
+            && !original.getId().equals(approval.release()) && !releases.existsById(approval.release())
+            && original.getRuntimeAuthorityFingerprint()!=null && original.getRuntimeAuthoritySnapshotId()!=null
+            && original.getDocumentBindingSnapshotJson()==null && original.getDocumentBindingFingerprint()==null
+            && original.getAiStateStorageSnapshotJson()==null && original.getAiStateStorageFingerprint()==null
+            && original.getPromotionCandidateJson()==null && original.getPromotionCandidateFingerprint()==null
+            && original.getRuntimeGenerationTransitionState()==null && original.getRuntimeGenerationTransitionJson()==null
+            && original.getRuntimeGenerationTransitionFingerprint()==null);
+        String fingerprint=original.getRuntimeAuthorityFingerprint();
+        String version=original.getDeploymentVersionId();
+        var candidates=snapshots.findByDeploymentIdAndTargetProfileIdAndVersionIdAndFingerprintAndReleaseIdIsNull(
+            BRAIN,TARGET,version,fingerprint);
+        require(candidates.size()==1);
+        var next=new DeploymentReleaseEntity();
+        next.setId(approval.release());
+        next.setDeploymentId(BRAIN);
+        next.setTargetProfileId(TARGET);
+        next.setDeploymentVersionId(version);
+        next.setSourceArtifactId(approval.image().artifact());
+        next.setProviderType(DeploymentProviderType.COOLIFY);
+        next.setProvisioningTarget(original.getProvisioningTarget());
+        next.setProvisioningStatus("ACTIVE");
+        next.setStatus("VERIFYING");
+        next.setVerificationStatus("PENDING");
+        next.setProvisioningDetailsJson("{}");
+        next.setAppliedAt(now);
+        next.setCreatedAt(now);
+        next.setUpdatedAt(now);
+        releases.saveAndFlush(next);
+        var frozen=authority.freezeRelease(BRAIN,TARGET,next.getId(),candidates.getFirst().getId(),fingerprint);
+        require(next.getId().equals(frozen.releaseId()) && fingerprint.equals(frozen.fingerprint())
+            && !original.getRuntimeAuthoritySnapshotId().equals(frozen.snapshotId()));
+        next.setRuntimeAuthoritySnapshotId(frozen.snapshotId());
+        next.setRuntimeAuthorityFingerprint(frozen.fingerprint());
+        return next;
+    }
+
+    private void recordVerification(DeploymentReleaseEntity release, ReleaseApproval patch, Instant now) {
+        var run=new DeploymentVerificationRunEntity();
+        run.setId("vrf-"+UUID.randomUUID());
+        run.setDeploymentId(BRAIN);
+        run.setDeploymentVersionId(release.getDeploymentVersionId());
+        run.setReleaseId(release.getId());
+        run.setVerificationType("POST_APPLY");
+        run.setCreatedAt(now);
+        run.setStatus("PASSED");
+        run.setSummaryMessage("Reviewed authoring image, authority, published workflow and active budget verified.");
+        var checks=mapper.createArrayNode();
+        checks.addObject().put("key","reviewed_authoring_recovery").put("status","PASSED")
+            .put("imageDigest",patch.image().digest()).put("previousRelease",patch.image().release());
+        run.setChecksJson(checks.toString());
+        run.setCompletedAt(Instant.now());
+        verifications.saveAndFlush(run);
+        release.setVerificationRunId(run.getId());
+        release.setCurrentStepKey("run_verification");
+        release.setCurrentStepDescription(run.getSummaryMessage());
+        release.setVerificationStatus(run.getStatus());
+        release.setStatus("APPLIED_VERIFIED");
     }
 
     private ObjectNode object(String value) {

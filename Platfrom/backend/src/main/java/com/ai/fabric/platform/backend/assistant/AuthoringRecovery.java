@@ -139,7 +139,34 @@ public class AuthoringRecovery {
             && Instant.parse(budget.path("effectiveExpiresAt").asText()).isAfter(Instant.now()));
     }
 
-    private enum Step { PREPARE, VERIFY, ADOPT }
+    // Separate activation approval. Never inherit a software identity or service allowance from a preview.
+    record ReleaseApproval(PreviewImage image, String release, long until, long chatAttempts, long totalTokens,
+                           long costNanoUsd, long expires) {
+        void check(PreviewImage reviewed, String installedRelease, JsonNode budget, Instant now) {
+            require(image!=null && image.equals(reviewed) && release!=null && release.matches("rel-[a-f0-9]{8}")
+                && !release.equals(image.release()) && release.equals(installedRelease)
+                && now.getEpochSecond()<until && until<=expires && chatAttempts>0 && totalTokens>0 && costNanoUsd>0
+                && Instant.ofEpochSecond(expires).equals(Instant.parse(budget.path("effectiveExpiresAt").asText()))
+                && chatAttempts==budget.at("/effectiveLimits/chatAttempts").asLong(-1)
+                && totalTokens==budget.at("/effectiveLimits/totalTokens").asLong(-1)
+                && costNanoUsd==budget.at("/effectiveLimits/costNanoUsd").asLong(-1));
+        }
+    }
+
+    @Value("${platform.recovery.authoring-release-review:}")
+    private String releaseReview;
+
+    private enum Step { PREPARE, VERIFY, ADOPT, ACTIVATE_PATCH }
+
+    @PostMapping("/activate-reviewed-release")
+    public Map<String,String> activatePatch() { return reconcile(Step.ACTIVATE_PATCH); }
+
+    private ReleaseApproval activation() {
+        require(previewImage!=null && props.getManagedReleaseId().isBlank() && !releaseReview.isBlank());
+        try {
+            return Objects.requireNonNull(mapper.readValue(Base64.getDecoder().decode(releaseReview),ReleaseApproval.class));
+        } catch (Exception badReview) { throw new ResponseStatusException(CONFLICT,"AUTHORING_ACTIVATION_REVIEW_REQUIRED"); }
+    }
 
     @PostMapping("/prepare")
     public Map<String,String> prepare() { return reconcile(Step.PREPARE); }
@@ -182,19 +209,27 @@ public class AuthoringRecovery {
         } catch (java.io.IOException malformed) { throw new ResponseStatusException(CONFLICT); }
         var connection=connections.requireConnection(target);
         var app=coolify.getApplication(connection,pin.app()).orElseThrow();
+        var activation = step==Step.ACTIVATE_PATCH ? activation() : null;
         var executable = artifact;
         if (previewImage!=null) {
             executable = artifacts.require(previewImage.artifact());
-            previewImage.check(pin, target.getId(), step==Step.VERIFY, artifact, executable);
+            previewImage.check(pin, target.getId(), step==Step.VERIFY || activation!=null, artifact, executable);
         }
         requireApp(pin.app(),app,connection.config(),executable.getImageRepository(),executable.getImageDigest());
         var headers=prepare ? runtime.bootstrapHeaders(pin.bootstrapKey(),pin.bootstrapSigning())
             : authority.issueReleaseVerificationHeaders(brain,source,false);
-        if (step == Step.ADOPT) {
+        if (step == Step.ADOPT || activation!=null) {
             // The standby listener is gone after cutover. Require proof from the normal authenticated route.
             var budget = runtime.read("/api/admin/provider-budget",headers);
             requireReadback(pin,version.getId(),inspection.framework(),runtime.read("/api/admin/overview",headers),budget);
-            return adoption.commit(pin,inspection.worker(),props.getRuntimeUrl(),budget,runtime,reviews);
+            if (activation!=null) {
+                String installed=coolify.requireRuntimeEnvironmentValue(connection,pin.app(),"LOOMAI_RUNTIME_RELEASE_ID");
+                activation.check(previewImage,installed,budget,Instant.now());
+                require(pin.model().equals(coolify.requireRuntimeEnvironmentValue(connection,pin.app(),
+                    "AI_PROVIDERS_GENERATION_MODEL")));
+                return adoption.commit(pin,inspection.worker(),props.getRuntimeUrl(),budget,runtime,reviews,activation);
+            }
+            return adoption.commit(pin,inspection.worker(),props.getRuntimeUrl(),budget,runtime,reviews,null);
         }
         requireReadback(pin,version.getId(),inspection.framework(),runtime.readReplacement("/api/admin/overview",headers),
             runtime.readReplacement("/api/admin/provider-budget",headers));
