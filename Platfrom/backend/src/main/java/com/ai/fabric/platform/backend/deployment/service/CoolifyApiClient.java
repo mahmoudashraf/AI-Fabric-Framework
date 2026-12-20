@@ -765,6 +765,17 @@ public class CoolifyApiClient {
             + encodePath(requireText(storageUuid, "storage UUID")));
     }
 
+    // A fresh isolated replacement has throwaway boot keys. Replace them in one request;
+    // a scoped recovery controller cannot delete variables or read back their values.
+    public void replacePrivateRuntimeSettings(CoolifyConnection connection, String uuid, List<CoolifyEnvVar> settings) {
+        if (settings.isEmpty() || settings.stream().anyMatch(v -> v.preview() || !v.shownOnce()
+            || !v.literal() || v.multiline() || v.value() == null || v.value().contains("\n") || v.value().contains("\r"))
+            || settings.stream().map(CoolifyEnvVar::key).distinct().count() != settings.size()) {
+            throw new IllegalArgumentException("Expected distinct runtime-only recovery settings.");
+        }
+        updateEnvironmentVariablesBulk(connection, uuid, settings);
+    }
+
     private int updateEnvironmentVariablesBulk(CoolifyConnection connection, String uuid, List<CoolifyEnvVar> envVars) {
         ObjectNode body = objectMapper.createObjectNode();
         ArrayNode data = body.putArray("data");

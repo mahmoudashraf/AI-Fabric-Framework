@@ -320,8 +320,14 @@ public class ManagedAssistantRuntime {
             RuntimePrivateAssertionSigningService.AUTHORIZATION_HEADER, "Bearer " + signer.issueAssertionWithSigningKey(claims, signingKey));
     }
     JsonNode read(String path, Map<String, String> headers) {
+        return readAt(runtimeBaseUri(properties.getRuntimeUrl()), path, headers);
+    }
+    JsonNode readReplacement(String path, Map<String, String> headers) {
+        return readAt(URI.create("http://127.0.0.1:18097"), path, headers);
+    }
+    private JsonNode readAt(URI base, String path, Map<String, String> headers) {
         try {
-            var request = HttpRequest.newBuilder(runtimeBaseUri(properties.getRuntimeUrl()).resolve(path)).timeout(Duration.ofSeconds(10)).GET();
+            var request = HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofSeconds(10)).GET();
             headers.forEach(request::header);
             var response = AuthoringHttp.send(http, request.build(), Instant.now().plusSeconds(10), 1_048_576);
             {
