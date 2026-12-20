@@ -28,7 +28,8 @@ public class ProductionRecoveryReview {
     static final String DOCUMENT_RUNTIME = "document-recovery-runtime";
     record Pin(String brain, String customer, String tenant, String source, String release, String version,
                String config, String authority, String artifact, String image, String framework, String kind) {}
-    record DocumentImage(String release, String artifact, String digest, String inventory, String binding) {}
+    record DocumentImage(String release, String artifact, String digest, String inventory, String binding,
+                         String replacement, String manifest) {}
     record Review(String destination, String placementHash, long until, String armed, List<Pin> pins,
                   DocumentImage documentImage) {
         Review(String destination, String placementHash, long until, String armed, List<Pin> pins) {
@@ -48,6 +49,8 @@ public class ProductionRecoveryReview {
     private final DeploymentRuntimeAuthorityService authorities;
     private final CoolifyTargetProfileResolver coolify;
     private final PlatformAuditEventRepository events;
+    @jakarta.persistence.PersistenceContext
+    private jakarta.persistence.EntityManager entityManager;
 
     public ProductionRecoveryReview(@Value("${platform.recovery.production-review}") String encoded,
             ObjectMapper mapper, DeploymentRepository brains, DeploymentReleaseRepository releases,
@@ -90,6 +93,9 @@ public class ProductionRecoveryReview {
         var replacement = r.documentImage();
         if (replacement != null) {
             check(StringUtils.hasText(replacement.artifact()) && StringUtils.hasText(replacement.binding())
+                && replacement.replacement()!=null && replacement.replacement().matches("rel-[0-9a-f]{8}")
+                && replacement.manifest()!=null && replacement.manifest().matches("[0-9a-f]{64}")
+                && r.pins().stream().noneMatch(p -> p.release().equals(replacement.replacement()))
                 && replacement.inventory().matches("[a-f0-9]{64}") && replacement.digest().matches("sha256:[a-f0-9]{64}")
                 && r.pins().stream().anyMatch(p -> "documents".equals(p.kind())
                     && p.release().equals(replacement.release()) && !p.artifact().equals(replacement.artifact())
@@ -111,7 +117,25 @@ public class ProductionRecoveryReview {
 
     DocumentImage documentImage(String id, String source) {
         var image = review.documentImage();
-        return image != null && source.equals(image.release()) && match(id,source) != null ? image : null;
+        return image != null && image.release().equals(source) && match(id,source) != null ? image : null;
+    }
+
+    // The selection is sealed before Apply. A collision must fail the insert, never merge into another release.
+    void insertReserved(DeploymentReleaseEntity release, DocumentImage image) {
+        check(image != null && image.equals(documentImage(release.getDeploymentId(),review.armed()))
+            && image.replacement().equals(release.getId()) && image.artifact().equals(release.getSourceArtifactId())
+            && review.destination().equals(release.getTargetProfileId()));
+        entityManager.persist(release);
+        entityManager.flush();
+    }
+
+    DocumentImage requirePublication(DeploymentReleaseEntity release, DeploymentSourceArtifactEntity artifact) {
+        var image = documentImage(release.getDeploymentId(),review.armed());
+        check(image!=null && image.replacement().equals(release.getId())
+            && review.destination().equals(release.getTargetProfileId())
+            && image.artifact().equals(release.getSourceArtifactId()) && image.artifact().equals(artifact.getId())
+            && image.digest().equals(artifact.getImageDigest()) && DOCUMENT_RUNTIME.equals(artifact.getServiceName()));
+        return image;
     }
 
     // Do not replace the original image approval. Both artifacts must remain verifiable.
@@ -225,7 +249,9 @@ public class ProductionRecoveryReview {
                 && target.getId().equals(receipt.path("target").asText()));
             var patch = documentImage(p.brain(), p.release());
             if (patch != null) {
-                check(patch.artifact().equals(receipt.path("artifact").asText())
+                check(patch.replacement().equals(release.getId())
+                    && patch.manifest().equals(receipt.path("manifest").asText())
+                    && patch.artifact().equals(receipt.path("artifact").asText())
                     && patch.digest().equals(receipt.path("image").asText())
                     && patch.inventory().equals(receipt.path("inventory").asText())
                     && patch.binding().equals(receipt.path("binding").asText())

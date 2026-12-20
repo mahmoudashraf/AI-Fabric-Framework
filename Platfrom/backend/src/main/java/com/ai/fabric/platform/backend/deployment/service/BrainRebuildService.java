@@ -143,6 +143,8 @@ public class BrainRebuildService {
                 "sourceRelease",sourceId,"target",ctx.to().getId(),"operationId",ctx.key(),
                 "approvedCount",ctx.library().documents().size()));
             if (ctx.patch()!=null) {
+                check(ctx.patch().replacement().equals(release.id()), "The release does not own this document selection.");
+                details.put("manifest",ctx.patch().manifest());
                 details.put("artifact",ctx.patch().artifact());
                 details.put("image",ctx.patch().digest());
                 details.put("inventory",ctx.patch().inventory());
@@ -284,7 +286,8 @@ public class BrainRebuildService {
             check(history.size()==1, "Destination has changed.");
         }
         var current = history.getFirst();
-        check(ctx.key().equals(requestDetails(current).path("operationId").asText())
+        check((ctx.patch()==null || ctx.patch().replacement().equals(current.getId()))
+            && ctx.key().equals(requestDetails(current).path("operationId").asText())
             && ctx.version().getId().equals(current.getDeploymentVersionId())
             && (ctx.patch()==null ? ctx.source().getSourceArtifactId() : ctx.patch().artifact())
                 .equals(current.getSourceArtifactId()), "Destination has changed.");

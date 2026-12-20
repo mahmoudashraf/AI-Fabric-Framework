@@ -63,6 +63,15 @@ import java.util.stream.Collectors;
 
 @Service
 public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider, CoolifyRetirementOwnership {
+    @Autowired(required=false)
+    private ProductionRecoveryReview productionReview;
+
+    private ProductionRecoveryReview.DocumentImage publication(CoolifyProvisioningSource source, DeploymentReleaseEntity release) {
+        if (source==null || source.sourceArtifact()==null
+            || !ProductionRecoveryReview.DOCUMENT_RUNTIME.equals(source.sourceArtifact().getServiceName())) return null;
+        if (productionReview==null) throw new IllegalStateException("Document recovery is not enabled.");
+        return productionReview.requirePublication(release,source.sourceArtifact());
+    }
     @Autowired
     private org.springframework.beans.factory.ObjectProvider<com.ai.fabric.platform.backend.assistant.ManagedAssistantRuntime> managedAssistant;
     @org.springframework.beans.factory.annotation.Autowired
@@ -468,6 +477,14 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                 return null;
             }
         );
+        var publication = publication(source, release);
+        if (publication != null) {
+            tracked(progressTracker, "verify_document_publication", "Verify the release-specific document volume.", () -> {
+                RecoveryPublication.awaitMount(runtimeApplication.uuid(), release.getId(),
+                    () -> coolifyApiClient.listApplicationStorages(connection, runtimeApplication.uuid()));
+                return null;
+            });
+        }
         boolean localLuceneRuntime = usesLocalLuceneVectorStore(source.runtimePlan());
         if (localLuceneRuntime) {
             tracked(
@@ -2536,8 +2553,10 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                                                  String publicConnectorBaseUrl,
                                                  CoolifyRuntimeDatabaseBinding runtimeDatabaseBinding) {
         LinkedHashMap<String, CoolifyEnvVar> env = new LinkedHashMap<>();
+        var publication = publication(source, release);
         if (servicePlan != null && servicePlan.env() != null) {
             for (RailwayEnvVarSummary serviceEnv : servicePlan.env()) {
+                if (publication != null && RecoveryPublication.replaced(serviceEnv.key())) continue;
                 putEnv(
                     env,
                     serviceEnv.key(),
@@ -2658,6 +2677,10 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                 .forEach((key, value) -> putEnv(env, key, value));
         }
         putEnv(env, "PLATFORM_ENVIRONMENT_NAME", profile.getEnvironmentName());
+        if (publication != null) {
+            RecoveryPublication.environment(publication, env, SERVICE_ROLE_RUNTIME.equals(serviceRole))
+                .forEach((key, value) -> putEnv(env, key, value));
+        }
         return withPreviewEnvironment(new ArrayList<>(env.values()));
     }
 

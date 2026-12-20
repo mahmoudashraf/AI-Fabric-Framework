@@ -191,7 +191,8 @@ class BrainRebuildServiceTest {
     @Test void exactInventoryRequiresExistingScopedReaderAndNeverProvisionsAFallback() {
         var production=mock(ProductionRecoveryReview.class);
         var reader=mock(ReviewedRecoveryReader.class);
-        var patch=new ProductionRecoveryReview.DocumentImage("rel","patched","sha256:"+"b".repeat(64),"a".repeat(64),"reader");
+        var patch=new ProductionRecoveryReview.DocumentImage("rel","patched","sha256:"+"b".repeat(64),"a".repeat(64),
+            "reader","rel-12345678","c".repeat(64));
         when(production.armed("brain","rel")).thenReturn(true);
         when(production.destination()).thenReturn("to");
         when(production.documentImage("brain","rel")).thenReturn(patch);

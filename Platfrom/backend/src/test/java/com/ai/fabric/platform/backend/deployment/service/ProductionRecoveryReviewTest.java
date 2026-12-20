@@ -114,7 +114,8 @@ class ProductionRecoveryReviewTest {
     @Test void documentImageMustMatchReviewAndReaderEvenAtDispatch() throws Exception {
         var docs = new Pin("brain","owner","tenant","old","release","version",
             HASH,HASH,"artifact",pin.image(),"1.0.0","documents");
-        var patch = new ProductionRecoveryReview.DocumentImage("release","patched","sha256:"+"b".repeat(64),HASH,"reader");
+        var patch = new ProductionRecoveryReview.DocumentImage("release","patched","sha256:"+"b".repeat(64),HASH,
+            "reader","rel-12345678","c".repeat(64));
         assertThatThrownBy(() -> ProductionRecoveryReview.validate(
             new Review("new",fingerprint,expiry,"release",List.of(pin),patch))).isInstanceOf(ResponseStatusException.class);
         var plan = new Review("new",fingerprint,expiry,"release",List.of(docs),patch);
@@ -128,19 +129,26 @@ class ProductionRecoveryReviewTest {
         updated.setCapabilityManifestHash(HASH); updated.setCapabilityManifestJson(image.getCapabilityManifestJson());
         when(images.require("patched")).thenReturn(updated);
         var next = new DeploymentReleaseEntity();
-        next.setId("next"); next.setDeploymentId("brain"); next.setDeploymentVersionId("version");
+        next.setId(patch.replacement()); next.setDeploymentId("brain"); next.setDeploymentVersionId("version");
         next.setTargetProfileId("new"); next.setSourceArtifactId("patched");
         next.setDocumentBindingSnapshotJson("{\"resourceHandleId\":\"reader\"}");
         var receipt = new PlatformAuditEventEntity();
         when(events.findFirstByTargetTypeAndTargetIdAndActionOrderByCreatedAtDesc(
-            "DEPLOYMENT_RELEASE","next","SMART_BRAIN_REBUILD_REQUESTED")).thenReturn(Optional.of(receipt));
+            "DEPLOYMENT_RELEASE",patch.replacement(),"SMART_BRAIN_REBUILD_REQUESTED")).thenReturn(Optional.of(receipt));
         var body = mapper.createObjectNode().put("deploymentId","brain").put("sourceRelease","release")
             .put("target","new").put("binding","reader").put("artifact","patched").put("image",patch.digest());
         Runnable reject = () -> assertThatThrownBy(() -> r.requireDispatch(brain,version,next,to))
             .isInstanceOf(ResponseStatusException.class);
         receipt.setDetailsJson(body.toString()); reject.run();
-        receipt.setDetailsJson(body.put("inventory",HASH).toString());
+        receipt.setDetailsJson(body.put("inventory",HASH).toString()); reject.run();
+        receipt.setDetailsJson(body.put("manifest",HASH).toString()); reject.run();
+        receipt.setDetailsJson(body.put("manifest",patch.manifest()).toString());
         assertThat(r.requireDispatch(brain,version,next,to).framework()).isEqualTo("1.0.0");
+        updated.setId(patch.artifact());
+        assertThat(r.requirePublication(next, updated)).isEqualTo(patch);
+        next.setId("rel-00000000");
+        assertThatThrownBy(() -> r.requirePublication(next, updated)).isInstanceOf(ResponseStatusException.class);
+        next.setId(patch.replacement());
         next.setSourceArtifactId("artifact"); reject.run(); next.setSourceArtifactId("patched");
         updated.setImageDigest(pin.image()); reject.run(); updated.setImageDigest(patch.digest());
         updated.setPromotionChannel("staging"); reject.run(); updated.setPromotionChannel("production");

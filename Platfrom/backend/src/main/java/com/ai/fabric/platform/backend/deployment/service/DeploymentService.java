@@ -1917,7 +1917,11 @@ public class DeploymentService {
         Instant now = Instant.now();
 
         DeploymentReleaseEntity release = new DeploymentReleaseEntity();
-        release.setId(generateId("rel"));
+        var publication = recoverySource == null ? null : productionRecovery.documentImage(deploymentId, recoverySource.getId());
+        if (publication != null && releaseRepository.existsById(publication.replacement())) {
+            throw new ResponseStatusException(CONFLICT, "The reserved recovery release already exists.");
+        }
+        release.setId(publication == null ? generateId("rel") : publication.replacement());
         release.setDeploymentId(deploymentId);
         release.setDeploymentVersionId(versionId);
         release.setStatus("APPLY_REQUESTED");
@@ -1955,6 +1959,7 @@ public class DeploymentService {
             version,
             targetProfile
         );
+        if (publication != null) productionRecovery.insertReserved(release, publication);
         if (authorityCandidate != null) {
             releaseRepository.saveAndFlush(release);
             RuntimeAuthorityBinding.Snapshot authorityRelease = runtimeAuthorityService.freezeReleaseForAuthorizedApply(
