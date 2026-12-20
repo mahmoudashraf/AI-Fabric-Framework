@@ -25,9 +25,16 @@ import static org.springframework.http.HttpStatus.*;
 @Service
 @ConditionalOnProperty(name="platform.recovery.production-enabled", havingValue="true")
 public class ProductionRecoveryReview {
+    static final String DOCUMENT_RUNTIME = "document-recovery-runtime";
     record Pin(String brain, String customer, String tenant, String source, String release, String version,
                String config, String authority, String artifact, String image, String framework, String kind) {}
-    record Review(String destination, String placementHash, long until, String armed, List<Pin> pins) {}
+    record DocumentImage(String release, String artifact, String digest, String inventory, String binding) {}
+    record Review(String destination, String placementHash, long until, String armed, List<Pin> pins,
+                  DocumentImage documentImage) {
+        Review(String destination, String placementHash, long until, String armed, List<Pin> pins) {
+            this(destination, placementHash, until, armed, pins, null);
+        }
+    }
     public record Result(String release, String framework, String worker, String route, boolean armed) {}
 
     private final Review review;
@@ -80,6 +87,14 @@ public class ProductionRecoveryReview {
         }
         check(r.armed() == null || r.pins().stream().anyMatch(p -> p.release().equals(r.armed())
             && !"authoring".equals(p.kind())));
+        var replacement = r.documentImage();
+        if (replacement != null) {
+            check(StringUtils.hasText(replacement.artifact()) && StringUtils.hasText(replacement.binding())
+                && replacement.inventory().matches("[a-f0-9]{64}") && replacement.digest().matches("sha256:[a-f0-9]{64}")
+                && r.pins().stream().anyMatch(p -> "documents".equals(p.kind())
+                    && p.release().equals(replacement.release()) && !p.artifact().equals(replacement.artifact())
+                    && !p.image().equals(replacement.digest())));
+        }
     }
 
     private Pin match(String id, String release) {
@@ -93,6 +108,30 @@ public class ProductionRecoveryReview {
     }
 
     String destination() { return review.destination(); }
+
+    DocumentImage documentImage(String id, String source) {
+        var image = review.documentImage();
+        return image != null && source.equals(image.release()) && match(id,source) != null ? image : null;
+    }
+
+    // Do not replace the original image approval. Both artifacts must remain verifiable.
+    String recoveryArtifact(String id, DeploymentReleaseEntity source) {
+        var p = match(id, source.getId());
+        check(p != null && p.artifact().equals(source.getSourceArtifactId()));
+        var patch = documentImage(id, source.getId());
+        if (patch == null) return p.artifact();
+        var original = artifacts.require(p.artifact());
+        var updated = artifacts.require(patch.artifact());
+        check("documents".equals(p.kind()) && DOCUMENT_RUNTIME.equals(updated.getServiceName())
+            && "production".equals(updated.getPromotionChannel()) && updated.getPromotedAt() != null
+            && "RUNTIME".equals(updated.getArtifactRole()) && patch.digest().equals(updated.getImageDigest())
+            && StringUtils.hasText(original.getImageRepository()) && original.getImageRepository().equals(updated.getImageRepository())
+            && StringUtils.hasText(original.getCapabilityManifestHash())
+            && original.getCapabilityManifestHash().equals(updated.getCapabilityManifestHash())
+            && StringUtils.hasText(original.getCapabilityManifestJson())
+            && original.getCapabilityManifestJson().equals(updated.getCapabilityManifestJson()));
+        return patch.artifact();
+    }
 
     static String placementHash(ObjectMapper mapper, DeploymentTargetProfileEntity target) {
         return DeploymentEvidenceFingerprint.hash(mapper, mapper.valueToTree(List.of(target.getId(),
@@ -132,6 +171,7 @@ public class ProductionRecoveryReview {
         var history = releases.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc(p.brain(),p.source());
         check(!history.isEmpty() && p.release().equals(history.getFirst().getId()));
         retained(p);
+        recoveryArtifact(brain.getId(),source);
         authorities.requireReleaseUnchangedForRead(brain,version,source);
     }
 
@@ -173,7 +213,7 @@ public class ProductionRecoveryReview {
             && p.customer().equals(brain.getCustomerId()) && p.tenant().equals(brain.getTenantId())
             && p.brain().equals(release.getDeploymentId()) && p.brain().equals(version.getDeploymentId())
             && p.version().equals(brain.getActiveVersionId()) && p.version().equals(version.getId())
-            && p.version().equals(release.getDeploymentVersionId()) && p.artifact().equals(release.getSourceArtifactId())
+            && p.version().equals(release.getDeploymentVersionId())
             && "PUBLISHED".equals(version.getStatus()) && p.config().equals(version.getConfigHash())
             && p.framework().equals(version.getAiFabricFrameworkVersion()) && brain.getArchivedAt() == null);
         var event = events.findFirstByTargetTypeAndTargetIdAndActionOrderByCreatedAtDesc("DEPLOYMENT_RELEASE",
@@ -183,6 +223,15 @@ public class ProductionRecoveryReview {
             check(p.brain().equals(receipt.path("deploymentId").asText())
                 && p.release().equals(receipt.path("sourceRelease").asText())
                 && target.getId().equals(receipt.path("target").asText()));
+            var patch = documentImage(p.brain(), p.release());
+            if (patch != null) {
+                check(patch.artifact().equals(receipt.path("artifact").asText())
+                    && patch.digest().equals(receipt.path("image").asText())
+                    && patch.inventory().equals(receipt.path("inventory").asText())
+                    && patch.binding().equals(receipt.path("binding").asText())
+                    && patch.binding().equals(mapper.readTree(release.getDocumentBindingSnapshotJson())
+                        .path("resourceHandleId").asText()));
+            }
         } catch (java.io.IOException | IllegalArgumentException badReceipt) {
             throw blocked();
         }
@@ -192,6 +241,7 @@ public class ProductionRecoveryReview {
             && p.authority().equals(history.getFirst().getRuntimeAuthorityFingerprint())
             && p.artifact().equals(history.getFirst().getSourceArtifactId())
             && p.version().equals(history.getFirst().getDeploymentVersionId()));
+        check(recoveryArtifact(brain.getId(), history.getFirst()).equals(release.getSourceArtifactId()));
         return retained(p);
     }
 

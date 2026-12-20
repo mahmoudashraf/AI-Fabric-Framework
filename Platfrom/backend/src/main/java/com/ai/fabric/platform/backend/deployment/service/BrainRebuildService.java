@@ -56,6 +56,9 @@ public class BrainRebuildService {
     @Autowired(required = false)
     private ProductionRecoveryReview production;
 
+    @Autowired(required = false)
+    private ReviewedRecoveryReader reviewedReader;
+
     public ProductionRecoveryReview.Result inspectProduction(String id, String sourceId) {
         if (production == null) throw new ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
         return production.inspect(id, sourceId);
@@ -72,7 +75,8 @@ public class BrainRebuildService {
     public record Confirmation(String operationId, long expires, String reviewId) {}
     public record Job(String operationId, String releaseId, String phase, int indexed) {}
     private record Context(DeploymentEntity brain, DeploymentReleaseEntity source, DeploymentVersionEntity version,
-                           DeploymentTargetProfileEntity to, BrainRecoveryDocuments.Library library, String key) {}
+                           DeploymentTargetProfileEntity to, BrainRecoveryDocuments.Library library, String key,
+                           ProductionRecoveryReview.DocumentImage patch) {}
 
     public boolean available(String id, String sourceId) {
         if (!matches(id,sourceId)) return false;
@@ -117,6 +121,7 @@ public class BrainRebuildService {
             clean(ctx);
             slots.requireAvailable(ctx.brain(),ctx.to().getId());
             if (!ctx.library().documents().isEmpty() && empty(ctx)) {
+                check(ctx.patch()==null, "The approved object-only reader must already be connected.");
                 documents.bind(id,ctx.to().getId(),ctx.library(),ctx.key());
             }
             return null;
@@ -134,9 +139,16 @@ public class BrainRebuildService {
                 ? deployments.applyReviewedRecovery(ctx.brain(),ctx.version(),ctx.source(),ctx.to(),ctx.key())
                 : deployments.applyVersion(id,ctx.version().getId(),null,ctx.to().getId(),
                     ctx.source().getSourceArtifactId(),ctx.key());
-            audit.record(REQUESTED,"DEPLOYMENT_RELEASE",release.id(), Map.of("deploymentId",id,
+            var details = new java.util.LinkedHashMap<String,Object>(Map.of("deploymentId",id,
                 "sourceRelease",sourceId,"target",ctx.to().getId(),"operationId",ctx.key(),
                 "approvedCount",ctx.library().documents().size()));
+            if (ctx.patch()!=null) {
+                details.put("artifact",ctx.patch().artifact());
+                details.put("image",ctx.patch().digest());
+                details.put("inventory",ctx.patch().inventory());
+                details.put("binding",ctx.patch().binding());
+            }
+            audit.record(REQUESTED,"DEPLOYMENT_RELEASE",release.id(),details);
             return new Job(ctx.key(),release.id(),"queued",0);
         });
     }
@@ -197,7 +209,16 @@ public class BrainRebuildService {
         }
         var image = artifacts.require(source.getSourceArtifactId()).getImageDigest();
         check(image != null && image.matches("sha256:[a-f0-9]{64}"),"A retained runtime image is required.");
-        var library = documents.approved(brain,version,source);
+        var patch = reviewedProduction ? production.documentImage(id,sourceId) : null;
+        BrainRecoveryDocuments.Library library;
+        if (patch != null) {
+            check(reviewedReader!=null, "Missing approved object-only reader.");
+            documents.requireMissingSelection(id,source);
+            library = reviewedReader.verifiedLibrary(brain,version,source,to.getId(),patch);
+            documents.checkBinding(brain,version,to.getId(),library);
+        } else {
+            library = documents.approved(brain,version,source);
+        }
         check(StringUtils.hasText(version.getConfigHash()) && to.getUpdatedAt()!=null, "Missing release evidence.");
         String key = DeploymentEvidenceFingerprint.hash(mapper,mapper.valueToTree(List.of(
             id,brain.getCustomerId(),brain.getTenantId(),from.getId(),sourceId,source.getVerificationRunId(),
@@ -206,7 +227,8 @@ public class BrainRebuildService {
         if (StringUtils.hasText(unplacedRelease)) {
             key = DeploymentEvidenceFingerprint.hash(mapper, mapper.valueToTree(List.of(key, unplacedRelease)));
         }
-        return new Context(brain,source,version,to,library,key);
+        if (patch!=null) key = DeploymentEvidenceFingerprint.hash(mapper,mapper.valueToTree(List.of(key,patch)));
+        return new Context(brain,source,version,to,library,key,patch);
     }
 
     static void requirePlacement(DeploymentTargetProfileEntity from, DeploymentTargetProfileEntity to) {
@@ -222,7 +244,7 @@ public class BrainRebuildService {
 
     private void clean(Context ctx) {
         var resources = handles.findByDeploymentIdAndTargetProfileIdOrderByUpdatedAtDesc(ctx.brain().getId(),ctx.to().getId());
-        if (resources.isEmpty()) return;
+        if (resources.isEmpty() && ctx.patch()==null) return;
         check(resources.size()==1 && !ctx.library().documents().isEmpty()
             && DeploymentDocumentStorageBindingService.RESOURCE_KIND.equals(resources.getFirst().getResourceKind()),
             "This destination already has resources. Review them before rebuilding.");
@@ -264,7 +286,8 @@ public class BrainRebuildService {
         var current = history.getFirst();
         check(ctx.key().equals(requestDetails(current).path("operationId").asText())
             && ctx.version().getId().equals(current.getDeploymentVersionId())
-            && ctx.source().getSourceArtifactId().equals(current.getSourceArtifactId()), "Destination has changed.");
+            && (ctx.patch()==null ? ctx.source().getSourceArtifactId() : ctx.patch().artifact())
+                .equals(current.getSourceArtifactId()), "Destination has changed.");
         return current;
     }
 

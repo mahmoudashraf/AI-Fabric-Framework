@@ -396,6 +396,7 @@ public class DeploymentService {
             deploymentBehaviorCatalogService.releaseRequirements(behaviorConfig);
         return deploymentSourceArtifactService.list(null).stream()
             .filter(artifact -> artifact.promotedAt() != null)
+            .filter(artifact -> !ProductionRecoveryReview.DOCUMENT_RUNTIME.equals(artifact.serviceName()))
             .filter(artifact -> DeploymentSourceArtifactRole.RUNTIME.name().equals(artifact.artifactRole()))
             .filter(artifact -> sourceArtifactSupports(artifact, version, requirements))
             .toList();
@@ -1831,8 +1832,9 @@ public class DeploymentService {
     @Transactional
     DeploymentReleaseSummary applyReviewedRecovery(DeploymentEntity brain, DeploymentVersionEntity version,
             DeploymentReleaseEntity source, DeploymentTargetProfileEntity to, String operationKey) {
+        if (productionRecovery == null) throw new ResponseStatusException(CONFLICT, "Recovery is disabled.");
         return applyVersionInternal(brain.getId(), version.getId(), null, false, to.getId(),
-            source.getSourceArtifactId(), operationKey, source);
+            productionRecovery.recoveryArtifact(brain.getId(), source), operationKey, source);
     }
 
     private DeploymentReleaseSummary applyVersionInternal(String deploymentId, String versionId, String approvalId,
@@ -1873,6 +1875,11 @@ public class DeploymentService {
                 offerBoundary.requireArtifact(approved, sourceArtifactId);
             }
             offerBoundary.requireVersion(approved, version);
+        }
+        if (recoverySource == null && StringUtils.hasText(sourceArtifactId)
+                && ProductionRecoveryReview.DOCUMENT_RUNTIME.equals(
+                    deploymentSourceArtifactService.require(sourceArtifactId.trim()).getServiceName())) {
+            throw new ResponseStatusException(CONFLICT, "This image is restricted to reviewed document recovery.");
         }
         releaseRepository.findTopByDeploymentIdOrderByCreatedAtDesc(deploymentId)
             .filter(this::isReleaseInProgress)

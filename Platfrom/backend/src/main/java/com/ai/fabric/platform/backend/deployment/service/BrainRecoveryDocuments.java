@@ -38,6 +38,12 @@ class BrainRecoveryDocuments {
     record Document(String id, String name, String dataset, boolean publicApproved, String fingerprint) {}
     record Library(String connection, String folder, List<Document> documents) {}
 
+    void requireMissingSelection(String id, DeploymentReleaseEntity source) {
+        check(selections.findByDeploymentIdAndTargetProfileIdAndReleaseIdOrderByUploadIdAsc(
+            id,source.getTargetProfileId(),source.getId()).isEmpty());
+        requireUnmodified(id,source);
+    }
+
     Library approved(DeploymentEntity brain, DeploymentVersionEntity version, DeploymentReleaseEntity source) {
         var id = brain.getId();
         var from = source.getTargetProfileId();

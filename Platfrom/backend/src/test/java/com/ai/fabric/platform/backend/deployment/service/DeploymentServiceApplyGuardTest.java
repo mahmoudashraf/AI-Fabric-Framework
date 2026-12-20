@@ -324,6 +324,18 @@ class DeploymentServiceApplyGuardTest {
     }
 
     @Test
+    void scopedDocumentImageCannotBeSelectedByAnOrdinaryApply() throws Exception {
+        var artifact = prepareTokenApply();
+        artifact.setServiceName(ProductionRecoveryReview.DOCUMENT_RUNTIME);
+        assertThatThrownBy(() -> service.applyVersion("dep-123", "ver-123", "approval", "target-staging", "runtime"))
+            .isInstanceOf(ResponseStatusException.class)
+            .hasMessageContaining("restricted to reviewed document recovery");
+        verifyNoInteractions(deploymentReleaseExecutionService, deploymentOperationApprovalService);
+        verify(releaseRepository, never()).save(any());
+        verify(releaseRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
     void olderRuntimeCannotApplyAPlatformManagedMcpConnection() throws Exception {
         prepareTokenApply();
         version.setActionsConfigJson("{\"actions\":[{\"name\":\"docs\",\"adapterType\":\"mcp-tool\",\"execution\":{\"mcp\":{\"connectionId\":\"owned\"}}}]}");

@@ -125,6 +125,18 @@ public class ReviewedRecoveryReader {
 
     boolean matches(String id, String source) { return pin.brain().equals(id) && pin.release().equals(source); }
 
+    BrainRecoveryDocuments.Library verifiedLibrary(DeploymentEntity brain, DeploymentVersionEntity version,
+            DeploymentReleaseEntity source, String destination, ProductionRecoveryReview.DocumentImage patch) {
+        check(pin.inventory().equals(patch.inventory()) && pin.release().equals(patch.release())
+            && pin.worker().equals(destination) && matches(brain.getId(),source.getId()));
+        var library = approved(brain,version,source);
+        verifyDestination(brain,version,destination);
+        var snapshot = resolver.snapshot(brain,version,destination);
+        check(patch.binding().equals(snapshot.path("resourceHandleId").asText())
+            && !pin.sourceBinding().equals(patch.binding()));
+        return library;
+    }
+
     BrainRecoveryDocuments.Library approved(DeploymentEntity brain,DeploymentVersionEntity version,DeploymentReleaseEntity release) {
         var id=brain.getId();
         check(matches(id,release.getId()) && id.equals(release.getDeploymentId()) && !pin.worker().equals(release.getTargetProfileId()));

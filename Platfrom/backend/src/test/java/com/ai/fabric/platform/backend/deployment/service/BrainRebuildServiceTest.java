@@ -188,6 +188,32 @@ class BrainRebuildServiceTest {
         verifyNoInteractions(apply);
     }
 
+    @Test void exactInventoryRequiresExistingScopedReaderAndNeverProvisionsAFallback() {
+        var production=mock(ProductionRecoveryReview.class);
+        var reader=mock(ReviewedRecoveryReader.class);
+        var patch=new ProductionRecoveryReview.DocumentImage("rel","patched","sha256:"+"b".repeat(64),"a".repeat(64),"reader");
+        when(production.armed("brain","rel")).thenReturn(true);
+        when(production.destination()).thenReturn("to");
+        when(production.documentImage("brain","rel")).thenReturn(patch);
+        ReflectionTestUtils.setField(service,"placement","");
+        ReflectionTestUtils.setField(service,"production",production);
+        targets.findById("to").orElseThrow().setEnvironmentName("production");
+        assertThatThrownBy(() -> service.preview("brain","rel")).hasMessageContaining("object-only");
+        ReflectionTestUtils.setField(service,"reviewedReader",reader);
+        when(reader.verifiedLibrary(brain,version,source,"to",patch)).thenReturn(library);
+        assertThatThrownBy(() -> service.preview("brain","rel")).hasMessageContaining("resources");
+        var binding=new DeploymentProviderResourceHandleEntity();
+        binding.setResourceKind(DeploymentDocumentStorageBindingService.RESOURCE_KIND);
+        when(handles.findByDeploymentIdAndTargetProfileIdOrderByUpdatedAtDesc("brain","to")).thenReturn(List.of(binding));
+        assertThat(service.preview("brain","rel").documents()).containsExactly("policy.txt");
+        doThrow(new ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT))
+            .when(docs).requireMissingSelection("brain", source);
+        assertThatThrownBy(() -> service.preview("brain","rel")).isInstanceOf(ResponseStatusException.class);
+        verify(docs,never()).approved(any(),any(),any());
+        verify(docs,never()).bind(any(),any(),any(),any());
+        verifyNoInteractions(apply);
+    }
+
     @Test void directRemovalStopsReindexOnResume() {
         var removal = new PlatformAuditEventEntity();
         removal.setDetailsJson("{\"releaseId\":\"rel\"}");
