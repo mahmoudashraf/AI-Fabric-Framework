@@ -1,7 +1,7 @@
-name: Reviewed ProdUS journey API candidate
+name: Reviewed private runtime verification
 on:
   push:
-    branches: [codex/produs-journey-cp-01084-20261220]
+    branches: [codex/loomai-pinned-review-20261220]
 permissions:
   contents: read
   packages: write

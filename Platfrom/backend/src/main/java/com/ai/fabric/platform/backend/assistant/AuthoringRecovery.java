@@ -2,6 +2,7 @@ package com.ai.fabric.platform.backend.assistant;
 
 import com.ai.fabric.platform.backend.audit.service.PlatformAuditService;
 import com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService;
+import com.ai.fabric.platform.backend.deployment.entity.DeploymentSourceArtifactEntity;
 import com.ai.fabric.platform.backend.deployment.repository.*;
 import com.ai.fabric.platform.backend.deployment.service.*;
 import com.ai.fabric.platform.backend.secret.service.PlatformSecretService;
@@ -35,6 +36,30 @@ public class AuthoringRecovery {
         @Override public String toString() { return "Authoring recovery [protected]"; }
     }
     private final Pin pin;
+    private final PreviewImage previewImage;
+
+    // A preview may run a reviewed patch; a production adoption may not inherit the old image receipt.
+    record PreviewImage(String release, String app, String worker, String originalDigest, String artifact,
+                        String digest, String revision, String run) {
+        void check(Pin approved, String destination, boolean verifyOnly,
+                   DeploymentSourceArtifactEntity original, DeploymentSourceArtifactEntity candidate) {
+            require(verifyOnly && approved.release().equals(release) && approved.app().equals(app)
+                && destination.equals(worker) && original.getImageDigest().equals(originalDigest)
+                && !originalDigest.equals(digest) && !original.getId().equals(artifact)
+                && candidate.getId().equals(artifact) && candidate.getPromotionChannel()==null
+                && candidate.getPromotedAt()==null && "RUNTIME".equals(candidate.getArtifactRole())
+                && "DOCKER_IMAGE".equals(candidate.getArtifactType()) && "ai-fabric-runtime".equals(candidate.getServiceName())
+                && original.getServiceName().equals(candidate.getServiceName())
+                && original.getImageRepository().equals(candidate.getImageRepository())
+                && digest!=null && digest.matches("sha256:[a-f0-9]{64}") && digest.equals(candidate.getImageDigest())
+                && revision!=null && revision.matches("[a-f0-9]{40}") && revision.equals(candidate.getGitCommitSha())
+                && revision.equals(candidate.getImageTag()) && run!=null && run.matches("[1-9][0-9]+")
+                && run.equals(candidate.getBuildRunId()) && original.getCapabilityManifestHash()!=null
+                && original.getCapabilityManifestHash().matches("[a-f0-9]{64}")
+                && original.getCapabilityManifestHash().equals(candidate.getCapabilityManifestHash())
+                && original.getCapabilityManifestJson().equals(candidate.getCapabilityManifestJson()));
+        }
+    }
     private final ProductionRecoveryReview reviews;
     private final DeploymentRepository brains;
     private final DeploymentVersionRepository versions;
@@ -55,6 +80,7 @@ public class AuthoringRecovery {
     private final AuthoringStandbyAdoption adoption;
 
     public AuthoringRecovery(@Value("${platform.recovery.authoring-review}") String encoded,
+            @Value("${platform.recovery.authoring-preview-image:}") String previewConfig,
             @Value("${platform.delivery.public-base-url:}") String base, ObjectMapper mapper,
             ProductionRecoveryReview reviews, DeploymentRepository brains, DeploymentVersionRepository versions,
             DeploymentReleaseRepository releases, DeploymentTargetProfileRepository targets,
@@ -64,6 +90,8 @@ public class AuthoringRecovery {
             AuthoringPreviewRoute preview, AuthoringSessionRepository sessions, AuthoringStandbyAdoption adoption) {
         try {
             pin = mapper.readValue(Base64.getDecoder().decode(encoded), Pin.class);
+            previewImage = previewConfig.isBlank() ? null :
+                Objects.requireNonNull(mapper.readValue(Base64.getDecoder().decode(previewConfig), PreviewImage.class));
             require(TARGET.equals(pin.source()) && MODEL.equals(pin.model()) && pin.maxCost()>0
                 && pin.app().matches("[a-z0-9]{24}") && pin.release().matches("rel-[a-z0-9-]+")
                 && pin.workflow().matches("sha256:[0-9a-f]{64}") && pin.allocation().matches("[0-9a-f]{64}")
@@ -154,7 +182,12 @@ public class AuthoringRecovery {
         } catch (java.io.IOException malformed) { throw new ResponseStatusException(CONFLICT); }
         var connection=connections.requireConnection(target);
         var app=coolify.getApplication(connection,pin.app()).orElseThrow();
-        requireApp(pin.app(),app,connection.config(),artifact.getImageRepository(),artifact.getImageDigest());
+        var executable = artifact;
+        if (previewImage!=null) {
+            executable = artifacts.require(previewImage.artifact());
+            previewImage.check(pin, target.getId(), step==Step.VERIFY, artifact, executable);
+        }
+        requireApp(pin.app(),app,connection.config(),executable.getImageRepository(),executable.getImageDigest());
         var headers=prepare ? runtime.bootstrapHeaders(pin.bootstrapKey(),pin.bootstrapSigning())
             : authority.issueReleaseVerificationHeaders(brain,source,false);
         if (step == Step.ADOPT) {
@@ -176,8 +209,10 @@ public class AuthoringRecovery {
         }
         String action=prepare ? "AUTHORING_STANDBY_CONFIGURED" : "AUTHORING_STANDBY_VERIFIED";
         audit.record(action,"DEPLOYMENT_RELEASE",source.getId(),Map.of("app",pin.app(),"target",target.getId(),
-            "workflow",pin.workflow(),"replacementModel",pin.model()));
-        return Map.of("state",action,"release",source.getId(),"version",version.getId());
+            "workflow",pin.workflow(),"replacementModel",pin.model(),
+            "runtimeArtifact",executable.getId(),"imageDigest",executable.getImageDigest()));
+        return Map.of("state",action,"release",source.getId(),"version",version.getId(),
+            "runtimeArtifact",executable.getId(),"imageDigest",executable.getImageDigest());
     }
 
     private String resolve(String value) {

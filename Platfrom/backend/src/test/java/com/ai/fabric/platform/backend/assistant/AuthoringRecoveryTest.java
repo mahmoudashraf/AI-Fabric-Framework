@@ -153,6 +153,46 @@ class AuthoringRecoveryTest {
     private final AuthoringRecovery.Pin pin = new AuthoringRecovery.Pin(AuthoringRecovery.TARGET, "rel-01", "app",
         "sha256:workflow", "store", "receipt", "gpt-5.4-mini", 100, "private", "protected");
 
+    @Test void previewIsBoundToOneUnpromotedBuildAndCannotPrepareOrAdopt() {
+        var original = new DeploymentSourceArtifactEntity();
+        var candidate = new DeploymentSourceArtifactEntity();
+        for (var artifact : java.util.List.of(original, candidate)) {
+            artifact.setArtifactRole("RUNTIME");
+            artifact.setArtifactType("DOCKER_IMAGE");
+            artifact.setServiceName("ai-fabric-runtime");
+            artifact.setImageRepository("registry/runtime");
+            artifact.setCapabilityManifestHash("a".repeat(64));
+            artifact.setCapabilityManifestJson("{\"aiFabricVersion\":\"0.8.72\"}");
+        }
+        original.setId("old");
+        original.setImageDigest("sha256:"+"a".repeat(64));
+        candidate.setId("new");
+        candidate.setImageTag("b".repeat(40));
+        candidate.setGitCommitSha(candidate.getImageTag());
+        candidate.setImageDigest("sha256:"+"b".repeat(64));
+        candidate.setBuildRunId("987654");
+        var image = new AuthoringRecovery.PreviewImage(pin.release(), pin.app(), "worker",
+            original.getImageDigest(), candidate.getId(), candidate.getImageDigest(),
+            candidate.getGitCommitSha(), candidate.getBuildRunId());
+        image.check(pin,"worker",true,original,candidate);
+        assertThatThrownBy(() -> image.check(pin,"worker",false,original,candidate))
+            .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> image.check(pin,"other",true,original,candidate))
+            .isInstanceOf(ResponseStatusException.class);
+        for (var change : java.util.List.<java.util.function.Consumer<DeploymentSourceArtifactEntity>>of(
+                a -> a.setId("unreviewed"), a -> a.setArtifactRole("CONNECTOR"),
+                a -> a.setPromotionChannel("production"), a -> a.setImageRepository("other"),
+                a -> a.setImageDigest(original.getImageDigest()), a -> a.setGitCommitSha("c".repeat(40)),
+                a -> a.setBuildRunId("11"), a -> a.setCapabilityManifestHash("e".repeat(64)),
+                a -> a.setCapabilityManifestJson("{}"))) {
+            var altered = new DeploymentSourceArtifactEntity();
+            org.springframework.beans.BeanUtils.copyProperties(candidate, altered);
+            change.accept(altered);
+            assertThatThrownBy(() -> image.check(pin,"worker",true,original,altered))
+                .isInstanceOf(ResponseStatusException.class);
+        }
+    }
+
     @Test void verifiesExactPrivateWorkerImageAndNoOtherExposure() {
         var raw = mapper.createObjectNode().put("ports_exposes","8097").put("build_pack","dockerimage")
             .put("additional_servers_count",0).put("additional_networks_count",0);
