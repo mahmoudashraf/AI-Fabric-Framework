@@ -21,6 +21,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 class AuthoringRecoveryTest {
+    @Test void privateWorkerMustSignTheActualReleaseAndFreshChallenge() {
+        String app="a".repeat(24), key="ac".repeat(32), image="sha256:"+"b".repeat(64);
+        var proof = java.util.HexFormat.of().parseHex("7521ca4afd42c452490c857a0a9d1c4d4c58e783d06b2ffb3203faac0d2108f1");
+        var nonce = new byte[32];
+        for (int i=0;i<nonce.length;i++) nonce[i]=(byte)i;
+        AuthoringWorkerReceipt.verify(key,app,image,"rel-00ab1234",nonce,proof);
+        assertThatThrownBy(() -> AuthoringWorkerReceipt.verify(key,app,image,"rel-00ab1235",nonce,proof))
+            .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> AuthoringWorkerReceipt.verify(key,app,image,"rel-00ab1234",nonce,new byte[31]))
+            .isInstanceOf(ResponseStatusException.class);
+        nonce[0]++;
+        assertThatThrownBy(() -> AuthoringWorkerReceipt.verify(key,app,image,"rel-00ab1234",nonce,proof))
+            .isInstanceOf(ResponseStatusException.class);
+    }
     @Test void adoptionRequiresOneExplicitlyRetiredDedicatedHandleOnTheSameVerifiedRelease() {
         var old = new DeploymentProviderResourceHandleEntity();
         var source = new DeploymentReleaseEntity();

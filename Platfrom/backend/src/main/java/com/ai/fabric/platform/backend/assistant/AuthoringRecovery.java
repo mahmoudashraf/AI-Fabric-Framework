@@ -156,6 +156,9 @@ public class AuthoringRecovery {
     @Value("${platform.recovery.authoring-release-review:}")
     private String releaseReview;
 
+    @Value("${platform.recovery.authoring-receipt-key:}")
+    private String receiptKey;
+
     private enum Step { PREPARE, VERIFY, ADOPT, ACTIVATE_PATCH }
 
     @PostMapping("/activate-reviewed-release")
@@ -223,10 +226,18 @@ public class AuthoringRecovery {
             var budget = runtime.read("/api/admin/provider-budget",headers);
             requireReadback(pin,version.getId(),inspection.framework(),runtime.read("/api/admin/overview",headers),budget);
             if (activation!=null) {
-                String installed=coolify.requireRuntimeEnvironmentValue(connection,pin.app(),"LOOMAI_RUNTIME_RELEASE_ID");
-                activation.check(previewImage,installed,budget,Instant.now());
-                require(pin.model().equals(coolify.requireRuntimeEnvironmentValue(connection,pin.app(),
-                    "AI_PROVIDERS_GENERATION_MODEL")));
+                if (receiptKey == null || receiptKey.isEmpty()) {
+                    String installed=coolify.requireRuntimeEnvironmentValue(connection,pin.app(),"LOOMAI_RUNTIME_RELEASE_ID");
+                    activation.check(previewImage,installed,budget,Instant.now());
+                    require(pin.model().equals(coolify.requireRuntimeEnvironmentValue(connection,pin.app(),
+                        "AI_PROVIDERS_GENERATION_MODEL")));
+                } else {
+                    // A restricted controller cannot disclose values. Require the serving worker
+                    // to attest the running private container instead; no fallback between proofs.
+                    var observed = AuthoringWorkerReceipt.requireInstalled(receiptKey,pin.app(),
+                        executable.getImageDigest(),activation.release());
+                    activation.check(previewImage,observed,budget,Instant.now());
+                }
                 return adoption.commit(pin,inspection.worker(),props.getRuntimeUrl(),budget,runtime,reviews,activation);
             }
             return adoption.commit(pin,inspection.worker(),props.getRuntimeUrl(),budget,runtime,reviews,null);
