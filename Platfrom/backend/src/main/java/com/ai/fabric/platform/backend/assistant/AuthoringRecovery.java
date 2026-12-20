@@ -52,6 +52,7 @@ public class AuthoringRecovery {
     private final String base;
     private final AuthoringPreviewRoute preview;
     private final AuthoringSessionRepository sessions;
+    private final AuthoringStandbyAdoption adoption;
 
     public AuthoringRecovery(@Value("${platform.recovery.authoring-review}") String encoded,
             @Value("${platform.delivery.public-base-url:}") String base, ObjectMapper mapper,
@@ -60,7 +61,7 @@ public class AuthoringRecovery {
             DeploymentSourceArtifactService artifacts, CoolifyTargetProfileResolver connections,
             CoolifyApiClient coolify, ManagedAssistantRuntime runtime, DeploymentRuntimeAuthorityService authority,
             PlatformSecretService secrets, PlatformAuditService audit, AuthoringProperties props,
-            AuthoringPreviewRoute preview, AuthoringSessionRepository sessions) {
+            AuthoringPreviewRoute preview, AuthoringSessionRepository sessions, AuthoringStandbyAdoption adoption) {
         try {
             pin = mapper.readValue(Base64.getDecoder().decode(encoded), Pin.class);
             require(TARGET.equals(pin.source()) && MODEL.equals(pin.model()) && pin.maxCost()>0
@@ -76,6 +77,7 @@ public class AuthoringRecovery {
         this.coolify=coolify; this.runtime=runtime; this.authority=authority; this.secrets=secrets;
         this.audit=audit; this.props=props;
         this.preview=preview; this.sessions=sessions;
+        this.adoption=adoption;
     }
 
     static void require(boolean ok) {
@@ -109,22 +111,28 @@ public class AuthoringRecovery {
             && Instant.parse(budget.path("effectiveExpiresAt").asText()).isAfter(Instant.now()));
     }
 
+    private enum Step { PREPARE, VERIFY, ADOPT }
+
     @PostMapping("/prepare")
-    public Map<String,String> prepare() { return reconcile(true); }
+    public Map<String,String> prepare() { return reconcile(Step.PREPARE); }
 
     @PostMapping("/verify")
-    public Map<String,String> verify() { return reconcile(false); }
+    public Map<String,String> verify() { return reconcile(Step.VERIFY); }
+
+    @PostMapping("/adopt")
+    public Map<String,String> adopt() { return reconcile(Step.ADOPT); }
 
     @PostMapping("/preview/{id}")
     public Map<String,String> preview(@PathVariable String id) {
-        var receipt = reconcile(false);
+        var receipt = reconcile(Step.VERIFY);
         var session = sessions.findById(id).orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
         preview.select(session, PlatformSecurityContext.actorIdOrSystem(), pin.release(), pin.workflow(), Instant.now());
         audit.record("AUTHORING_STANDBY_PREVIEW","DEPLOYMENT_RELEASE",pin.release(),Map.of("session", id));
         return receipt;
     }
 
-    private Map<String,String> reconcile(boolean prepare) {
+    private Map<String,String> reconcile(Step step) {
+        boolean prepare = step == Step.PREPARE;
         var actor=PlatformSecurityContext.currentPrincipal();
         if (actor==null || actor.role()!=PlatformRole.PLATFORM_ADMIN) throw new ResponseStatusException(FORBIDDEN);
         require("https://api.loomai.pro".equals(base) && BRAIN.equals(props.getDeploymentId())
@@ -149,6 +157,12 @@ public class AuthoringRecovery {
         requireApp(pin.app(),app,connection.config(),artifact.getImageRepository(),artifact.getImageDigest());
         var headers=prepare ? runtime.bootstrapHeaders(pin.bootstrapKey(),pin.bootstrapSigning())
             : authority.issueReleaseVerificationHeaders(brain,source,false);
+        if (step == Step.ADOPT) {
+            // The standby listener is gone after cutover. Require proof from the normal authenticated route.
+            var budget = runtime.read("/api/admin/provider-budget",headers);
+            requireReadback(pin,version.getId(),inspection.framework(),runtime.read("/api/admin/overview",headers),budget);
+            return adoption.commit(pin,inspection.worker(),props.getRuntimeUrl(),budget,runtime,reviews);
+        }
         requireReadback(pin,version.getId(),inspection.framework(),runtime.readReplacement("/api/admin/overview",headers),
             runtime.readReplacement("/api/admin/provider-budget",headers));
         if (prepare) {

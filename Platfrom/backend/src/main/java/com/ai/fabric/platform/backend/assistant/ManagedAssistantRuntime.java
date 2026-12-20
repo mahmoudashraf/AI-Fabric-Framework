@@ -163,6 +163,10 @@ public class ManagedAssistantRuntime {
         var frozen = authority.requireReleaseUnchangedForProvisioning(deployment, version, release);
         var artifact = artifacts.resolve(release);
         if (!version.getAiFabricFrameworkVersion().equals(parse(artifact.getCapabilityManifestJson()).path("aiFabricVersion").asText())) throw changed();
+        if (metadata.has("mountedPublication") || AuthoringRecovery.APP_NAME.equals(app.name())) {
+            // The provider key and reviewed workflow live on a sealed worker mount, never in controller variables.
+            throw new ResponseStatusException(CONFLICT,"AUTHORING_REVIEW_MOUNTED_PUBLICATION_BEFORE_UPDATE");
+        }
         boolean mounted = metadata.has("stagingMountedWorkflow") || ReviewedAuthoringMove.APP.equals(app.uuid())
             || ReviewedAuthoringMove.URL.equals(handle.getFqdn());
         Map<String, String> runtimeEnvironment;

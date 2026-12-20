@@ -2,6 +2,13 @@ package com.ai.fabric.platform.backend.assistant;
 
 import com.ai.fabric.platform.backend.deployment.service.CoolifyApplicationSummary;
 import com.ai.fabric.platform.backend.deployment.service.CoolifyTargetProfileConfig;
+import com.ai.fabric.platform.backend.deployment.entity.*;
+import com.ai.fabric.platform.backend.deployment.repository.*;
+import com.ai.fabric.platform.backend.deployment.service.CoolifyConnection;
+import com.ai.fabric.platform.backend.deployment.service.CoolifyTargetProfileResolver;
+import com.ai.fabric.platform.backend.deployment.service.ProductionRecoveryReview;
+import com.ai.fabric.platform.backend.audit.service.PlatformAuditService;
+import org.springframework.jdbc.core.JdbcTemplate;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
@@ -14,6 +21,105 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
 class AuthoringRecoveryTest {
+    @Test void adoptionRequiresOneExplicitlyRetiredDedicatedHandleOnTheSameVerifiedRelease() {
+        var old = new DeploymentProviderResourceHandleEntity();
+        var source = new DeploymentReleaseEntity();
+        var target = new DeploymentTargetProfileEntity();
+        var controller = com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.COOLIFY;
+        var handle = "asst-" + java.util.UUID.randomUUID();
+        var url = "http://private:8097";
+        target.setId(AuthoringRecovery.TARGET);
+        target.setProviderType(controller);
+        target.setEnvironmentName("production");
+        target.setActive(true);
+        source.setProviderResourceHandleId(handle);
+        source.setId(pin.release());
+        source.setTargetProfileId(target.getId());
+        source.setDeploymentId(AuthoringRecovery.BRAIN);
+        source.setStatus("APPLIED_VERIFIED");
+        source.setVerificationStatus("PASSED");
+        old.setId(handle);
+        old.setTargetProfileId(target.getId());
+        old.setDeploymentId(source.getDeploymentId());
+        old.setReleaseId(source.getId());
+        old.setProviderType(controller);
+        old.setResourceKind(com.ai.fabric.platform.backend.deployment.model.PreservedExternalBindingKinds.MANAGED_ASSISTANT);
+        old.setFqdn(url);
+        old.setProviderResourceUuid("previous");
+        old.setStatus("ACTIVE");
+        var one = java.util.List.of(old);
+        Runnable check = () -> AuthoringStandbyAdoption.checkPrior(handle,target,source,one,"replacement",url);
+        check.run();
+        assertThatThrownBy(() -> AuthoringStandbyAdoption.checkPrior("",target,source,one,"replacement",url))
+            .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> AuthoringStandbyAdoption.checkPrior(handle,target,source,one,"previous",url))
+            .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> AuthoringStandbyAdoption.checkPrior(handle,target,source,java.util.List.of(old,old),"replacement",url))
+            .isInstanceOf(ResponseStatusException.class);
+        target.setPlatformServicesAllowed(true);
+        assertThatThrownBy(check::run).isInstanceOf(ResponseStatusException.class);
+        target.setPlatformServicesAllowed(false);
+        old.setDeploymentId("other-owner");
+        assertThatThrownBy(check::run).isInstanceOf(ResponseStatusException.class);
+        old.setDeploymentId(source.getDeploymentId());
+        source.setVerificationStatus("FAILED");
+        assertThatThrownBy(check::run).isInstanceOf(ResponseStatusException.class);
+        source.setVerificationStatus("PASSED");
+        old.setStatus("SUPERSEDED");
+        assertThatThrownBy(check::run).isInstanceOf(ResponseStatusException.class);
+        old.setStatus("ACTIVE");
+        assertReplacement(target,source,old,url);
+    }
+
+    private void assertReplacement(DeploymentTargetProfileEntity target, DeploymentReleaseEntity release,
+                                   DeploymentProviderResourceHandleEntity old, String url) {
+        var jdbc = mock(JdbcTemplate.class);
+        var handles = mock(DeploymentProviderResourceHandleRepository.class);
+        var targets = mock(DeploymentTargetProfileRepository.class);
+        var releases = mock(DeploymentReleaseRepository.class);
+        var brains = mock(DeploymentRepository.class);
+        var connections = mock(CoolifyTargetProfileResolver.class);
+        var audit = mock(PlatformAuditService.class);
+        var reviews = mock(ProductionRecoveryReview.class);
+        var runtime = mock(ManagedAssistantRuntime.class);
+        var brain = new DeploymentEntity();
+        brain.setActiveVersionId("v1");
+        release.setDeploymentVersionId("v1");
+        release.setProvisioningDetailsJson(mapper.createObjectNode().put("providerResourceHandleId",old.getId())
+            .put("applicationId","previous").put("softwareOnly",true).toString());
+        old.setMetadataJson("{\"infrastructureOwned\":false,\"budget\":{\"storeUuid\":\"previous-store\"}}");
+        var worker = new DeploymentTargetProfileEntity();
+        worker.setId("new-worker");
+        worker.setActive(true);
+        worker.setCredentialRefId("new-ref");
+        worker.setEnvironmentName("production");
+        worker.setResourceDefaultsJson("{}");
+        when(brains.findByIdForUpdate(AuthoringRecovery.BRAIN)).thenReturn(java.util.Optional.of(brain));
+        when(releases.findByIdForUpdate(pin.release())).thenReturn(java.util.Optional.of(release));
+        when(targets.findById(target.getId())).thenReturn(java.util.Optional.of(target));
+        when(targets.findById(worker.getId())).thenReturn(java.util.Optional.of(worker));
+        when(reviews.inspect(AuthoringRecovery.BRAIN,pin.release())).thenReturn(
+            new ProductionRecoveryReview.Result(pin.release(),"f",worker.getId(),"authoring",false));
+        when(handles.findByTargetProfileIdOrderByUpdatedAtDesc(target.getId())).thenReturn(java.util.List.of(old));
+        when(connections.requireConnection(worker)).thenReturn(new CoolifyConnection(null,null,mock(CoolifyTargetProfileConfig.class)));
+        var adoption = new AuthoringStandbyAdoption(old.getId(),jdbc,handles,targets,brains,releases,connections,audit,mapper);
+        var budget = mapper.createObjectNode().put("storeUuid",pin.store());
+        assertThatThrownBy(() -> adoption.commit(pin,worker.getId(),url,budget,runtime,reviews))
+            .isInstanceOf(ResponseStatusException.class);
+        verify(handles,never()).saveAndFlush(any());
+        assertThat(old.getStatus()).isEqualTo("ACTIVE");
+        when(jdbc.queryForObject(anyString(),eq(Boolean.class),eq(target.getId()),eq(AuthoringRecovery.BRAIN),
+            eq(AuthoringRecovery.BRAIN),eq(pin.release()))).thenReturn(true);
+        var proof = adoption.commit(pin,worker.getId(),url,budget,runtime,reviews);
+        assertThat(proof.get("state")).isEqualTo("AUTHORING_REPLACEMENT_BOUND");
+        assertThat(target.getCredentialRefId()).isEqualTo("new-ref");
+        assertThat(old.getStatus()).isEqualTo("SUPERSEDED");
+        assertThat(release.getProviderResourceHandleId()).isNotEqualTo(old.getId());
+        verify(handles).saveAndFlush(argThat(h -> h.getId().equals(release.getProviderResourceHandleId())
+            && h.getProviderResourceUuid().equals(pin.app()) && h.getMetadataJson().contains(pin.workflow())));
+        verify(runtime).requireInstalled(brain,release);
+    }
+
     @Test void onlyTheSelectedOperatorSessionCanPreviewAndItCannotWriteOrSilentlyFailOver() {
         var route = new AuthoringPreviewRoute();
         var now = Instant.now();
