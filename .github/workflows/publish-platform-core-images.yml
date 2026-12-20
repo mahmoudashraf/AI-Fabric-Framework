@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - Platform-V11
+      - codex/loomai-inbox-retirement-20261220
     paths:
       - ".github/workflows/publish-platform-core-images.yml"
       - "Platfrom/backend/**"
@@ -82,7 +83,7 @@ jobs:
   publish-backend:
     name: Publish Platform backend image
     needs: changes
-    if: needs.changes.outputs.backend == 'true'
+    if: needs.changes.outputs.backend == 'true' && github.ref_name != 'codex/loomai-inbox-retirement-20261220'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

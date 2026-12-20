@@ -84,7 +84,7 @@ async function run(name, callback, options = {}) {
   const page = await browser.newPage({ viewport: options.viewport ?? { width: 1440, height: 900 } })
   page.setDefaultTimeout(15000)
   const requests = [], errors = [], unexpected = []
-  let state = draft(), installs = options.empty ? [] : [installed()], failSave = false
+  let state = draft(), installs = options.installs ?? (options.empty ? [] : [installed()]), failSave = false
   const failRead = options.failRead
   let readsRemaining = options.failRead ? 1 : 0
   if (options.empty) state.actionsConfig.actions = []
@@ -189,6 +189,26 @@ const installFields = [
 const storageManifest = { contributions: { datasets: ['documentStorage', 'archiveStorage'].map(bindingRefField => ({ sourceConnector: { connectorType: 'S3_COMPATIBLE_OBJECT_STORAGE', bindingRefField } })) } }
 
 try {
+  const channel = { pluginType: 'INTEGRATION', contributions: { actionIds: [] } }
+  const inbox = installed({ ...channel, id: 'old', pluginId: 'mkp-integration-basic-loomai-inbox', pluginDisplayName: 'Basic Inbox', status: 'DISABLED' })
+  const desk = installed({ ...channel, id: 'desk', pluginId: 'mkp-integration-loomai-desk', pluginDisplayName: 'LoomAI Desk' })
+  const bookmark = 'capabilities/install%3Aold?view=connection&pluginVersion=1.3.0'
+  await run('old Inbox bookmark opens only the active Desk and drops the obsolete version', async ({ page, requests }) => {
+    await page.getByText('Connect LoomAI Desk', { exact: true }).waitFor()
+    const location = new URL(page.url())
+    assert.equal(decodeURIComponent(location.pathname), '/smart-brains/brain-a/capabilities/install:desk')
+    assert.deepEqual(Object.fromEntries(location.searchParams), { targetProfileId: 'target-exact', view: 'connection' })
+    assert.ok(requests.every(r => r.method === 'GET' && !r.path.includes(inbox.pluginId)))
+  }, { path: bookmark, installs: [inbox, desk] })
+  await run('retired bookmark never enables a disabled Desk or redirects to another Brain', async ({ page, requests }) => {
+    await page.getByText('Inbox has been retired', { exact: true }).waitFor()
+    await page.getByRole('link', { name: 'Back to capabilities' }).click()
+    const table = page.getByRole('table', { name: 'Your capabilities' })
+    await table.getByText('LoomAI Desk', { exact: true }).first().waitFor()
+    assert.equal(await table.getByText('Basic Inbox').count(), 0)
+    assert.ok(requests.every(r => r.method === 'GET' && !r.path.includes(inbox.pluginId)))
+  }, { path: bookmark, installs: [inbox, { ...desk, status: 'DISABLED' }, { ...desk, id: 'other', deploymentId: 'brain-b', pluginDisplayName: 'Other desk' }] })
+
   await run('installer shows provider examples and declared boolean help without supplying connection values', async ({ page, requests }) => {
     const endpoint = page.getByRole('textbox', { name: /^Service endpoint/ })
     await endpoint.waitFor()

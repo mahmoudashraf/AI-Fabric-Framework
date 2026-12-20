@@ -13,7 +13,7 @@ import {
 } from '@mui/material'
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { Link as RouterLink, useLocation, useMatch } from 'react-router-dom'
+import { Link as RouterLink, Navigate, useLocation, useMatch } from 'react-router-dom'
 import {
   fetchDeploymentDraft, fetchDeploymentMarketplaceInstalls, fetchMarketplacePlugins, fetchDeploymentWorkspace,
   type DeploymentMarketplaceInstallSummary, type MarketplacePluginSummary,
@@ -35,6 +35,10 @@ function record(value: unknown): RecordValue {
 function text(value: unknown): string { return typeof value === 'string' ? value : '' }
 function readable(value: string): string { return value.replace(/[_-]/g, ' ') }
 
+// V216 retired Inbox but retained its installation records for release history.
+const RETIRED_INBOX = 'mkp-integration-basic-loomai-inbox'
+const DESK = 'mkp-integration-loomai-desk'
+
 export function capabilityRows(installs: DeploymentMarketplaceInstallSummary[], actionsConfig: unknown): Capability[] {
   const candidates = record(actionsConfig).actions
   const actions = (Array.isArray(candidates) ? candidates : []).map(record).filter((action) => text(action.name))
@@ -42,7 +46,7 @@ export function capabilityRows(installs: DeploymentMarketplaceInstallSummary[], 
   const owned = new Set<string>()
   const rows: Capability[] = []
   for (const install of installs) {
-    if (install.pluginType === 'INFERENCE_PROFILE') continue
+    if (install.pluginType === 'INFERENCE_PROFILE' || install.pluginId === RETIRED_INBOX) continue
     for (const actionId of install.contributions.actionIds) {
       const action = byName.get(actionId) ?? null
       owned.add(actionId)
@@ -69,7 +73,8 @@ export function capabilityRows(installs: DeploymentMarketplaceInstallSummary[], 
 }
 
 export function availableCapabilities(plugins: MarketplacePluginSummary[]): MarketplacePluginSummary[] {
-  return plugins.filter((plugin) => plugin.pluginType === 'ACTION' || plugin.pluginType === 'DATA' || plugin.pluginType === 'INTEGRATION')
+  return plugins.filter((plugin) => plugin.id !== RETIRED_INBOX
+    && (plugin.pluginType === 'ACTION' || plugin.pluginType === 'DATA' || plugin.pluginType === 'INTEGRATION'))
 }
 
 export function capabilityInputs(action: RecordValue): { name: string; description: string; type: string; required: boolean }[] {
@@ -154,6 +159,23 @@ export function BrainCapabilitiesPage() {
 
   if (mcpView) return <McpConnections key={`${brainId}:${targetProfileId}`} brainId={brainId} targetProfileId={targetProfileId}
     canManage={workspaceQuery.data?.access.canAdmin === true} canImport={workspaceQuery.data?.access.canEdit === true} actionsConfig={draftQuery.data?.actionsConfig} href={href} />
+
+  const inboxLink = available ? selectedPluginId === RETIRED_INBOX : installsQuery.data?.some(install =>
+    install.deploymentId === brainId && install.pluginId === RETIRED_INBOX && detailKey === `install:${install.id}`)
+  if (inboxLink && !loading && !error) {
+    const desks = rows.filter(row => row.kind === 'integration' && row.install?.deploymentId === brainId
+      && row.install.pluginId === DESK && row.install.status === 'ENABLED')
+    if (desks.length === 1) {
+      return <Navigate replace to={link(`capabilities/${encodeURIComponent(desks[0].key)}`,
+        connection || setup ? { view: 'connection' } : {})} />
+    }
+    return <Box sx={pageSx}>
+      <BrainPageHeader title="Inbox has been retired" />
+      <Alert severity="info">LoomAI Desk replaces Inbox. Check this Brain’s capabilities before connecting Desk.</Alert>
+      <Button component={RouterLink} to={href('capabilities')} sx={{ alignSelf: 'flex-start', mt: 2 }}
+        startIcon={<ArrowBackRoundedIcon />}>Back to capabilities</Button>
+    </Box>
+  }
 
   if (setup && selectedPlugin || connection && selected?.install) {
     const pluginId = setup ? selectedPlugin!.id : selected!.install!.pluginId
