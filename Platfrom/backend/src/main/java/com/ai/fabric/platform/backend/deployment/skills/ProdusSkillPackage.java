@@ -18,6 +18,7 @@ import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Offline, text-only import. Nothing under the inspected repository, user home or externalReferences is loaded. */
 public final class ProdusSkillPackage {
@@ -30,11 +31,27 @@ public final class ProdusSkillPackage {
         "journey-interpret", "408eabef294a4e8d7aba4d21d31f2ea98b993da74ed38208b6676414c00b7375",
         "journey-plan", "4c4653b6157430de19684df2b6c7a384a7770a1f72d9d3268e09c584cd41d92f");
     // The catalogue proposes a binding. Only this reviewed executor contract can authorize one.
-    private static final Map<String, Target> SUPPORTED = Map.of(
+    private static final Map<String, Target> BASE = Map.of(
         "market-fit-assessment", new Target("TASK", "journey-interpret", "buyer-demand"),
         "remediation-planning", new Target("TASK", "journey-plan", "accepted-findings"),
         "performance-review", new Target("WORKER_PHASE", "PERFORMANCE", "SOURCE"),
         "reliability-review", new Target("WORKER_PHASE", "RELIABILITY", "SOURCE"));
+    private static final Map<String, Target> ENGINEERING = Map.of(
+        "architecture-review", new Target("WORKER_PHASE", "ARCHITECTURE", "SOURCE"),
+        "control-evidence", new Target("WORKER_PHASE", "CONTROLS", "SOURCE"),
+        "devops-review", new Target("WORKER_PHASE", "DEVOPS", "SOURCE"),
+        "maintainability-review", new Target("WORKER_PHASE", "MAINTAINABILITY", "SOURCE"));
+
+    static int maxBindings() {
+        return BASE.size() + ENGINEERING.size();
+    }
+
+    static boolean completeWorkerMap(Set<String> targets) {
+        if (targets.isEmpty()) return true;
+        if (!targets.contains("PERFORMANCE") || !targets.contains("RELIABILITY")) return false;
+        return targets.size() == 2 || targets.size() == 2 + ENGINEERING.size()
+            && ENGINEERING.values().stream().allMatch(method -> targets.contains(method.code()));
+    }
 
     private ProdusSkillPackage() {}
 
@@ -58,10 +75,15 @@ public final class ProdusSkillPackage {
             JsonNode catalog = JSON.readTree(verified(root.resolve("catalog.json"), catalogDigest));
             require(catalog.isObject() && catalog.size() == 4 && catalog.has("status") && catalog.has("externalReferences")
                 && catalog.path("formatVersion").isIntegralNumber() && catalog.path("formatVersion").intValue() == 1
-                && catalog.path("skills").isObject() && catalog.path("skills").size() == SUPPORTED.size());
+                && catalog.path("skills").isObject());
+            // Retain the original catalogue's attribution for existing deployment receipts.
+            // A new release must supply the complete extension, never arbitrary extra files.
+            var supported = new java.util.TreeMap<>(BASE);
+            if (catalog.path("skills").size() == maxBindings()) supported.putAll(ENGINEERING);
+            require(catalog.path("skills").size() == supported.size());
             List<Method> methods = new ArrayList<>();
-            for (String name : SUPPORTED.keySet().stream().sorted().toList()) {
-                Target target = SUPPORTED.get(name);
+            for (String name : supported.keySet()) {
+                Target target = supported.get(name);
                 JsonNode entry = catalog.path("skills").path(name);
                 JsonNode proposed = entry.path("proposedBinding");
                 String version = entry.path("version").textValue();

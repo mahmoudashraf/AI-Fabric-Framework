@@ -37,7 +37,8 @@ public final class SkillBindings {
     public static List<Pin> pins(JsonNode behavior) {
         if (!bound(behavior)) return List.of();
         JsonNode bindings = behavior.path(FIELD);
-        require(bindings.isArray() && bindings.size() <= 4, "Choose at most one approved skill for each supported target.");
+        require(bindings.isArray() && bindings.size() <= ProdusSkillPackage.maxBindings(),
+            "Choose at most one approved skill for each supported target.");
         var sorted = new TreeMap<String, Pin>();
         for (JsonNode item : bindings) {
             require(item.isObject() && item.size() == FIELDS.size() && FIELDS.stream().allMatch(key ->
@@ -73,11 +74,9 @@ public final class SkillBindings {
             }
         }
         // ProdUS SOURCE grants pin one complete map. A partial map cannot be admitted by that worker.
-        if (sorted.values().stream().anyMatch(pin -> !pin.task())) {
-            require(sorted.containsKey("WORKER_PHASE:PERFORMANCE") && sorted.containsKey("WORKER_PHASE:RELIABILITY")
-                && sorted.values().stream().filter(pin -> !pin.task()).count() == 2,
-                "Select or remove both PERFORMANCE and RELIABILITY for the source worker.");
-        }
+        var phases = sorted.values().stream().filter(pin -> !pin.task()).map(Pin::target).collect(Collectors.toSet());
+        require(ProdusSkillPackage.completeWorkerMap(phases),
+            "Select both PERFORMANCE and RELIABILITY, all six engineering methods, or no worker methods.");
         return List.copyOf(sorted.values());
     }
 

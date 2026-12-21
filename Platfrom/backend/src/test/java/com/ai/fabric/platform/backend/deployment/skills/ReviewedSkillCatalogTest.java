@@ -94,6 +94,29 @@ class ReviewedSkillCatalogTest {
         }
     }
 
+    @Test void engineeringRequiresEveryNewApprovalWithoutRewritingTheOriginalReceipt() throws Exception {
+        var additions = List.of("architecture-review", "maintainability-review", "devops-review", "control-evidence");
+        var more = SkillFixtures.review(temp.resolve("expanded"), "owner", "tenant", "0.1.0", additions);
+        var both = catalog(review, more);
+        var original = SkillFixtures.behavior(review, true);
+        var prior = catalog.resolve("d", original).receipt(original);
+        both.verifyRelease(deployment, original, prior);
+        var all = SkillFixtures.behavior(more, true);
+        var receipt = both.resolve("d", all).receipt(all);
+        assertThat(receipt.path("workerMethods")).hasSize(6);
+        assertThat(receipt.path("workerMethodMapDigest")).isNotEqualTo(prior.path("workerMethodMapDigest"));
+        assertThat(receipt.at("/workerMethods/0/target").asText()).isEqualTo("ARCHITECTURE");
+        both.verifyRelease(deployment, all, receipt);
+        assertThatThrownBy(() -> catalog.resolve("d", all)).hasMessageContaining("not approved");
+        assertThatThrownBy(() -> both.verifyRelease(deployment, all, prior)).isInstanceOf(ResponseStatusException.class);
+        ((ObjectNode) all.withArray(SkillBindings.FIELD).get(0)).put("target", "OTHER");
+        assertThatThrownBy(() -> both.resolve("d", all)).hasMessageContaining("all six");
+        all.withArray(SkillBindings.FIELD).remove(0);
+        assertThatThrownBy(() -> both.resolve("d", all)).hasMessageContaining("all six");
+        var partial = SkillFixtures.review(temp.resolve("partial"), "owner", "tenant", "0.1.0", additions.subList(0, 1));
+        assertThat(catalog(partial).options("d")).isEmpty();
+    }
+
     @Test void pinsCannotOverrideTheExecutorOrTheJourneyContract() {
         for (String field : List.of("vectorSpaces", "readActions", "writeActions")) {
             var changed = behavior.deepCopy();

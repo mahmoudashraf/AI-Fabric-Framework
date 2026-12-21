@@ -17,11 +17,16 @@ public final class SkillFixtures {
 
     public static SkillPackageProperties.Review review(Path directory, String customer, String tenant, String version)
         throws IOException {
+        return review(directory, customer, tenant, version, List.of());
+    }
+
+    static SkillPackageProperties.Review review(Path directory, String customer, String tenant, String version,
+                                                 List<String> additions) throws IOException {
         var root = Files.createDirectories(directory).toRealPath();
         var catalog = MAPPER.createObjectNode().put("formatVersion", 1).put("status", "draft");
         catalog.putObject("externalReferences");
         var methods = catalog.putObject("skills");
-        for (String name : NAMES) {
+        for (String name : java.util.stream.Stream.concat(NAMES.stream(), additions.stream()).toList()) {
             var content = "---\nname: " + name + "\ndescription: Synthetic\nmetadata:\n  version: \"" + version
                 + "\"\n---\n\nTEST-METHOD-" + name + "\n";
             Files.writeString(Files.createDirectory(root.resolve(name)).resolve("SKILL.md"), content);
@@ -32,11 +37,15 @@ public final class SkillFixtures {
                 case "remediation-planning" -> binding.put("task", "journey-plan").put("scope", "accepted-findings");
                 case "performance-review" -> binding.put("sourcePhase", "PERFORMANCE");
                 case "reliability-review" -> binding.put("sourcePhase", "RELIABILITY");
+                case "architecture-review" -> binding.put("sourcePhase", "ARCHITECTURE");
+                case "maintainability-review" -> binding.put("sourcePhase", "MAINTAINABILITY");
+                case "devops-review" -> binding.put("sourcePhase", "DEVOPS");
+                case "control-evidence" -> binding.put("sourcePhase", "CONTROLS");
             }
         }
         Files.writeString(root.resolve("catalog.json"), catalog.toString());
         return new SkillPackageProperties.Review(root, "a".repeat(40), ProdusSkillPackage.digest(catalog.toString()),
-            "ProdUS", "Fixture", "reviewer", "synthetic only", customer, tenant, NAMES);
+            "ProdUS", "Fixture", "reviewer", "synthetic only", customer, tenant, additions.isEmpty() ? NAMES : additions);
     }
 
     public static ObjectNode behavior(SkillPackageProperties.Review review, boolean worker) throws IOException {
