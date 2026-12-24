@@ -13,6 +13,16 @@ final class AuthoringTeam {
     private static final String EXTENSIONS = "/behaviorConfig/executionExtensions";
     private static final String AUTONOMY = "/providerConfig/conversationalAutonomy";
     private static final List<String> PRESETS = List.of("tone", "answerLength", "answerBreadth", "nextSteps");
+    // A permissive JSON draft can persist arbitrary keys. An unknown new field cannot
+    // be presented as an executable response setting by the specialist.
+    private static final Set<String> RESPONSE_FIELDS = Set.of(
+        "systemPrompt", "intentExtractionPrompt", "actionSelectionPrompt", "clarificationPrompt",
+        "answerGenerationPrompt", "retrievalPrompt", "assistantUiPrompt", "aiBehaviour",
+        "ragSimilarityThreshold", "ragMaxDocumentsUsedForContext", "ragMaxContextChars",
+        "responseGenerationMaxTokensConcise", "responseGenerationMaxTokensStandard",
+        "responseGenerationMaxTokensDeep", "smartSuggestionsEnabled");
+    private static final String GENERATION_SCOPE = "The overall generation output token limit belongs to models-search, "
+        + "not response length, mode-specific limits or prompt instructions.";
     private static final Map<String, List<String>> AREAS = Map.of(
         "actions", List.of("/actionsConfig"), "connections", List.of("/routingConfig"),
         "knowledge", List.of("/entityConfig", "/knowledgeSourceConfig", "/marketplaceDatasetConfig"),
@@ -83,8 +93,21 @@ final class AuthoringTeam {
 
     // Check the effective merged values, not just the JSON pointers supplied by the planner.
     static void verifyChanges(String profile, JsonNode before, JsonNode after) {
+        verifyChanges(profile, before, after, false);
+    }
+
+    static void verifyChanges(String profile, JsonNode before, JsonNode after, boolean restoringReceipt) {
         if (profile == null) return;
         if ("guide".equals(profile) || "models-search".equals(profile) && !before.at(AUTONOMY).equals(after.at(AUTONOMY))) throw denied();
+        if (!restoringReceipt && "responses".equals(profile)) {
+            var prompts = before.path("promptConfig");
+            for (var entry : after.path("promptConfig").properties()) {
+                if (!RESPONSE_FIELDS.contains(entry.getKey()) && !prompts.has(entry.getKey()))
+                    throw new AuthoringContractException("RESPONSE_FIELD_UNSUPPORTED",
+                        "This is not a supported response field. Read the full response contract or return HAND_BACK "
+                        + "for work outside this assignment. " + GENERATION_SCOPE);
+            }
+        }
         if (!before.at(EXTENSIONS).equals(after.at(EXTENSIONS))) {
             Set<String> editable = switch (profile) {
                 case "teams" -> Set.of("SPECIALIST_ASSISTANCE");
@@ -104,8 +127,8 @@ final class AuthoringTeam {
     private static String assignmentScope(String profile) {
         return switch (profile) {
             case "api" -> "API definitions and connections only. No response tone, length, breadth or next-step settings verified here.";
-            case "responses" -> "Response settings only. No APIs, knowledge sources, model or team settings verified here.";
-            case "models-search" -> "Model providers, output limits, search and reranking only. Not specialist teams, plans or manager instructions.";
+            case "responses" -> "Response style, instructions and conversational autonomy only. " + GENERATION_SCOPE;
+            case "models-search" -> "Model providers, generation output token limits, search and reranking only. Not specialist teams, plans or manager instructions.";
             case "teams" -> "Specialist and manager settings only.";
             case "data" -> "Knowledge and data-source settings only.";
             case "workspace" -> "Workspace and human support settings only.";
@@ -208,6 +231,16 @@ final class AuthoringTeam {
                 + "For a mixed request handle only your part; the manager can assign the rest.");
         }
         var evidence = outcome(mapper, profile, "OBSERVED", view, null);
+        if ("responses".equals(profile) && paths.contains("/promptConfig")) {
+            if (full) contracts.set("supportedPromptFields", mapper.valueToTree(new TreeSet<>(RESPONSE_FIELDS)));
+            evidence.put("modelBoundary", GENERATION_SCOPE + " Return HAND_BACK for that work.");
+        }
+        if ("models-search".equals(profile) && paths.contains("/providerConfig")) {
+            String key = generationLimitField(view.path("providerConfig"));
+            evidence.put("generationLimit", "For the overall generation output token limit SET /providerConfig/"
+                + key + " to the requested positive integer. Omit all settings to preserve. "
+                + "For a requested save use authoring_update_draft directly with returnAfterSuccess:true.");
+        }
         // The next source read can displace the detailed contract. Retain only shape and scope, not definitions.
         if ("api".equals(profile)) {
             evidence.set("areas", mapper.valueToTree(selected));
@@ -293,6 +326,11 @@ final class AuthoringTeam {
         evidence.put("otherPromptsUnchanged", original.equals(persisted));
     }
 
+    private static String generationLimitField(JsonNode provider) {
+        return provider.has("generationMaxTokens") || !provider.has("openaiMaxTokens")
+            ? "generationMaxTokens" : "openaiMaxTokens";
+    }
+
     static ObjectNode outcome(ObjectMapper mapper, String profile, String state, JsonNode configuration, JsonNode diff) {
         var result = mapper.createObjectNode().put("profile", profile).put("state", state);
         if ("responses".equals(profile) && !"CHECKED_NOT_SAVED".equals(state) && configuration.has("promptConfig"))
@@ -302,6 +340,12 @@ final class AuthoringTeam {
             result.put("receiptScope", assignmentScope(profile));
             result.put("requestCoverage", "Only the listed fields are evidenced by this effect. "
                 + "Other requested areas need their own observations or receipts, even if this assignment is COMPLETE.");
+            if ("models-search".equals(profile)) {
+                var provider = configuration.path("providerConfig");
+                var field = generationLimitField(provider);
+                for (var change : diff) if (("/providerConfig/" + field).equals(change.path("path").asText())
+                    && provider.path(field).isIntegralNumber()) result.set("generationOutputLimit", provider.path(field));
+            }
         }
         if (diff != null) {
             var fields = result.putArray("fields");

@@ -189,6 +189,42 @@ class AuthoringTeamTest {
         assertThat(api.has("changedPresets")).isFalse();
     }
 
+    @Test void aNewUnknownPromptOptionIsNotASaveButExistingExtensionsCanBeRestored() throws Exception {
+        var before = view("responses", null, "FULL").path("configuration");
+        ObjectNode changed = before.deepCopy();
+        var prompts = changed.withObject("/promptConfig");
+        prompts.put("responseGenerationMaxTokensDeep", 4096).put("smartSuggestionsEnabled", true);
+        AuthoringTeam.verifyChanges("responses", before, changed);
+        prompts.put("outputTokenLimit", 1024);
+        assertThatThrownBy(() -> AuthoringTeam.verifyChanges("responses", before, changed))
+            .isInstanceOf(AuthoringContractException.class).hasMessageContaining("HAND_BACK").hasMessageContaining("models-search");
+        prompts.remove("outputTokenLimit");
+        prompts.remove("privatePrompt");
+        AuthoringTeam.verifyChanges("responses", changed, before, true);
+        assertThat(view("responses", null, null).at("/outcomeView/modelBoundary").asText())
+            .contains("HAND_BACK").doesNotContain("/providerConfig/");
+        assertThat(view("responses", null, "FULL").at("/contracts/supportedPromptFields").toString())
+            .contains("responseGenerationMaxTokensDeep").doesNotContain("outputTokenLimit");
+    }
+
+    @Test void generationLimitUsesTheProviderContractAndOnlyProvesAnActualFieldChange() throws Exception {
+        for (var field : List.of("openaiMaxTokens", "generationMaxTokens")) {
+            var result = mapper.createObjectNode();
+            var config = result.putObject("configuration");
+            config.putObject("providerConfig").put("openaiMaxTokens", 2048).put(field, 1024)
+                .put("otherModelSetting", "PRIVATE");
+            AuthoringTeam.context(mapper, "models-search", "DEPLOYMENT_DRAFT", "BRAIN_SETUP", null, result, all);
+            assertThat(result.at("/outcomeView/generationLimit").asText()).contains("/providerConfig/" + field);
+            var diff = mapper.createArrayNode();
+            assertThat(AuthoringTeam.outcome(mapper, "models-search", "SAVED_DRAFT", config, diff)
+                .has("generationOutputLimit")).isFalse();
+            diff.addObject().put("path", "/providerConfig/" + field);
+            var receipt = AuthoringTeam.outcome(mapper, "models-search", "SAVED_DRAFT", config, diff);
+            assertThat(receipt.path("generationOutputLimit").asInt()).isEqualTo(1024);
+            assertThat(receipt.toString()).doesNotContain("PRIVATE");
+        }
+    }
+
     @Test void compactStateSurvivesWithoutUnrelatedContent() throws Exception {
         var compact = view("responses",null,null);
         assertThat(compact.at("/outcomeView/currentState/answerLength/presetId").asText()).isEqualTo("brief");

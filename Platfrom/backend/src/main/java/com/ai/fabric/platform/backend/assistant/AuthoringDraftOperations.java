@@ -501,7 +501,7 @@ public class AuthoringDraftOperations {
                     var snapshot = work.snapshot();
                     var scoped = changes.undo(snapshot.configuration(), original.path("diff"),
                         AuthoringTeam.paths(caller.profile(), work.session().resourceKind, snapshot.allowedPaths()), snapshot.catalogue().path("secretReferences"));
-                    AuthoringTeam.verifyChanges(caller.profile(), snapshot.configuration(), scoped.candidate());
+                    AuthoringTeam.verifyChanges(caller.profile(), snapshot.configuration(), scoped.candidate(), true);
                 }
                 if (work.goal() != null && durableOperations.existsByGoalIdAndUndoes(work.goal().id, undoId))
                     throw new ResponseStatusException(CONFLICT, "AUTHORING_OPERATION_ALREADY_UNDONE");
