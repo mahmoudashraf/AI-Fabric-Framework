@@ -172,7 +172,9 @@ public class ManagedAssistantRuntime {
         if (update != null) {
             update.verify(platformUrl, deployment, version, release, handle, artifact, app, connection.config(),
                 frozen.binding().generation(), metadata, mapper);
-            if (!update.mount().equals(coolify.requireRuntimeEnvironmentValue(connection, app.uuid(),
+            if (update.reviewedMountRevision() != null) {
+                coolify.requireReviewedAssistantMount(connection, app.uuid(), update.reviewedMountRevision());
+            } else if (!update.mount().equals(coolify.requireRuntimeEnvironmentValue(connection, app.uuid(),
                     "SPRING_CONFIG_ADDITIONAL_LOCATION"))) throw changed();
             // The release variable is write-only in Coolify. Verify the live version over its frozen authority.
             var prior = releaseRows.findById(update.previousRelease()).filter(previous ->
@@ -223,8 +225,15 @@ public class ManagedAssistantRuntime {
         } else {
             runtimeEnvironment = managedEnvironment(deployment, version, release, target.getId(), connection, app);
         }
-        coolify.updateEnvironmentVariables(connection, app.uuid(), runtimeEnvironment.entrySet().stream()
-            .map(e -> new CoolifyEnvVar(e.getKey(), resolve(e.getValue()), false, true, e.getValue().contains("\n"), true)).toList());
+        var variables = runtimeEnvironment.entrySet().stream()
+            .map(e -> new CoolifyEnvVar(e.getKey(), resolve(e.getValue()), false, true, e.getValue().contains("\n"), true)).toList();
+        if (update != null && update.reviewedMountRevision() != null) {
+            if (runtimeEnvironment.containsKey("SPRING_CONFIG_ADDITIONAL_LOCATION")) throw changed();
+            coolify.replacePrivateRuntimeSettings(connection, app.uuid(), variables);
+            coolify.requireReviewedAssistantMount(connection, app.uuid(), update.reviewedMountRevision());
+        } else {
+            coolify.updateEnvironmentVariables(connection, app.uuid(), variables);
+        }
         if (update != null || !mounted) coolify.updateApplicationImage(connection, app.uuid(), artifact.getImageRepository(), artifact.getImageDigest());
         var started = coolify.start(connection, app.uuid(), true, true);
         if (started.deploymentUuid() == null || started.deploymentUuid().isBlank()) throw changed();

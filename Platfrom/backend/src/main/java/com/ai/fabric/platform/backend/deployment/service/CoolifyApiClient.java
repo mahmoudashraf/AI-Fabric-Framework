@@ -455,6 +455,41 @@ public class CoolifyApiClient {
         return matches.getFirst().value();
     }
 
+    // An independent operator reads this non-secret literal on the controller and worker
+    // for a time-limited publication review. The deployment token cannot read values.
+    // This proof is never accepted for credentials or for arbitrary environment keys.
+    public void requireReviewedAssistantMount(CoolifyConnection connection, String uuid, String revision) {
+        final String key = "SPRING_CONFIG_ADDITIONAL_LOCATION";
+        final String mount = "file:/published/provider.properties,file:/published/workflow.properties";
+        JsonNode found = null;
+        for (var item : environmentInventory(connection, uuid)) {
+            if (!key.equals(item.path("key").asText().trim()) || item.path("is_preview").asBoolean()) continue;
+            if (found != null || !item.path("uuid").isTextual() || item.path("uuid").asText().isBlank()
+                || !item.path("updated_at").isTextual() || item.path("updated_at").asText().isBlank()
+                || !item.path("is_runtime").isBoolean() || !item.path("is_runtime").booleanValue()
+                || !item.path("is_literal").isBoolean() || !item.path("is_literal").booleanValue()
+                || !List.of("is_preview", "is_multiline", "is_shown_once", "is_buildtime").stream()
+                    .allMatch(k -> item.path(k).isBoolean() && !item.path(k).booleanValue())
+                || item.hasNonNull("value") && !mount.equals(item.path("value").textValue())
+                || item.hasNonNull("real_value") && !mount.equals(item.path("real_value").textValue()))
+                throw mountDrift(uuid);
+            found = item;
+        }
+        if (found == null) throw mountDrift(uuid);
+        String proof = String.join("\n", uuid, found.path("uuid").textValue(), found.path("updated_at").textValue(), mount);
+        try {
+            var digest = java.security.MessageDigest.getInstance("SHA-256").digest(proof.getBytes(StandardCharsets.UTF_8));
+            if (!java.util.HexFormat.of().formatHex(digest).equals(revision)) throw mountDrift(uuid);
+        } catch (java.security.NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException(unavailable);
+        }
+    }
+
+    private CoolifyApiException mountDrift(String uuid) {
+        return new CoolifyApiException("Reviewed assistant mount evidence changed.", 409,
+            "/applications/" + encodePath(uuid) + "/envs");
+    }
+
     private JsonNode environmentInventory(CoolifyConnection connection, String uuid) {
         JsonNode inventory = requestJson(
             connection,

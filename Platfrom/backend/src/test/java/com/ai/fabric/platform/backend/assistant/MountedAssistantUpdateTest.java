@@ -15,7 +15,7 @@ class MountedAssistantUpdateTest {
         "staging", "https://staging-api.loomai.pro", "configuration-authoring-staging", "handle", "app",
         "prior", "repo:old", fingerprint, "file:/published/provider.properties,file:/published/workflow.properties",
         "new", "artifact", "repo", "sha256:" + fingerprint, "sha256:" + fingerprint,
-        2L, "store", fingerprint, now.plusSeconds(7200), now.plusSeconds(1800));
+        2L, "store", fingerprint, now.plusSeconds(7200), now.plusSeconds(1800), null);
 
     @Test void expiresAndCannotCrossEnvironmentsOrChangeMounts() throws Exception {
         String json = mapper.writeValueAsString(review);
@@ -42,6 +42,17 @@ class MountedAssistantUpdateTest {
             assertThatThrownBy(() -> review.expectedBudget(original, changed)).isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> review.expectedBudget(original.deepCopy().put("storeUuid","other"), observed))
             .isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test void independentMountProofOnlyAppliesToTheReviewedProductionLayout() {
+        var input = (com.fasterxml.jackson.databind.node.ObjectNode)mapper.valueToTree(review);
+        input.put("reviewedMountRevision", fingerprint);
+        assertThatThrownBy(() -> MountedAssistantUpdate.decode(input.toString(), mapper, now)).isInstanceOf(ResponseStatusException.class);
+        input.put("environment", "production").put("target", "configuration-authoring-production")
+            .put("platform", "https://api.loomai.pro");
+        assertThat(MountedAssistantUpdate.decode(input.toString(), mapper, now).reviewedMountRevision()).isEqualTo(fingerprint);
+        input.put("mount", "file:/other/provider.properties,file:/published/workflow.properties");
+        assertThatThrownBy(() -> MountedAssistantUpdate.decode(input.toString(), mapper, now)).isInstanceOf(ResponseStatusException.class);
     }
 
     @Test void sameAppOnADifferentWorkerIsRejected() {

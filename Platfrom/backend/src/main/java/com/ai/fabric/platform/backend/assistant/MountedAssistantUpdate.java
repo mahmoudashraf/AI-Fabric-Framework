@@ -16,7 +16,7 @@ import static org.springframework.http.HttpStatus.CONFLICT;
 record MountedAssistantUpdate(String environment, String platform, String target, String handle, String app,
         String previousRelease, String previousImage, String previousWorkflow, String mount,
         String version, String artifact, String repository, String digest, String workflow,
-        long generation, String store, String fingerprint, Instant effectiveExpiry, Instant reviewUntil) {
+        long generation, String store, String fingerprint, Instant effectiveExpiry, Instant reviewUntil, String reviewedMountRevision) {
 
     static MountedAssistantUpdate decode(String json, ObjectMapper mapper, Instant now) {
         try {
@@ -29,6 +29,10 @@ record MountedAssistantUpdate(String environment, String platform, String target
                 && review.target.equals("configuration-authoring-" + review.environment)
                 && review.platform.equals("https://" + ("staging".equals(review.environment) ? "staging-" : "") + "api.loomai.pro")
                 && review.mount.matches("file:/[a-zA-Z0-9_/-]+/provider[.]properties,file:/[a-zA-Z0-9_/-]+/workflow[.]properties"));
+            if (review.reviewedMountRevision != null) {
+                require("production".equals(review.environment) && review.reviewedMountRevision.matches("[a-f0-9]{64}")
+                    && "file:/published/provider.properties,file:/published/workflow.properties".equals(review.mount));
+            }
             return review;
         } catch (Exception invalid) {
             throw refused();

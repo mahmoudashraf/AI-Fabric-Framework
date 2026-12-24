@@ -130,6 +130,42 @@ class CoolifyApiClientTest {
     }
 
     @Test
+    void assistantMountProofCannotApproveAnotherAppRevisionOrCredential() throws Exception {
+        String mount = "file:/published/provider.properties,file:/published/workflow.properties";
+        String proof = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+            .digest(("app\nrow\n2026-12-20T12:37:19.000000Z\n" + mount).getBytes(StandardCharsets.UTF_8)));
+        String row = """
+            {"key":"SPRING_CONFIG_ADDITIONAL_LOCATION","uuid":"row","is_preview":false,"is_runtime":true,
+             "is_multiline":false,"is_literal":true,"is_shown_once":false,"is_buildtime":false,
+             "updated_at":"2026-12-20T12:37:19.000000Z"}
+            """.trim();
+        var data = new AtomicReference<>("[" + row + "]");
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/api/v1/applications/", exchange -> {
+            var bytes = data.get().getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(200, bytes.length);
+            try (var out = exchange.getResponseBody()) { out.write(bytes); }
+        });
+        server.start();
+        try {
+            var client = new CoolifyApiClient(objectMapper);
+            client.requireReviewedAssistantMount(connection(server), "app", proof);
+            assertThatThrownBy(() -> client.requireReviewedAssistantMount(connection(server), "other", proof))
+                .hasMessageContaining("mount evidence");
+            assertThatThrownBy(() -> client.requireRuntimeEnvironmentValue(connection(server), "app", "SPRING_CONFIG_ADDITIONAL_LOCATION"))
+                .hasMessageContaining("Exact runtime environment");
+            for (String tampered : new String[]{"", row + "," + row, row.replace("row", "other"),
+                    row.replace("12:37", "12:38"), row.replace("SPRING_CONFIG_ADDITIONAL_LOCATION", "OPENAI_API_KEY"),
+                    row.replace("false", "true"), row.replace("true", "false"),
+                    row.replace("}", ",\"value\":\"other\"}"), row.replace("is_runtime", "missing")}) {
+                data.set("[" + tampered + "]");
+                assertThatThrownBy(() -> client.requireReviewedAssistantMount(connection(server), "app", proof))
+                    .hasMessageContaining("mount evidence");
+            }
+        } finally { server.stop(0); }
+    }
+
+    @Test
     void credentialRestrictionRequiresOneUnmaskedRuntimeEnvironmentRecord() throws Exception {
         var inventory = new AtomicReference<String>("""
             [{"uuid":"env-one","key":"BASIC_INBOX_OPERATORS","value":"current-operator-configuration",
