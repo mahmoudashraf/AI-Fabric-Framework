@@ -188,7 +188,26 @@ final class AuthoringTeam {
         if (!"api".equals(profile)) result.remove(List.of("sourceCoverage", "lastCandidateCoverage", "preparationScope"));
         result.set("areas", mapper.valueToTree(selected));
         result.put("configurationScope", "Only requested permitted settings are shown. Unshown values are unknown, not missing.");
-        result.set("outcomeView", outcome(mapper, profile, "OBSERVED", view, null));
+        var evidence = outcome(mapper, profile, "OBSERVED", view, null);
+        // The next source read can displace the detailed contract. Retain only shape and scope, not definitions.
+        if ("api".equals(profile)) {
+            evidence.set("areas", mapper.valueToTree(selected));
+            evidence.put("contextRead", "Use authoring_get_context with {} for all assigned areas; "
+                + "detail FULL for settings, actionNames or routeNames for existing definitions. "
+                + "The open editor is not a constraint or additional area.");
+            if (paths.contains("/actionsConfig") && paths.contains("/routingConfig")) {
+                evidence.put("newHttpOperation", "For a new HTTP operation save BOTH changes together in parameters.changes. "
+                    + "UPSERT /actionsConfig/actions with key equal to value.name; value includes name, displayName, description, "
+                    + "category, accessMode (READ|READ_WRITE|WRITE_ONLY), anonymousAllowed, requiresConfirmation, params array. "
+                    + "SET /routingConfig/actions/{escapedActionName} to the matching route with method and exactly one target. "
+                    + "For a fixed endpoint with no path parameters and no configured upstream use url (absolute documented server + path); "
+                    + "path requires connector.upstream.base-url. Access and consent fields belong on the action, not route. "
+                    + "Never infer permission, invent credentials or overwrite an existing action using summaries. "
+                    + "For a requested save use authoring_update_draft (includes validation), returnAfterSuccess:true. "
+                    + "Check only for previews or validation; a check never saves.");
+            }
+        }
+        result.set("outcomeView", evidence);
     }
 
     private static ObjectNode presetIds(JsonNode behavior, ObjectMapper mapper) {
@@ -245,7 +264,8 @@ final class AuthoringTeam {
     }
 
     private static AuthoringContractException invalid() {
-        return new AuthoringContractException("AUTHORING_SELECTION_UNAVAILABLE", "Choose only settings available to this assignment.");
+        return new AuthoringContractException("AUTHORING_SELECTION_UNAVAILABLE", "Choose only settings available to this assignment. Retry authoring_get_context with {} "
+            + "to read the assigned settings. Omit areas, names and detail; never supply the editor name.");
     }
     private static ResponseStatusException denied() {
         return new ResponseStatusException(HttpStatus.FORBIDDEN, "AUTHORING_ASSIGNMENT_DENIED");

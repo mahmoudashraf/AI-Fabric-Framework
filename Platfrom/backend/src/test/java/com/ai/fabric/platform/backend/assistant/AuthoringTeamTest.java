@@ -80,6 +80,18 @@ class AuthoringTeamTest {
         assertThatThrownBy(() -> view("api",List.of(),null)).isInstanceOf(AuthoringContractException.class);
         assertThatThrownBy(() -> view("api",List.of("unknown"),null)).isInstanceOf(AuthoringContractException.class);
     }
+    @Test void apiMemoryCarriesTheJointContractButNotDefinitionsOrOutsideAreas() throws Exception {
+        var both = view("api", null, null).path("outcomeView");
+        assertThat(both.path("newHttpOperation").asText()).contains("UPSERT /actionsConfig/actions", "SET /routingConfig/actions/",
+            "anonymousAllowed", "requiresConfirmation", "url", "validation");
+        assertThat(both.toString()).doesNotContain("PARAMETER_DETAIL", "KEY_REFERENCE", "NOT_FOR_API");
+        assertThat(mapper.writeValueAsBytes(both).length).isLessThan(1600);
+        var filtered = view("api", List.of("actions"), "FULL").path("outcomeView");
+        assertThat(filtered.path("areas")).isEqualTo(mapper.readTree("[\"actions\"]"));
+        assertThat(filtered.has("newHttpOperation")).isFalse();
+        assertThat(view("responses", null, null).path("outcomeView").has("newHttpOperation")).isFalse();
+    }
+
     @Test void liveResponseRequestIsNotReusedAcrossRevisionsOrProfiles() throws Exception {
         var turn = mapper.createObjectNode().put("query", "Original generated task").put("hint", "Just change tone");
         var responses = view("responses", null, null);

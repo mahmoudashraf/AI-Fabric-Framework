@@ -83,7 +83,8 @@ class AuthoringTaskIntentTest {
         turn.putArray("sourceIds").add("private-id");
         assertThat(AuthoringTaskIntent.hint("BRAIN_SETUP", turn)).isNull();
         assertThat(AuthoringTaskIntent.runtimeQuery("BRAIN_SETUP", turn)).startsWith(request)
-            .contains("Selected documentation: 1").doesNotContain("private-id", "BEHAVIOUR");
+            .contains("Selected documentation: 1", "sourceReferences:[]", "authoring_read_selected_sources")
+            .doesNotContain("private-id", "BEHAVIOUR");
         assertThat(AuthoringTaskIntent.runtimeQuery("ACTIONS", turn)).isEqualTo(request);
         turn.put("query", "a".repeat(8000));
         assertThat(AuthoringTaskIntent.runtimeQuery("BRAIN_SETUP", turn)).isEqualTo("a".repeat(8000));
