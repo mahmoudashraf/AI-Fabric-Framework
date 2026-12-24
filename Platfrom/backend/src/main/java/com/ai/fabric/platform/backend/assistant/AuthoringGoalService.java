@@ -92,7 +92,7 @@ public class AuthoringGoalService {
         authority.set("principal", mapper.valueToTree(principal)); authority.set("login", login);
         authority.set("binding", mapper.valueToTree(binding)); authority.set("allowedPaths", mapper.valueToTree(snapshot.allowedPaths()));
         authority.put("customerId", session.customerId).put("resourceKind", session.resourceKind).put("resourceId", session.resourceId)
-            .put("task", session.task).put("resourceVersion", snapshot.version()).put("originalRequest", turn.path("query").asText())
+            .put("task", session.task).put("resourceVersion", snapshot.version()).put("originalRequest", AuthoringTaskIntent.runtimeQuery(session.task, turn))
             .put("conversationId", content.path("conversationId").asText())
             .put("draftWriteGranted", snapshot.editable() && !turn.path("previewOnly").asBoolean());
         authority.set("sourceIds", turn.path("sourceIds").deepCopy()); authority.set("operationIds", turn.path("operationIds").deepCopy());
@@ -425,8 +425,10 @@ public class AuthoringGoalService {
                 for (var turn : content(session).path("turns")) if (goal.turnId.equals(turn.path("id").asText()))
                     {
                         request.put("previewOnly", turn.path("previewOnly").asBoolean());
-                        if (goal.workId == null && !binding.assignments().isEmpty())
-                            request.put("editorHint", AuthoringTaskIntent.hint(session.task, turn));
+                        if (goal.workId == null && !binding.assignments().isEmpty()) {
+                            var editorHint = AuthoringTaskIntent.hint(session.task, turn);
+                            if (editorHint != null) request.put("editorHint", editorHint);
+                        }
                     }
                 if ("DIRECTIVE".equals(goal.pendingControl)) {
                     request.set("directive", directiveContext(goal));

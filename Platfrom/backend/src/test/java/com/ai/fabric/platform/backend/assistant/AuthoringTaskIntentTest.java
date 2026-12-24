@@ -56,8 +56,8 @@ class AuthoringTaskIntentTest {
         String request = "Add the public catalogue endpoint; leave all response settings unchanged.";
         var page = new AuthoringTaskIntent.EditorContext("BEHAVIOUR", List.of());
         var result = AuthoringTaskIntent.resolve("BRAIN_SETUP", request, "PREPARE", page);
-        assertThat(result.query()).startsWith(request).contains("not an additional request", "BEHAVIOUR")
-            .doesNotContain(AuthoringTaskIntent.Section.BEHAVIOUR.intent);
+        assertThat(result.query()).isEqualTo(request);
+        assertThat(result.editorContext()).isEqualTo(page);
         assertThat(AuthoringTaskIntent.resolve("BRAIN_SETUP", "", "PREPARE", page).query())
             .startsWith(AuthoringTaskIntent.Section.BEHAVIOUR.intent);
         assertThat(AuthoringTaskIntent.resolve("BRAIN_SETUP", request, null, page).query()).isEqualTo(request);
@@ -73,6 +73,22 @@ class AuthoringTaskIntentTest {
         assertThat(AuthoringTaskIntent.hint("BRAIN_SETUP", turn)).isEqualTo("PREPARE:BEHAVIOUR");
         turn.remove("command");
         assertThat(AuthoringTaskIntent.hint("BRAIN_SETUP", turn)).isEqualTo("PAGE:BEHAVIOUR");
+    }
+
+    @Test void selectedDocumentsInformTheManagerWithoutDisclosingSourceDataOrForcingThePage() {
+        String request = "Prepare the documented lookup.";
+        var turn = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode()
+            .put("command", "PREPARE").put("query", request).put("hint", request);
+        turn.putObject("editorContext").put("section", "BEHAVIOUR");
+        turn.putArray("sourceIds").add("private-id");
+        assertThat(AuthoringTaskIntent.hint("BRAIN_SETUP", turn)).isNull();
+        assertThat(AuthoringTaskIntent.runtimeQuery("BRAIN_SETUP", turn)).startsWith(request)
+            .contains("Selected documentation: 1").doesNotContain("private-id", "BEHAVIOUR");
+        assertThat(AuthoringTaskIntent.runtimeQuery("ACTIONS", turn)).isEqualTo(request);
+        turn.put("query", "a".repeat(8000));
+        assertThat(AuthoringTaskIntent.runtimeQuery("BRAIN_SETUP", turn)).isEqualTo("a".repeat(8000));
+        turn.put("hint", "");
+        assertThat(AuthoringTaskIntent.hint("BRAIN_SETUP", turn)).isEqualTo("PREPARE:BEHAVIOUR");
     }
 
     @Test void responsesUsesTheSummaryAndReceiptWithoutMakingAPreviewOrAReadbackMandatory() {
