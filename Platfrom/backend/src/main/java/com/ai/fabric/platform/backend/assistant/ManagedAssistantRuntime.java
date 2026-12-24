@@ -29,6 +29,10 @@ import static org.springframework.http.HttpStatus.*;
 public class ManagedAssistantRuntime {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ReviewedAuthoringMove stagingMove;
+    @Value("${platform.assistant.mounted-update:}")
+    private String mountedUpdate;
+    @org.springframework.beans.factory.annotation.Autowired
+    private DeploymentReleaseRepository releaseRows;
     @org.springframework.beans.factory.annotation.Autowired
     private ObjectProvider<SelfHostedManagedAssistantBootstrap> localBootstrap;
     public record Install(String targetProfileId, String applicationId, String expectedStoreUuid, String expectedRuntimeFingerprint) { }
@@ -163,14 +167,47 @@ public class ManagedAssistantRuntime {
         var frozen = authority.requireReleaseUnchangedForProvisioning(deployment, version, release);
         var artifact = artifacts.resolve(release);
         if (!version.getAiFabricFrameworkVersion().equals(parse(artifact.getCapabilityManifestJson()).path("aiFabricVersion").asText())) throw changed();
-        if (metadata.has("mountedPublication") || AuthoringRecovery.APP_NAME.equals(app.name())) {
+        var update = mountedUpdate == null || mountedUpdate.isBlank() ? null
+            : MountedAssistantUpdate.decode(mountedUpdate, mapper, Instant.now());
+        if (update != null) {
+            update.verify(platformUrl, deployment, version, release, handle, artifact, app, connection.config(),
+                frozen.binding().generation(), metadata, mapper);
+            if (!update.mount().equals(coolify.requireRuntimeEnvironmentValue(connection, app.uuid(),
+                    "SPRING_CONFIG_ADDITIONAL_LOCATION"))) throw changed();
+            // The release variable is write-only in Coolify. Verify the live version over its frozen authority.
+            var prior = releaseRows.findById(update.previousRelease()).filter(previous ->
+                deployment.getId().equals(previous.getDeploymentId()) && update.target().equals(previous.getTargetProfileId())
+                && update.handle().equals(previous.getProviderResourceHandleId())
+                && previous.getDeploymentVersionId().equals(deployment.getActiveVersionId())
+                && "APPLIED_VERIFIED".equals(previous.getStatus()) && "PASSED".equals(previous.getVerificationStatus()))
+                .orElseThrow(ManagedAssistantRuntime::changed);
+            var headers = authority.issueReleaseVerificationHeaders(deployment, prior, false);
+            var previousRuntime = read("/api/admin/overview", headers);
+            if (!prior.getDeploymentVersionId().equals(previousRuntime.path("deploymentVersionId").asText())
+                || !update.previousWorkflow().replace("sha256:", "").equals(
+                    previousRuntime.at("/workflowAssistance/contentHash").asText().replace("sha256:", ""))) throw changed();
+            var budget = read("/api/admin/provider-budget", headers);
+            requireSameBudget(update.expectedBudget(metadata.path("budget"), budget), budget);
+            metadata.set("budget", budget);
+        } else if (metadata.has("mountedPublication") || AuthoringRecovery.APP_NAME.equals(app.name())) {
             // The provider key and reviewed workflow live on a sealed worker mount, never in controller variables.
             throw new ResponseStatusException(CONFLICT,"AUTHORING_REVIEW_MOUNTED_PUBLICATION_BEFORE_UPDATE");
         }
         boolean mounted = metadata.has("stagingMountedWorkflow") || ReviewedAuthoringMove.APP.equals(app.uuid())
             || ReviewedAuthoringMove.URL.equals(handle.getFqdn());
         Map<String, String> runtimeEnvironment;
-        if (mounted) {
+        if (update != null) {
+            runtimeEnvironment = new LinkedHashMap<>(authority.releaseEnvironmentPlanForProvisioning(deployment, version, release).runtime());
+            runtimeEnvironment.put("LOOMAI_RUNTIME_RELEASE_ID", release.getId());
+            runtimeEnvironment.put("PLATFORM_DEPLOYMENT_VERSION_ID", version.getId());
+            runtimeEnvironment.put("AI_FABRIC_FRAMEWORK_VERSION", version.getAiFabricFrameworkVersion());
+            runtimeEnvironment.put("LOOMAI_WORKFLOW_ASSISTANCE_BUNDLE_HASH", update.workflow());
+            var manifest = parse(version.getManifestJson());
+            for (String field : List.of("entityConfigHash", "compositionHash"))
+                if (!manifest.path(field).asText().matches("[0-9a-f]{64}")) throw changed();
+            runtimeEnvironment.put("AI_ENTITY_CONFIG_HASH", manifest.path("entityConfigHash").asText());
+            runtimeEnvironment.put("LOOMAI_DEPLOYMENT_COMPOSITION_HASH", manifest.path("compositionHash").asText());
+        } else if (mounted) {
             ReviewedAuthoringMove.checkApp(app, connection);
             ReviewedAuthoringMove.checkRelease(platformUrl, handle.getFqdn(), release.getTargetProfileId(),
                 version.getId(), frozen.binding().generation(), artifact.getImageDigest(),
@@ -188,10 +225,19 @@ public class ManagedAssistantRuntime {
         }
         coolify.updateEnvironmentVariables(connection, app.uuid(), runtimeEnvironment.entrySet().stream()
             .map(e -> new CoolifyEnvVar(e.getKey(), resolve(e.getValue()), false, true, e.getValue().contains("\n"), true)).toList());
-        if (!mounted) coolify.updateApplicationImage(connection, app.uuid(), artifact.getImageRepository(), artifact.getImageDigest());
+        if (update != null || !mounted) coolify.updateApplicationImage(connection, app.uuid(), artifact.getImageRepository(), artifact.getImageDigest());
         var started = coolify.start(connection, app.uuid(), true, true);
         if (started.deploymentUuid() == null || started.deploymentUuid().isBlank()) throw changed();
         awaitStarted(connection, app, started.deploymentUuid());
+        if (update != null) {
+            update.checkReplacement(coolify.getApplication(connection, app.uuid()).orElseThrow(ManagedAssistantRuntime::changed));
+            metadata.put(update.marker(), update.previousWorkflow().startsWith("sha256:") ? update.workflow()
+                : update.workflow().substring("sha256:".length()));
+            metadata.put("replacedRelease", update.previousRelease());
+            handle.setMetadataJson(metadata.toString());
+            audit.record("AUTHORING_MOUNTED_UPDATE", "DEPLOYMENT_RELEASE", release.getId(),
+                Map.of("prior", update.previousRelease(), "app", app.uuid(), "workflow", update.workflow(), "image", update.digest()));
+        }
         var details = mapper.createObjectNode().put("providerResourceHandleId", handle.getId()).put("runtimeBaseUrl", handle.getFqdn())
             .put("applicationId", app.uuid()).put("runtimeAuthorityFingerprint", frozen.fingerprint())
             .put("budgetStoreUuid", metadata.path("budget").path("storeUuid").asText()).put("softwareOnly", true);
