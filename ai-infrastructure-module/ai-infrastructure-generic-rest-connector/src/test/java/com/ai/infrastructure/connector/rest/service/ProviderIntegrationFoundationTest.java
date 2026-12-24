@@ -341,17 +341,19 @@ class ProviderIntegrationFoundationTest {
         services.tokenService().authenticationHeaders("refresh-profile", false);
 
         List<CompletableFuture<ProviderHttpClient.ProviderResponse>> calls = new ArrayList<>();
+        // All six clients must reach the rejection barrier even on small CI runners.
         for (int index = 0; index < concurrentRequests; index++) {
             calls.add(CompletableFuture.supplyAsync(() -> services.providerClient().execute(
                 new ProviderHttpClient.ProviderRequest(
                     "refresh-profile", "GET", "/protected", Map.of(), Map.of(), null, 3000, 1024, true
                 )
-            )));
+            ), executor));
         }
         CompletableFuture.allOf(calls.toArray(CompletableFuture[]::new)).join();
 
         assertThat(calls).allSatisfy(call -> assertThat(call.join().status()).isEqualTo(200));
         assertThat(tokenCalls.get()).isEqualTo(2);
+        assertThat(rejectedTokenArrivals.getCount()).isZero();
         assertThat(protectedCalls.get()).isEqualTo(concurrentRequests * 2);
         assertThat(services.tokenService().posture().get("refresh-profile").status()).isEqualTo("READY");
     }
