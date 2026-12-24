@@ -100,9 +100,27 @@ class AuthoringTeamTest {
             assertThat(evidence.path("lookup").asText()).isEqualTo(match ? "MATCHED" : "NO_EXACT_MATCH");
             assertThat(evidence.has("newHttpOperation")).isFalse();
             assertThat(evidence.has("nextRead")).isEqualTo(!match);
+            assertThat(evidence.has("labelChange")).isEqualTo(match);
             assertThat(result.at("/configuration/actionsConfig/actions")).hasSize(match ? 1 : 0);
             assertThat(result.at("/configuration/routingConfig").isMissingNode()).isTrue();
         }
+    }
+
+    @Test void renameContractSurvivesSummaryAndFullReadsWithoutLeakingActionDetails() throws Exception {
+        for (String detail : List.of("SUMMARY", "FULL")) {
+            var context = view("api", List.of("actions"), detail);
+            var evidence = context.path("outcomeView");
+            var change = evidence.path("labelChange");
+            assertThat(change).isEqualTo(context.at("/contracts/actionFieldChangeExample"));
+            assertThat(change.path("operation").asText()).isEqualTo("UPSERT");
+            assertThat(change.path("path").asText()).isEqualTo("/actionsConfig/actions");
+            assertThat(change.path("key").asText()).isEqualTo(change.at("/value/name").asText());
+            assertThat(change.path("value")).hasSize(2);
+            assertThat(evidence.path("labelEdit").asText()).contains("actionNames", "array index");
+            assertThat(evidence.toString()).doesNotContain("PARAMETER_DETAIL", "KEY_REFERENCE", "NOT_FOR_API");
+            assertThat(view("api", List.of("connections"), detail).at("/outcomeView/labelChange").isMissingNode()).isTrue();
+        }
+        assertThat(view("responses", null, null).at("/outcomeView/labelChange").isMissingNode()).isTrue();
     }
 
     @Test void apiMemoryCarriesTheJointContractButNotDefinitionsOrOutsideAreas() throws Exception {

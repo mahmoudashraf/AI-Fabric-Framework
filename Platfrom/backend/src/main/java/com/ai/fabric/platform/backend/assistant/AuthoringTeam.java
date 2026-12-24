@@ -211,9 +211,8 @@ final class AuthoringTeam {
         // The next source read can displace the detailed contract. Retain only shape and scope, not definitions.
         if ("api".equals(profile)) {
             evidence.set("areas", mapper.valueToTree(selected));
-            evidence.put("contextRead", "Use authoring_get_context with {} for all assigned areas; "
-                + "detail FULL for settings, actionNames or routeNames for existing definitions. "
-                + "The open editor is not a constraint or additional area.");
+            evidence.put("contextRead", "Use authoring_get_context with {} for assigned areas. Omit areas by default. "
+                + "Use actionNames or routeNames for exact definitions, detail FULL for settings.");
             if ("SELECTED_DEFINITIONS".equals(result.path("configurationSelection").asText()) && request != null) {
                 // Exact lookup only. A label is not a key; never broaden the selection silently.
                 var names = new HashSet<String>();
@@ -229,8 +228,6 @@ final class AuthoringTeam {
                         + "Do not ask for internal names, assume no actions exist or create a duplicate.");
                 } else {
                     evidence.put("lookup", "MATCHED");
-                    evidence.put("labelEdit", "For an action label change UPSERT /actionsConfig/actions using the existing name "
-                        + "as key and only name and displayName in value. Preserve name and route.");
                 }
             } else if (paths.contains("/actionsConfig") && paths.contains("/routingConfig")) {
                 evidence.put("newHttpOperation", "For a new HTTP operation save BOTH changes together in parameters.changes. "
@@ -242,6 +239,13 @@ final class AuthoringTeam {
                     + "Never infer permission, invent credentials or overwrite an existing action using summaries. "
                     + "For a requested save use authoring_update_draft (includes validation), returnAfterSuccess:true. "
                     + "Check only for previews or validation; a check never saves.");
+            }
+            if (view.at("/actionsConfig/actions").isArray() && !view.at("/actionsConfig/actions").isEmpty()
+                && !"NO_EXACT_MATCH".equals(evidence.path("lookup").asText())) {
+                evidence.put("labelEdit", "For a rename first read the exact actionNames if viewing summaries. "
+                    + "Keep the internal name and route. Never use the name as an array index. "
+                    + "Use this one change in parameters.changes, substituting the same name twice:");
+                evidence.set("labelChange", contracts.path("actionFieldChangeExample"));
             }
         }
         result.set("outcomeView", evidence);
