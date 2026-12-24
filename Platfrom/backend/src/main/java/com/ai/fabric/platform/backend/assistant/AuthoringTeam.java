@@ -195,7 +195,25 @@ final class AuthoringTeam {
             evidence.put("contextRead", "Use authoring_get_context with {} for all assigned areas; "
                 + "detail FULL for settings, actionNames or routeNames for existing definitions. "
                 + "The open editor is not a constraint or additional area.");
-            if (paths.contains("/actionsConfig") && paths.contains("/routingConfig")) {
+            if ("SELECTED_DEFINITIONS".equals(result.path("configurationSelection").asText()) && request != null) {
+                // Exact lookup only. A label is not a key; never broaden the selection silently.
+                var names = new HashSet<String>();
+                for (var item : view.at("/actionsConfig/actions")) names.add(item.path("name").textValue());
+                var routes = view.at("/routingConfig/actions");
+                boolean missing = request.actionNames() != null && !names.containsAll(request.actionNames())
+                    || request.routeNames() != null && request.routeNames().stream().anyMatch(name -> !routes.has(name));
+                if (missing) {
+                    evidence.put("lookup", "NO_EXACT_MATCH");
+                    evidence.put("nextRead", "At least one requested internal name did not match. "
+                        + "Call authoring_get_context with parameters:{} next, without areas, actionNames or routeNames. "
+                        + "Match the user's description to the returned summaries, then read by exact name. "
+                        + "Do not ask for internal names, assume no actions exist or create a duplicate.");
+                } else {
+                    evidence.put("lookup", "MATCHED");
+                    evidence.put("labelEdit", "For an action label change UPSERT /actionsConfig/actions using the existing name "
+                        + "as key and only name and displayName in value. Preserve name and route.");
+                }
+            } else if (paths.contains("/actionsConfig") && paths.contains("/routingConfig")) {
                 evidence.put("newHttpOperation", "For a new HTTP operation save BOTH changes together in parameters.changes. "
                     + "UPSERT /actionsConfig/actions with key equal to value.name; value includes name, displayName, description, "
                     + "category, accessMode (READ|READ_WRITE|WRITE_ONLY), anonymousAllowed, requiresConfirmation, params array. "

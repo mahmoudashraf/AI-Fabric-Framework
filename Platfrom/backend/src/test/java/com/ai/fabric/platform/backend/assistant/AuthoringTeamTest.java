@@ -80,6 +80,22 @@ class AuthoringTeamTest {
         assertThatThrownBy(() -> view("api",List.of(),null)).isInstanceOf(AuthoringContractException.class);
         assertThatThrownBy(() -> view("api",List.of("unknown"),null)).isInstanceOf(AuthoringContractException.class);
     }
+    @Test void missingInternalNameSuggestsASeparateAuthorizedListReadWithoutWidening() throws Exception {
+        for (boolean match : List.of(true, false)) {
+            var result = mapper.createObjectNode().put("configurationSelection", "SELECTED_DEFINITIONS");
+            var list = result.putObject("configuration").putObject("actionsConfig").putArray("actions");
+            if (match) list.addObject().put("name", "lookup");
+            var read = new AuthoringDraftOperations.ContextRead(List.of("lookup"), null, List.of("actions"), "FULL");
+            AuthoringTeam.context(mapper, "api", "DEPLOYMENT_DRAFT", "BRAIN_SETUP", read, result, all);
+            var evidence = result.path("outcomeView");
+            assertThat(evidence.path("lookup").asText()).isEqualTo(match ? "MATCHED" : "NO_EXACT_MATCH");
+            assertThat(evidence.has("newHttpOperation")).isFalse();
+            assertThat(evidence.has("nextRead")).isEqualTo(!match);
+            assertThat(result.at("/configuration/actionsConfig/actions")).hasSize(match ? 1 : 0);
+            assertThat(result.at("/configuration/routingConfig").isMissingNode()).isTrue();
+        }
+    }
+
     @Test void apiMemoryCarriesTheJointContractButNotDefinitionsOrOutsideAreas() throws Exception {
         var both = view("api", null, null).path("outcomeView");
         assertThat(both.path("newHttpOperation").asText()).contains("UPSERT /actionsConfig/actions", "SET /routingConfig/actions/",
