@@ -11,6 +11,22 @@ class AuthoringTeamTest {
     final List<String> all = List.of("/promptConfig", "/providerConfig", "/behaviorConfig/executionExtensions",
         "/actionsConfig", "/routingConfig");
 
+    @Test void refreshOnlyWhenReviewHasOvertakenItsOwnRunningTurn() {
+        var session = mapper.createObjectNode().put("status", "RUNNING").put("activeTurnId", "current");
+        assertThat(ConfigurationAssistantService.needsReviewRefresh(session)).isFalse();
+        var goal = session.putObject("goal").put("turnId", "previous").put("state", "COMPLETE").put("reviewedByManager", true);
+        assertThat(ConfigurationAssistantService.needsReviewRefresh(session)).isFalse();
+        goal.put("turnId", "current");
+        assertThat(ConfigurationAssistantService.needsReviewRefresh(session)).isTrue();
+        goal.put("reviewedByManager", false);
+        assertThat(ConfigurationAssistantService.needsReviewRefresh(session)).isFalse();
+        goal.put("reviewedByManager", true).put("state", "WAITING_FOR_INPUT");
+        assertThat(ConfigurationAssistantService.needsReviewRefresh(session)).isFalse();
+        goal.put("state", "COMPLETE");
+        session.put("status", "IDLE").putNull("activeTurnId");
+        assertThat(ConfigurationAssistantService.needsReviewRefresh(session)).isFalse();
+    }
+
     @Test void taskAndAuthenticatedAssignmentHaveToAgree() throws Exception {
         var binding = mapper.readTree("{\"assignments\":{\"api\":[\"authoring_update_draft\"]}}");
         var api = new AuthoringDraftOperations.Caller("s","t","d","r","authoring_update_draft",false,

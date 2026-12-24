@@ -102,7 +102,7 @@ public class ConfigurationAssistantService {
         requireEnabled();
         if (request == null) throw bad("Select a configuration resource.");
         var resource = resources.load(request.resourceKind(), request.resourceId(), request.task());
-        return tx.execute(ignored -> {
+        var result = tx.execute(ignored -> {
             var existing = sessions.findByActorIdAndResourceKindAndResourceIdOrderByUpdatedAtDesc(actor(), request.resourceKind(), request.resourceId())
                 .stream().filter(s -> s.task.equals(request.task()) && s.expiresAt.isAfter(Instant.now()))
                 .filter(s -> !properties.isConfiguredBrainEnabled() || "CONFIGURED_BRAIN".equals(content(s).path("engine").asText())).findFirst();
@@ -121,8 +121,24 @@ public class ConfigurationAssistantService {
                 Map.of("customerId", session.customerId, "resourceKind", session.resourceKind, "resourceId", session.resourceId));
             return view(session, resource);
         });
+        return consistentView(result);
     }
     public JsonNode get(String id) {
+        return consistentView(readSession(id));
+    }
+    private JsonNode consistentView(JsonNode result) {
+        // At READ COMMITTED the manager may finish between loading the session and its goal.
+        // Re-read once in a fresh transaction, never reissue the command.
+        return needsReviewRefresh(result) ? readSession(result.path("id").asText()) : result;
+    }
+    static boolean needsReviewRefresh(JsonNode result) {
+        var goal = result.path("goal");
+        String active = result.path("activeTurnId").asText("");
+        return !active.isBlank() && active.equals(goal.path("turnId").asText())
+            && "RUNNING".equals(result.path("status").asText())
+            && "COMPLETE".equals(goal.path("state").asText()) && goal.path("reviewedByManager").asBoolean();
+    }
+    private JsonNode readSession(String id) {
         return tx.execute(ignored -> {
             var session = owned(id, false);
             return view(session, "DEPLOYMENT_DRAFT".equals(session.resourceKind) ? permission(session) : resource(session));
