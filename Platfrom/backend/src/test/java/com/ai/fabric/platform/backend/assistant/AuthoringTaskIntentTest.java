@@ -63,6 +63,18 @@ class AuthoringTaskIntentTest {
         assertThat(AuthoringTaskIntent.resolve("BRAIN_SETUP", request, null, page).query()).isEqualTo(request);
     }
 
+    @Test void brainWideTextDoesNotDispatchThePageSpecialistBeforeTheManager() {
+        var turn = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode()
+            .put("command", "PREPARE").put("hint", "Prepare the documented product lookup.");
+        turn.putObject("editorContext").put("section", "BEHAVIOUR");
+        assertThat(AuthoringTaskIntent.hint("BRAIN_SETUP", turn)).isEqualTo("PAGE:BEHAVIOUR");
+        assertThat(AuthoringTaskIntent.hint("BEHAVIOUR", turn)).isEqualTo("PREPARE:BEHAVIOUR");
+        turn.put("hint", "  ");
+        assertThat(AuthoringTaskIntent.hint("BRAIN_SETUP", turn)).isEqualTo("PREPARE:BEHAVIOUR");
+        turn.remove("command");
+        assertThat(AuthoringTaskIntent.hint("BRAIN_SETUP", turn)).isEqualTo("PAGE:BEHAVIOUR");
+    }
+
     @Test void responsesUsesTheSummaryAndReceiptWithoutMakingAPreviewOrAReadbackMandatory() {
         var profiles = new ConfigurationAssistantTemplate(new com.fasterxml.jackson.databind.ObjectMapper())
             .behavior().at("/workflowAssistance/profiles");

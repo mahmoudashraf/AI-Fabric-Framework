@@ -426,7 +426,7 @@ public class AuthoringGoalService {
                     {
                         request.put("previewOnly", turn.path("previewOnly").asBoolean());
                         if (goal.workId == null && !binding.assignments().isEmpty())
-                            request.put("editorHint", AuthoringTaskIntent.hint(turn));
+                            request.put("editorHint", AuthoringTaskIntent.hint(session.task, turn));
                     }
                 if ("DIRECTIVE".equals(goal.pendingControl)) {
                     request.set("directive", directiveContext(goal));

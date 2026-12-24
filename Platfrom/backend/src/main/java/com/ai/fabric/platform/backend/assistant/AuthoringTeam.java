@@ -182,7 +182,9 @@ final class AuthoringTeam {
         }
         result.remove(List.of("binding", "goal", "selectedSourcePreviews", "currentValidation"));
         if (result.path("selectedSourceCount").asInt() > 0)
-            result.put("sourceDetail", "Use authoring_read_selected_sources for the selected documentation.");
+            result.put("sourceDetail", "Read selected documentation only if needed for this assignment. "
+                + "If only metadata was returned, call authoring_read_selected_sources with sourceId and contentOffset:0 "
+                + "for the text. Do not repeat identical reads. For work outside your area HAND_BACK to the manager.");
         if (!"api".equals(profile)) result.remove(List.of("sourceCoverage", "lastCandidateCoverage", "preparationScope"));
         result.set("areas", mapper.valueToTree(selected));
         result.put("configurationScope", "Only requested permitted settings are shown. Unshown values are unknown, not missing.");

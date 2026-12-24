@@ -308,7 +308,7 @@ public class ConfigurationAssistantService {
                     turn.put("previewOnly", true).put("notice", resource.readOnlyReason()); write(session, content);
                 }
                 return new BrainTurn(session.task, turn.path("query").asText(), content.path("conversationId").asText(),
-                    preview, policy(turn).maxCorrections(), session.deadline, AuthoringTaskIntent.hint(turn));
+                    preview, policy(turn).maxCorrections(), session.deadline, AuthoringTaskIntent.hint(session.task, turn));
             });
             var binding = brainBindings.resolve(work.task());
             draftOperations.bind(id, turnId, new AuthoringDraftOperations.Binding(binding.deploymentId(), binding.releaseId(),

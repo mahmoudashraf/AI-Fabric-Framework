@@ -63,10 +63,14 @@ final class AuthoringTaskIntent {
         return new Resolved(resolved, command, new EditorContext(section.name(), List.copyOf(ids)));
     }
 
-    static String hint(com.fasterxml.jackson.databind.JsonNode turn) {
+    static String hint(String task, com.fasterxml.jackson.databind.JsonNode turn) {
         var section = turn.at("/editorContext/section").textValue();
         if (section == null) return null;
-        return ("PREPARE".equals(turn.path("command").textValue()) ? "PREPARE:" : "PAGE:") + Section.valueOf(section).task;
+        // PREPARE: dispatches a specialist directly. A typed Brain-wide request may
+        // concern a different area, even when submitted with the page's prepare button.
+        boolean pageTask = "PREPARE".equals(turn.path("command").textValue())
+            && (!"BRAIN_SETUP".equals(task) || turn.path("hint").asText("").isBlank());
+        return (pageTask ? "PREPARE:" : "PAGE:") + Section.valueOf(section).task;
     }
 
     private static ResponseStatusException bad(String message) {
