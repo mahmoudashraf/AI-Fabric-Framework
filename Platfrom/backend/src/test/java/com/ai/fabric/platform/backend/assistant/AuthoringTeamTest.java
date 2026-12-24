@@ -80,6 +80,15 @@ class AuthoringTeamTest {
         assertThatThrownBy(() -> view("api",List.of(),null)).isInstanceOf(AuthoringContractException.class);
         assertThatThrownBy(() -> view("api",List.of("unknown"),null)).isInstanceOf(AuthoringContractException.class);
     }
+    @Test void continuingSpecialistCanRecognizeATopicSwitchWithoutLoadedTeamSettings() throws Exception {
+        var models = view("models-search", null, null);
+        assertThat(models.path("assignmentScope").asText()).contains("HAND_BACK", "Not specialist teams");
+        assertThat(models.at("/configuration/behaviorConfig").isMissingNode()).isTrue();
+        assertThat(models.at("/contracts/managerInstructionTargets").isMissingNode()).isTrue();
+        assertThatThrownBy(() -> view("models-search", List.of("teams"), null))
+            .isInstanceOf(AuthoringContractException.class).hasMessageContaining("HAND_BACK");
+    }
+
     @Test void missingInternalNameSuggestsASeparateAuthorizedListReadWithoutWidening() throws Exception {
         for (boolean match : List.of(true, false)) {
             var result = mapper.createObjectNode().put("configurationSelection", "SELECTED_DEFINITIONS");

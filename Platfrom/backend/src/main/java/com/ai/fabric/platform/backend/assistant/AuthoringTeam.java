@@ -101,6 +101,19 @@ final class AuthoringTeam {
         return retained;
     }
 
+    private static String assignmentScope(String profile) {
+        return switch (profile) {
+            case "api" -> "API definitions and connections only. No response tone, length, breadth or next-step settings verified here.";
+            case "responses" -> "Response settings only. No APIs, knowledge sources, model or team settings verified here.";
+            case "models-search" -> "Model providers, output limits, search and reranking only. Not specialist teams, plans or manager instructions.";
+            case "teams" -> "Specialist and manager settings only.";
+            case "data" -> "Knowledge and data-source settings only.";
+            case "workspace" -> "Workspace and human support settings only.";
+            case "documents" -> "Document preparation only.";
+            default -> "This assignment only.";
+        };
+    }
+
     static void context(ObjectMapper mapper, String profile, String kind, String task,
                         AuthoringDraftOperations.ContextRead request, ObjectNode result, List<String> granted) {
         boolean filtered = request != null && request.areas() != null;
@@ -188,6 +201,12 @@ final class AuthoringTeam {
         if (!"api".equals(profile)) result.remove(List.of("sourceCoverage", "lastCandidateCoverage", "preparationScope"));
         result.set("areas", mapper.valueToTree(selected));
         result.put("configurationScope", "Only requested permitted settings are shown. Unshown values are unknown, not missing.");
+        if ("BRAIN_SETUP".equals(task) && !"guide".equals(profile)) {
+            result.put("assignmentScope", assignmentScope(profile)
+                + " If the current request belongs elsewhere, return {\"type\":\"HAND_BACK\"} to the manager now. "
+                + "Do not ask the user for an internal field or try to edit another specialist's settings. "
+                + "For a mixed request handle only your part; the manager can assign the rest.");
+        }
         var evidence = outcome(mapper, profile, "OBSERVED", view, null);
         // The next source read can displace the detailed contract. Retain only shape and scope, not definitions.
         if ("api".equals(profile)) {
@@ -276,16 +295,7 @@ final class AuthoringTeam {
             result.set("currentState", presetIds(configuration.at("/promptConfig/aiBehaviour"), mapper));
         if (diff != null && ("SAVED_DRAFT".equals(state) || "UNDONE".equals(state))) {
             // The manager sees only the approved outcome view, not the full draft or child observations.
-            result.put("receiptScope", switch (profile) {
-                case "api" -> "API definitions and connections only. No response tone, length, breadth or next-step settings verified here.";
-                case "responses" -> "Response settings only. No APIs, knowledge sources, model or team settings verified here.";
-                case "models-search" -> "Model and search settings only.";
-                case "teams" -> "Specialist and manager settings only.";
-                case "data" -> "Knowledge and data-source settings only.";
-                case "workspace" -> "Workspace and human support settings only.";
-                case "documents" -> "Document preparation only.";
-                default -> "This assignment only.";
-            });
+            result.put("receiptScope", assignmentScope(profile));
             result.put("requestCoverage", "Only the listed fields are evidenced by this effect. "
                 + "Other requested areas need their own observations or receipts, even if this assignment is COMPLETE.");
         }
@@ -298,7 +308,8 @@ final class AuthoringTeam {
 
     private static AuthoringContractException invalid() {
         return new AuthoringContractException("AUTHORING_SELECTION_UNAVAILABLE", "Choose only settings available to this assignment. Retry authoring_get_context with {} "
-            + "to read the assigned settings. Omit areas, names and detail; never supply the editor name.");
+            + "to read the assigned settings. Omit areas, names and detail; never supply the editor name. "
+            + "For work outside this specialist's scope return HAND_BACK rather than requesting internal fields.");
     }
     private static ResponseStatusException denied() {
         return new ResponseStatusException(HttpStatus.FORBIDDEN, "AUTHORING_ASSIGNMENT_DENIED");
