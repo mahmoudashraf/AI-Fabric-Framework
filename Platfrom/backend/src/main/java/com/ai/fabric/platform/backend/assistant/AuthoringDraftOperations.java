@@ -209,6 +209,7 @@ public class AuthoringDraftOperations {
             }
             AuthoringTeam.context(mapper, caller.profile(), work.session().resourceKind, work.session().task, read, result,
                 AuthoringTeam.paths(caller.profile(), work.session().resourceKind, snapshot.allowedPaths()));
+            AuthoringTeam.responseRequest(result, work.turn(), work.goal() != null && work.goal().requestRevision > 1);
             return changes.project(result, references);
         });
     }
@@ -516,8 +517,10 @@ public class AuthoringDraftOperations {
             operation.put("resourceFingerprint", fingerprint(saved.configuration()));
             if (caller.profile() != null) {
                 operation.put("profile", caller.profile()).put("assignment", caller.assignment());
-                operation.set("outcomeView", AuthoringTeam.outcome(mapper, caller.profile(), undoId == null ? "SAVED_DRAFT" : "UNDONE",
-                    saved.configuration(), saved.diff()));
+                var evidence = AuthoringTeam.outcome(mapper, caller.profile(), undoId == null ? "SAVED_DRAFT" : "UNDONE",
+                    saved.configuration(), saved.diff());
+                AuthoringTeam.responseTransitions(evidence, work.snapshot().configuration());
+                operation.set("outcomeView", evidence);
             }
             // The session lock, normal save and encrypted receipt share this transaction.
             if (work.goal() == null) { work.work().withArray("operations").add(operation); store(work.session(), work.content()); }

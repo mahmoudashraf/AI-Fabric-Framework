@@ -80,6 +80,41 @@ class AuthoringTeamTest {
         assertThatThrownBy(() -> view("api",List.of(),null)).isInstanceOf(AuthoringContractException.class);
         assertThatThrownBy(() -> view("api",List.of("unknown"),null)).isInstanceOf(AuthoringContractException.class);
     }
+    @Test void liveResponseRequestIsNotReusedAcrossRevisionsOrProfiles() throws Exception {
+        var turn = mapper.createObjectNode().put("query", "Original generated task").put("hint", "Just change tone");
+        var responses = view("responses", null, null);
+        AuthoringTeam.responseRequest(responses, turn, false);
+        assertThat(responses.path("currentUserRequest").asText()).isEqualTo("Just change tone");
+        var revised = view("responses", null, null);
+        AuthoringTeam.responseRequest(revised, turn, true);
+        assertThat(revised.has("currentUserRequest")).isFalse();
+        var api = view("api", null, null);
+        AuthoringTeam.responseRequest(api, turn, false);
+        assertThat(api.has("currentUserRequest")).isFalse();
+        var limited = mapper.createObjectNode();
+        limited.set("configuration", responses.path("configuration"));
+        AuthoringTeam.context(mapper, "responses", "DEPLOYMENT_DRAFT", "BRAIN_SETUP", null, limited,
+            List.of("/providerConfig/conversationalAutonomy"));
+        assertThat(limited.at("/outcomeView/currentState").isMissingNode()).isTrue();
+    }
+
+    @Test void managerSeesActualPresetChangesNotInstructionsOrUnchangedValues() throws Exception {
+        var snapshot = view("responses", null, "FULL").path("configuration");
+        ObjectNode saved = snapshot.deepCopy();
+        saved.withObject("/promptConfig/aiBehaviour/answerBreadth").put("presetId", "advisory");
+        var before = snapshot.deepCopy();
+        ((ObjectNode) before).withObject("/promptConfig/aiBehaviour/answerBreadth").put("presetId", "grounded");
+        var evidence = AuthoringTeam.outcome(mapper, "responses", "SAVED_DRAFT", saved, null);
+        AuthoringTeam.responseTransitions(evidence, before);
+        assertThat(evidence.path("changedPresets")).isEqualTo(mapper.readTree("""
+            {"answerBreadth":{"from":"grounded","to":"advisory"}}
+            """));
+        assertThat(evidence.toString()).doesNotContain("NOT_IN_SUMMARY", "NOT_FOR_API");
+        var api = AuthoringTeam.outcome(mapper, "api", "SAVED_DRAFT", saved, null);
+        AuthoringTeam.responseTransitions(api, before);
+        assertThat(api.has("changedPresets")).isFalse();
+    }
+
     @Test void compactStateSurvivesWithoutUnrelatedContent() throws Exception {
         var compact = view("responses",null,null);
         assertThat(compact.at("/outcomeView/currentState/answerLength/presetId").asText()).isEqualTo("brief");

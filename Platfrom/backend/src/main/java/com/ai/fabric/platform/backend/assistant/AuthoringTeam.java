@@ -165,7 +165,7 @@ final class AuthoringTeam {
             result.put("configurationSelection", "SUMMARIES_ONLY");
             contracts.put("definitionRead", "Read actionNames and/or routeNames before editing an existing definition. Use detail FULL for complete area settings. Never replace a list from summaries.");
         }
-        if (selected.contains("responses") && !full) {
+        if (selected.contains("responses") && paths.contains("/promptConfig") && !full) {
             var behavior = view.at("/promptConfig/aiBehaviour");
             var prompts = view.putObject("promptConfig");
             if (behavior.isObject()) prompts.set("aiBehaviour", presetIds(behavior, mapper));
@@ -186,7 +186,7 @@ final class AuthoringTeam {
         if (!"api".equals(profile)) result.remove(List.of("sourceCoverage", "lastCandidateCoverage", "preparationScope"));
         result.set("areas", mapper.valueToTree(selected));
         result.put("configurationScope", "Only requested permitted settings are shown. Unshown values are unknown, not missing.");
-        result.set("outcomeView", outcome(mapper, profile, "OBSERVED", raw, null));
+        result.set("outcomeView", outcome(mapper, profile, "OBSERVED", view, null));
     }
 
     private static ObjectNode presetIds(JsonNode behavior, ObjectMapper mapper) {
@@ -197,9 +197,36 @@ final class AuthoringTeam {
         return ids;
     }
 
+    // A previous assistant answer is not the draft: manual edits may have replaced it.
+    // Keep the current user text next to the live selection, never a previous turn or a partial directive.
+    static void responseRequest(ObjectNode result, JsonNode turn, boolean revised) {
+        var evidence = result.path("outcomeView");
+        if (!"responses".equals(evidence.path("profile").textValue()) || !evidence.hasNonNull("currentState")) return;
+        var request = turn.path("hint").asText("");
+        if (request.isBlank()) request = turn.path("query").asText("");
+        if (!revised && !request.isBlank() && request.length() <= 1200) result.put("currentUserRequest", request);
+        result.put("editRule", "Start from this live currentState. Earlier answers may describe reverted edits. "
+            + "Send only the difference explicitly requested now, including any revisions. "
+            + "To preserve a setting omit it from changes; NEVER set it to a historical selection.");
+    }
+
+    static void responseTransitions(ObjectNode evidence, JsonNode before) {
+        if (!"responses".equals(evidence.path("profile").textValue()) || !evidence.has("currentState")) return;
+        var changed = evidence.putObject("changedPresets");
+        for (String group : PRESETS) {
+            var from = before.at("/promptConfig/aiBehaviour/" + group + "/presetId");
+            var to = evidence.at("/currentState/" + group + "/presetId");
+            if (!from.equals(to) && (from.isTextual() || to.isTextual()))
+                changed.putObject(group).put("from", from.textValue()).put("to", to.textValue());
+        }
+        if (!changed.isEmpty()) evidence.put("review", "Each listed preset actually changed. "
+            + "Compare each to the current request, not prior answers. If an unrequested choice changed, "
+            + "delegate its correction using the original from value before claiming completion.");
+    }
+
     static ObjectNode outcome(ObjectMapper mapper, String profile, String state, JsonNode configuration, JsonNode diff) {
         var result = mapper.createObjectNode().put("profile", profile).put("state", state);
-        if ("responses".equals(profile) && !"CHECKED_NOT_SAVED".equals(state))
+        if ("responses".equals(profile) && !"CHECKED_NOT_SAVED".equals(state) && configuration.has("promptConfig"))
             result.set("currentState", presetIds(configuration.at("/promptConfig/aiBehaviour"), mapper));
         if (diff != null) {
             var fields = result.putArray("fields");
