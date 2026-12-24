@@ -7,6 +7,10 @@ import ai.fabric.execution.specialist.SpecialistRegistry;
 import ai.fabric.execution.state.*;
 import ai.fabric.intent.action.*;
 import ai.fabric.intent.action.invocation.*;
+import ai.fabric.intent.action.connector.*;
+import com.ai.infrastructure.connector.rest.api.TraceContextDto;
+import com.ai.infrastructure.connector.rest.api.VerifiedAuthContextDto;
+import com.ai.infrastructure.connector.rest.service.WorkflowInvocationProof;
 import ai.fabric.intent.orchestration.OrchestrationContext;
 import ai.fabric.intent.orchestration.OrchestrationResult;
 import ai.fabric.intent.orchestration.OrchestrationResultType;
@@ -42,6 +46,26 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
     private final ObjectMapper mapper;
     private final ObjectMapper checkpointValues;
     private final Clock clock;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ObjectProvider<AIActionConnectorProperties> connectorSettings;
+    @org.springframework.beans.factory.annotation.Autowired
+    private ObjectProvider<ActionConnectorExecutor> connectors;
+
+    boolean writeChannelReady(WorkflowAssistanceBundle.Profile profile) {
+        if (!bundle.writesAllowed(profile)) return true;
+        var settings = connectorSettings.getIfUnique();
+        if (settings == null || settings.getApiKey() == null || settings.getApiKey().getValue() == null
+            || settings.getApiKey().getValue().trim().length() < 32 || connectors.getIfUnique() == null) return false;
+        var registry = required(actions);
+        for (String name : profile.allowedActions()) {
+            var handler = registry.findHandler(name).orElse(null);
+            if (handler == null) return false;
+            boolean pinned = bundle.writeReceiver(name) != null;
+            if (pinned != !handler.getActionMetadata().getAccessMode().isReadOnly()
+                || pinned && (!(handler instanceof ConnectorAIActionHandler) || handler.requiresConfirmation())) return false;
+        }
+        return true;
+    }
     private final ThreadLocal<Invocation> current = new ThreadLocal<>();
     private com.ai.fabric.runtime.budget.RuntimeBudgetTurnScopes budgetScopes;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -142,12 +166,18 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
     public WorkflowAssistanceBundle.Profile validate(ChatQueryRequest body, RuntimeResolvedIdentity identity, RuntimeConversationTurn turn) {
         var work = Objects.requireNonNull(body.getConfigurationWork());
         var auth = identity.getAuthContext();
-        if (!bundle.enabled() || !platform.enabled() || turn == null || current.get() != null
-            || !valid(work.sessionId()) || !valid(work.turnId()) || auth == null
-            || !("authoring:" + work.sessionId()).equals(identity.ownerId())
+        boolean application = bundle.applicationTask();
+        if (application) ApplicationTaskAuthority.requireCaller(auth, clock.instant());
+        if (!(application ? !platform.enabled() && body.getApplicationTask() != null && body.getApplicationTask().equals(work.task())
+                && work.goalMode() && Objects.equals(work.authorityDeadline(), auth.getExpiresAt())
+                : bundle.authoring() && platform.enabled() && body.getApplicationTask() == null)
+            || turn == null || current.get() != null
+            || !valid(work.sessionId()) || !(application ? ApplicationTaskAuthority.validKey(work.turnId()) : valid(work.turnId()))
+            || auth == null
+            || !application && !("authoring:" + work.sessionId()).equals(identity.ownerId())
             || !"PRIVATE_RUNTIME_BACKEND_MEDIATED".equals(String.valueOf(auth.getAuthMode()))
             || !"TRUSTED_BACKEND".equals(String.valueOf(auth.getCallerType()))
-            || !auth.getGrantedScopes().contains("configuration:author")
+            || !auth.getGrantedScopes().contains(bundle.workScope())
             || !platform.releaseId().equals(work.releaseId()) || !bundle.contentHash().equals(work.bundleHash())
             || !turn.scope().ownerId().equals(identity.ownerId()) || !turn.scope().conversationId().equals(body.getConversationId()))
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "CONFIGURED_AUTHORING_BINDING_DENIED");
@@ -156,6 +186,10 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
         catch (IllegalArgumentException invalid) { throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, invalid.getMessage()); }
         if (!auth.getGrantedScopes().containsAll(profile.requiredScopes())) throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN, "CONFIGURED_AUTHORING_SCOPES_DENIED");
         var registry = required(registries); var definition = registry.require(profile.specialist());
+        if (application) {
+            bundle.registered(profile, registry);
+            if (work.previewOnly() == bundle.writesAllowed(profile)) throw new SecurityException("APPLICATION_TASK_WRITE_MODE_INVALID");
+        }
         if (!definition.executionProfile().workflowPolicy().enabled() || definition.inputAdapter().recordValidatedTurns())
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "CONFIGURED_AUTHORING_PROFILE_INVALID");
         if (work.goalMode() && (!definition.executionProfile().workflowPolicy().goalMode()
@@ -168,6 +202,8 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
 
     @Override public WorkflowExecution bind(String invocationId, SpecialistDefinition<?, ?> definition,
         AIExecutionRequest<?> request, OrchestrationContext context) {
+        var external = com.ai.fabric.runtime.worker.WorkerRuntime.current();
+        if (external != null) return external.bind(invocationId, definition, request, context);
         Invocation invocation = current.get();
         if (invocation == null || !definition.id().equals(invocation.profile().specialist())
             || !request.specialistId().equals(definition.id())) throw new IllegalArgumentException("WORKFLOW_HOST_AUTHORITY_REQUIRED");
@@ -228,14 +264,43 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
             metadata.put("authoringCancellationEpoch", invocation.work().cancellationEpoch()); metadata.put("authoringSegment", invocation.work().segment());
         }
         context.setMetadata(metadata);
-        var authority = new WorkflowExecution.Authority() {
+        var authority = new WorkflowWriteBinding() {
+            public boolean requiresWriteBinding() { return bundle.applicationTask(); }
+
+            public Permit authorizeWrite(String action, String operation, String connectorUrl, boolean lookup, String parameters) {
+                verify(root);
+                var auth = invocation.identity().getAuthContext();
+                var settings = connectorSettings.getIfUnique();
+                String receiver = bundle.writeReceiver(action);
+                if (!bundle.applicationTask() || invocation.goal() == null || invocation.work().previewOnly()
+                    || receiver == null || !writeChannelReady(invocation.profile())
+                    || !definition.executionProfile().requestedCapabilities().proposableWriteActions().contains(action)
+                    || !auth.getGrantedScopes().containsAll(invocation.profile().requiredScopes())
+                    || !auth.getGrantedScopes().containsAll(List.of("workflow:write", "action:" + action))
+                    || !connectorUrl.equals(settings.getBaseUrl().trim().replaceFirst("/$", "") + "/actions/execute"))
+                    throw new SecurityException("WORKFLOW_WRITE_DENIED");
+                ApplicationTaskAuthority.requireCaller(auth, clock.instant());
+                var expiry = clock.instant().plusSeconds(30);
+                for (Instant limit : List.of(invocation.deadline(), root.deadline(), auth.getExpiresAt()))
+                    if (limit.isBefore(expiry)) expiry = limit;
+                var trace = new TraceContextDto(operation, invocation.turn().scope().conversationId(),
+                    new VerifiedAuthContextDto(auth.getSubjectId(), auth.getSubjectType().name(), auth.getAuthMode().name(),
+                        auth.getCallerType().name(), auth.getSessionId(), auth.getDeploymentId(), auth.getCustomerId(),
+                        auth.getTenantId(), auth.getIssuer(), expiry.toString(), List.copyOf(invocation.profile().requiredScopes()),
+                        auth.getAudiences()));
+                var claims = WorkflowInvocationProof.claims(receiver, action, workId, operation, invocation.work().requestRevision(),
+                    invocation.work().releaseId(), expiry, lookup, parameters, trace);
+                return new Permit(claims.key(), WorkflowInvocationProof.seal(claims, settings.getApiKey().getValue()), expiry);
+            }
+
             public boolean resumeGoal() { return invocation.goal() != null && invocation.goal().resumeRequested(); }
             public Map<String, Object> directiveContext() {
-                if (invocation.goal() == null || !(invocation.host().getMetadata().get("authoringGoalDirective") instanceof Map<?, ?> directive)) return Map.of();
-                var result = new java.util.LinkedHashMap<String, Object>();
-                result.put("requestRevision", invocation.work().requestRevision());
-                for (String field : List.of("query", "sourceIds", "operationIds", "requestUpdates")) if (directive.containsKey(field)) result.put(field, directive.get(field));
-                return java.util.Collections.unmodifiableMap(result);
+                if (invocation.goal() == null) return Map.of();
+                var last = platform.enabled() && !invocation.work().previewOnly()
+                    ? store.find(workId).filter(c -> !c.steps().isEmpty()).map(c -> c.steps().getLast()).orElse(null)
+                    : null;
+                return plannerDirective(invocation.work().requestRevision(),
+                    invocation.host().getMetadata().get("authoringGoalDirective"), last);
             }
             public List<WorkflowDelegationProfile> delegatedProfiles() {
                 return invocation.goal() == null ? List.of() : bundle.delegationProfiles(invocation.profile().id(), registryForDelegation());
@@ -265,12 +330,27 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
                     throw new SecurityException("WORKFLOW_DELEGATED_SOURCE_DENIED");
             }
             public void verify(BoundedWorkflowRunner.Request ignored) {
+                verifyAndGetGuard(ignored);
+            }
+            public ai.fabric.intent.orchestration.control.OrchestrationTurnGuard verifyAndGetGuard(BoundedWorkflowRunner.Request ignored) {
+                return verifyBoundGuard(false);
+            }
+            // Older framework versions do not invoke this hook and retain live verification everywhere.
+            public ai.fabric.intent.orchestration.control.OrchestrationTurnGuard verifyCheckpointAndGetGuard(BoundedWorkflowRunner.Request ignored) {
+                return verifyBoundGuard(true);
+            }
+            private ai.fabric.intent.orchestration.control.OrchestrationTurnGuard verifyBoundGuard(boolean checkpoint) {
                 if (current.get() != invocation || !clock.instant().isBefore(invocation.deadline()))
                     throw new WorkflowAllowance.Stop("WORKFLOW_AUTHORITY_EXPIRED");
-                context.getOrchestrationTurnGuard().verifyBeforeOrchestration();
+                var guard = context.getOrchestrationTurnGuard();
+                if (checkpoint && invocation.goal() != null && guard instanceof com.ai.fabric.runtime.budget.RuntimeBudgetTurnScopes.Turn turn)
+                    turn.verifyCheckpoint();
+                else guard.verifyBeforeOrchestration();
+                return guard;
             }
             public String fingerprint(Map<String, Object> parameters) { return security.canonicalHash(parameters); }
             public BoundedWorkflowRunner.CompletionFinding validateCompletion(WorkflowCheckpoint checkpoint) {
+                if (bundle.applicationTask()) return null;
                 var save = AuthoringCompletionContract.validate(checkpoint, mapper);
                 if (save != null || invocation.goal() == null) return save;
                 verify(root);
@@ -279,9 +359,15 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
             }
             public BoundedWorkflowRunner.CompletionFinding validateDelegatedCompletion(WorkflowCheckpoint checkpoint, WorkflowDelegation delegation) {
                 verifyDelegation(delegation);
-                return AuthoringCompletionContract.validate(checkpoint, mapper);
+                return bundle.applicationTask() ? null : AuthoringCompletionContract.validate(checkpoint, mapper);
             }
             public Map<String, Object> observation(AIActionMetaData metadata, ActionContext actionContext, GovernedActionInvocationOutcome outcome) {
+                if (bundle.applicationTask() && !metadata.getAccessMode().isReadOnly()) {
+                    var result = outcome.actionResult();
+                    if (result == null || result.getData() == null || !outcome.executed()
+                        && !"WORKFLOW_INPUT_REJECTED".equals(result.getErrorCode())) return Map.of();
+                    return result.getData().toMap();
+                }
                 var handler = required(actions).findHandler(metadata.getName()).orElseThrow();
                 // Mirror checkpoint JSON encoding, including decimal node normalization, before comparing restored receipts.
                 try {
@@ -302,6 +388,9 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
             }
             public boolean isCorrectableNoncommittedFailure(AIActionMetaData metadata, ActionContext actionContext, GovernedActionInvocationOutcome outcome) {
                 if (outcome.actionResult() == null || outcome.actionResult().getData() == null) return false;
+                if (bundle.applicationTask()) return bundle.writeReceiver(metadata.getName()) != null
+                    && "WORKFLOW_INPUT_REJECTED".equals(outcome.actionResult().getErrorCode())
+                    && Boolean.FALSE.equals(outcome.actionResult().getData().toMap().get("committed"));
                 JsonNode data = mapper.valueToTree(outcome.actionResult().getData().toMap());
                 return "AUTHORING_VALIDATION_REJECTED".equals(data.at("/result/code").asText())
                     && data.at("/result/committed").isBoolean() && !data.at("/result/committed").booleanValue();
@@ -320,8 +409,28 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
                     return new BoundedWorkflowRunner.Outcome(WorkflowCheckpoint.Effect.REJECTED,
                         Map.of("code", "AUTHORING_READ_INTERRUPTED", "observationAvailable", false), "AUTHORING_READ_INTERRUPTED", true);
                 }
-                var data = status(Map.of("operationId", reserved.operationId()));
+                if (bundle.applicationTask()) {
+                    try {
+                        var receipt = required(connectors).lookupWrite(reserved.action(), reserved.operationId(),
+                            new WorkflowExecution(root, effective, store, this));
+                        if (receipt.isSuccess() && receipt.getData() != null)
+                            return new BoundedWorkflowRunner.Outcome(WorkflowCheckpoint.Effect.EXECUTED,
+                                receipt.getData().toMap(), null, false);
+                    } catch (WorkflowWriteBinding.Indeterminate unresolved) {
+                        // No proof of commit: keep this operation paused, never issue a second POST.
+                    }
+                    return new BoundedWorkflowRunner.Outcome(WorkflowCheckpoint.Effect.OUTCOME_UNKNOWN,
+                        Map.of(), "WORKFLOW_RECEIPT_UNRESOLVED", false);
+                }
+                boolean recover = invocation.goal() != null && !invocation.work().previewOnly()
+                    && invocation.profile().allowedActions().contains(reserved.action())
+                    && definition.executionProfile().requestedCapabilities().proposableWriteActions().contains(reserved.action())
+                    && request.trustedExecutionContext().grantedScopes().contains("action:" + reserved.action());
+                var data = status(Map.of("operationId", reserved.operationId()), recover ? reserved : null);
                 var result = data.path("result");
+                if (recover && result.has("status"))
+                    return AuthoringWriteResolution.outcome(mapper, reserved, invocation.work().goalId(), result);
+                // Older receivers only return a list; a missing item cannot authorize a retry.
                 var receipts = result.isArray() ? result : result.path("operations");
                 for (var receipt : receipts) if (reserved.operationId().equals(receipt.path("operationId").asText())
                     && reserved.action().equals(receipt.path("action").asText()) && "EXECUTED".equals(receipt.path("status").asText()))
@@ -330,6 +439,9 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
                 return new BoundedWorkflowRunner.Outcome(WorkflowCheckpoint.Effect.OUTCOME_UNKNOWN, Map.of(), "AUTHORING_RECEIPT_UNRESOLVED", false);
             }
             private JsonNode status(Map<String, Object> parameters) {
+                return status(parameters, null);
+            }
+            private JsonNode status(Map<String, Object> parameters, WorkflowCheckpoint.Step pending) {
                 var registry = required(actions);
                 String statusAction = "authoring_get_work_status";
                 if (!definition.executionProfile().requestedCapabilities().requestableReadActions().contains(statusAction)
@@ -339,16 +451,35 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
                     definition.id().toString(), definition.executionProfile().mode(), false, java.util.Set.of(),
                     java.util.Set.of(statusAction), java.util.Set.of(statusAction), java.util.Set.of(), null, null,
                     security.canonicalHash(Map.of("workId", workId, "statusAction", statusAction)));
+                var checkContext = context;
+                if (pending != null) {
+                    var attributes = new java.util.LinkedHashMap<>(context.getMetadata());
+                    attributes.put("authoringRecovery", new AuthoringWriteResolution.Lookup(pending.action(), pending.operationId()));
+                    checkContext = context.toBuilder().metadata(attributes).build();
+                }
                 var outcome = new DefaultGovernedActionInvocationService(registry).invoke(new GovernedActionInvocation(
-                    statusAction, parameters, new ActionContext(context, null), request.trustedExecutionContext(), statusOnly,
+                    statusAction, parameters, new ActionContext(checkContext, null), request.trustedExecutionContext(), statusOnly,
                     ActionConfirmationState.NOT_CONFIRMED, List.of()));
-                if (outcome.executed() && outcome.actionResult() != null && outcome.actionResult().getData() != null) {
+                if (outcome.executed() && outcome.actionResult() != null && outcome.actionResult().isSuccess()
+                    && outcome.actionResult().getData() != null) {
                     return mapper.valueToTree(outcome.actionResult().getData().toMap());
                 }
                 throw new OrchestrationControlException("AUTHORING_RECEIPT_UNAVAILABLE", "The current saved-state receipts are unavailable.");
             }
         };
         return new WorkflowExecution(root, effective, store, authority);
+    }
+
+    static Map<String, Object> plannerDirective(long revision, Object updates, WorkflowCheckpoint.Step last) {
+        var result = new java.util.LinkedHashMap<String, Object>();
+        if (updates instanceof Map<?, ?> directive) {
+            result.put("requestRevision", revision);
+            for (String field : List.of("query", "sourceIds", "operationIds", "requestUpdates"))
+                if (directive.containsKey(field)) result.put(field, directive.get(field));
+        }
+        // Revision one has no user updates. A Resume still needs the verified journal outcome.
+        if (last != null) AuthoringWriteResolution.guideRecovery(result, last);
+        return java.util.Collections.unmodifiableMap(result);
     }
 
     static Instant persistedDeadline(Instant requested, Instant persisted) {

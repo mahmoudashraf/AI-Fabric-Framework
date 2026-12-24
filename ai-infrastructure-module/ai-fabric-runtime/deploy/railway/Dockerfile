@@ -37,6 +37,6 @@ ENV JAVA_OPTS="" \
     APP_BUILD_TIME="${SOURCE_BUILD_TIME}"
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=90s --retries=12 \
-    CMD curl -fsS http://127.0.0.1:8097/actuator/health/liveness || exit 1
+    CMD ["curl", "-qfsS", "--noproxy", "*", "-o", "/dev/null", "http://127.0.0.1:8097/actuator/health/liveness"]
 
 ENTRYPOINT ["/app/entrypoint.sh"]

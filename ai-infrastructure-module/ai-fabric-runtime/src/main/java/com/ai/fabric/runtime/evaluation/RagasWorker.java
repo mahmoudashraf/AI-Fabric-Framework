@@ -20,10 +20,13 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 /** Generic scorer for already-authorized samples. Child processes never inherit identity, keys or provider endpoints. */
 @Component
+@ConditionalOnProperty(prefix = "loomai.documents", name = "enabled", havingValue = "true")
+@ConditionalOnProperty(prefix = "loomai.documents", name = "evaluation-provider", havingValue = "ragas")
 public final class RagasWorker {
     public static final String RUBRIC = "ragas-0.4.4-v1";
     public static final int MAX_CALLS = 24;

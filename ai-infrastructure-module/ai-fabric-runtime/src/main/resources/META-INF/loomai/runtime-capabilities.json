@@ -1,6 +1,6 @@
 {
   "schemaVersion": "loomai-runtime-capabilities-v1",
-  "aiFabricVersion": "0.8.74",
+  "aiFabricVersion": "0.8.76",
   "supportedBehaviorTypes": [
     "AGENTIC_SPECIALIST_TEAM",
     "CONVERSATIONAL",
@@ -26,8 +26,14 @@
     "SPECIALIST_ASSISTANCE"
   ],
   "capabilities": [
+    "customer-aws-document-role-reader-v1",
     "conversational-autonomy-v1",
     "configured-workflow-assistance",
+    "conversation-delegation-v1",
+    "background-application-task-v1",
+    "background-connector-write-v1",
+    "external-worker-runs-v1",
+    "mcp-live-progress-v1",
     "workflow-bundle-capacity-v2",
     "goal-driven-workflow-assistance",
     "workflow-goal-profile-delegation-v1",
@@ -57,12 +63,14 @@
     "deployment-local-provider-budget-v1",
     "deployment-local-provider-budget-validity-extension-v1",
     "deployment-local-provider-budget-top-up-v1",
+    "deployment-local-provider-budget-task-pool-v1",
     "deployment-local-provider-budget-pricing-amendment-v1",
     "deployment-local-reranking-budget-v1",
     "shared-profiled-retrieval-v1",
     "learned-reranking-v1",
     "runtime-release-scoped-drain-v1",
     "milvus-token-authentication-v1",
+    "embedded-connector-v1",
     "document-ingestion-core",
     "rich-document-extraction-v1",
     "document-preparation-v1",
@@ -87,6 +95,8 @@
     "chat-query",
     "canonical-conversation-message",
     "canonical-goal-work-control",
+    "external-worker-control",
+    "mcp-operation-activity",
     "owner-handover-control",
     "conversation-event-stream-replay",
     "conversation-channel-dispatch",
@@ -146,12 +156,14 @@
     ,"provider-budget-accounting-v1"
     ,"provider-budget-validity-extensions-v1"
     ,"provider-budget-top-ups-v1"
+    ,"provider-budget-task-pool-v1"
     ,"reranking-budget-binding-v1"
     ,"runtime-release-scoped-retirement-v24"
     ,"workflow-execution-checkpoint-v27"
     ,"protected-conversation-message-capacity-v28"
     ,"workflow-goal-continuation-v29"
     ,"provider-pricing-amendment-v30"
+    ,"external-worker-runs-v31"
   ],
   "verificationPackIds": [
     "agentic-specialist-team-v1",
@@ -165,6 +177,7 @@
     ,"provider-budget-hard-limit-v1"
     ,"provider-budget-validity-extension-v1"
     ,"provider-budget-top-up-v1"
+    ,"provider-budget-task-pool-v1"
     ,"reranking-hard-limit-v1"
   ],
   "specialistBundles": [

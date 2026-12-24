@@ -60,6 +60,93 @@ abstract class LedgerContract {
             "a".repeat(64), before, additional, "admin", "owner-approval", "prepaid-owner", "bounded canary continuation");
     }
 
+    private TopUpCommand taskFunds(Approval original, Limits funds) {
+        return new TopUpCommand(TASK_ONLY_TOP_UP, "task-funds", original.id(), UUID.randomUUID(), "a".repeat(64),
+            original.limits(), funds, "staff", "separate-task-approval", "owner", "additional task funding");
+    }
+
+    @Test void taskTopUpCannotSpendOrReassignHistoricalReviewCapacity() {
+        var original = approval(new Limits(1, 100, 300));
+        ledger.approve(original);
+        var review = UUID.randomUUID();
+        var task = UUID.randomUUID();
+        denied(LIMIT_EXCEEDED, () -> ledger.recordTaskIngress("approval", scope, task));
+        ledger.recordChatIngress("approval", scope, review);
+        var previous = UUID.randomUUID();
+        ledger.reserveAttempt("approval", scope, previous, usage(81, 19, 300));
+        ledger.markAmbiguous("approval", scope, previous, "uncertain");
+        var addition = taskFunds(original, new Limits(1, 60, 150));
+        var receipt = ledger.topUp(original, addition);
+        assertEquals(TASK_ONLY_TOP_UP, receipt.schemaVersion());
+        assertEquals(original.limits(), ledger.generalLimits("approval", scope));
+        assertEquals(receipt, ledger.topUp(original, addition));
+        denied(TOP_UP_CONFLICT, () -> ledger.topUp(original, new TopUpCommand(1, addition.topUpId(), original.id(),
+            addition.storeUuid(), addition.runtimeFingerprint(), addition.expectedEffectiveLimits(), addition.additionalLimits(),
+            addition.authorizedBy(), addition.approvalEvidenceRef(), addition.payerRef(), addition.reason())));
+        denied(LIMIT_EXCEEDED, () -> ledger.recordChatIngress("approval", scope, UUID.randomUUID()));
+        denied(LIMIT_EXCEEDED, () -> ledger.reserveAttempt("approval", scope, UUID.randomUUID(), usage(1, 0, 1)));
+        denied(INVALID_REQUEST, () -> ledger.reserveTaskAttempt("approval", scope, review, UUID.randomUUID(), usage(1, 0, 1)));
+        assertTrue(ledger.recordTaskIngress("approval", scope, task).newlyCounted());
+        assertFalse(ledger.recordTaskIngress("approval", scope, task).newlyCounted());
+        denied(ATTEMPT_CONFLICT, () -> ledger.recordChatIngress("approval", scope, task));
+        var attempt = UUID.randomUUID();
+        assertTrue(ledger.reserveTaskAttempt("approval", scope, task, attempt, usage(45, 15, 150)).newlyReserved());
+        denied(ATTEMPT_CONFLICT, () -> ledger.reserveAttempt("approval", scope, attempt, usage(45, 15, 150)));
+        ledger.markAmbiguous("approval", scope, attempt, "unconfirmed");
+        ledger = new JdbcProviderBudgetLedger(dataSource, clock);
+        assertEquals(original.limits(), ledger.generalLimits("approval", scope));
+        assertEquals(addition.additionalLimits(), ledger.readTaskPool("approval", scope).orElseThrow().accounted());
+        denied(LIMIT_EXCEEDED, () -> ledger.reserveTaskAttempt("approval", scope, task, UUID.randomUUID(), usage(1, 0, 1)));
+        ledger.settle("approval", scope, attempt, usage(20, 10, 60), "actual");
+        ledger.settle("approval", scope, attempt, usage(20, 10, 60), "actual");
+        assertEquals(new Limits(1, 30, 60), ledger.readTaskPool("approval", scope).orElseThrow().accounted());
+        denied(LIMIT_EXCEEDED, () -> ledger.reserveAttempt("approval", scope, UUID.randomUUID(), usage(1, 0, 1)));
+        ledger.reserveTaskAttempt("approval", scope, task, UUID.randomUUID(), usage(10, 20, 90));
+        assertEquals(160, ledger.read("approval", scope).accountedUsage().totalTokens());
+    }
+
+    @Test void missingOrInconsistentTaskRowCannotReleaseTaskFundsToReviews() throws Exception {
+        var original = approval(new Limits(1, 100, 300));
+        ledger.approve(original);
+        ledger.topUp(original, taskFunds(original, new Limits(1, 60, 150)));
+        try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
+            for (String damage : List.of("UPDATE provider_budget_task_pool SET max_cost = 149",
+                "DELETE FROM provider_budget_task_pool")) {
+                assertEquals(1, statement.executeUpdate(damage + " WHERE approval_id='approval'"));
+                var restarted = new JdbcProviderBudgetLedger(dataSource, clock);
+                denied(STORAGE_UNAVAILABLE, () -> restarted.generalLimits("approval", scope));
+                denied(STORAGE_UNAVAILABLE, () -> restarted.recordTaskIngress("approval", scope, UUID.randomUUID()));
+                denied(STORAGE_UNAVAILABLE, () -> restarted.reserveAttempt("approval", scope, UUID.randomUUID(), usage(1, 0, 1)));
+            }
+        }
+        assertEquals(0, ledger.read("approval", scope).providerAttempts());
+    }
+
+    @Test void simultaneousTaskAndReviewReservationsAreIndependentlyBounded() throws Exception {
+        var original = approval(new Limits(1, 100, 300));
+        ledger.approve(original);
+        ledger.topUp(original, taskFunds(original, new Limits(1, 60, 150)));
+        var task = UUID.randomUUID();
+        ledger.recordTaskIngress("approval", scope, task);
+        denied(LIMIT_EXCEEDED, () -> ledger.recordTaskIngress("approval", scope, UUID.randomUUID()));
+        denied(LIMIT_EXCEEDED, () -> ledger.reserveTaskAttempt("approval", scope, task, UUID.randomUUID(), usage(1, 1, 151)));
+        denied(LIMIT_EXCEEDED, () -> ledger.reserveTaskAttempt("approval", scope, task, UUID.randomUUID(), usage(60, 1, 1)));
+        ledger.recordChatIngress("approval", scope, UUID.randomUUID());
+        var outcomes = race(8, index -> () -> {
+            try {
+                if (index % 2 == 0) ledger.reserveTaskAttempt("approval", scope, task, UUID.randomUUID(), usage(40, 20, 150));
+                else ledger.reserveAttempt("approval", scope, UUID.randomUUID(), usage(80, 20, 300));
+                return index % 2;
+            } catch (BudgetException denied) {
+                assertEquals(LIMIT_EXCEEDED, denied.code());
+                return -1;
+            }
+        });
+        assertEquals(1, java.util.Collections.frequency(outcomes, 0));
+        assertEquals(1, java.util.Collections.frequency(outcomes, 1));
+        assertEquals(450, ledger.read("approval", scope).accountedUsage().costNanoUsd());
+    }
+
     @Test void additiveTopUpRestoresCapacityWithoutChangingOriginalApprovalOrUsageAndReplaysExactly() {
         var original = approval(new Limits(1, 30, 80)); ledger.approve(original);
         ledger.recordChatIngress(original.id(), scope, UUID.randomUUID());

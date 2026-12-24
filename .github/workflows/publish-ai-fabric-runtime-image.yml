@@ -7,6 +7,7 @@ on:
     paths:
       - ".github/workflows/publish-ai-fabric-runtime-image.yml"
       - "ai-infrastructure-module/ai-fabric-runtime/**"
+      - "ai-infrastructure-module/ai-fabric-connector-engine/**"
       - "ai-infrastructure-module/ai-infrastructure-generic-rest-connector/**"
       - "ai-infrastructure-module/pom.xml"
       - "ai-fabric-product/ai-fabric-vectorization-core/**"
@@ -73,7 +74,7 @@ jobs:
 
       - name: Verify runtime against released framework dependencies
         run: >-
-          mvn -B -ntp -f ai-infrastructure-module/pom.xml -pl ai-fabric-runtime -am
+          mvn -B -ntp -f ai-infrastructure-module/pom.xml -pl ai-fabric-runtime,ai-infrastructure-generic-rest-connector -am
           -Dloomai.ragas.python="${RUNNER_TEMP}/loomai-ragas/bin/python" test
 
   publish:

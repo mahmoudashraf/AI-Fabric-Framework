@@ -70,12 +70,10 @@ ENV JAVA_OPTS="" \
     APP_BUILD_TIME="${SOURCE_BUILD_TIME}"
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=90s --retries=12 \
-    CMD if [ "${PLATFORM_COOLIFY_SERVICE_ROLE:-runtime}" = "connector" ]; then \
-          curl -fsS http://127.0.0.1:8082/actuator/health/liveness; \
-        elif [ "${PLATFORM_COOLIFY_SERVICE_ROLE:-runtime}" = "vectorization-runner" ]; then \
-          curl -fsS http://127.0.0.1:8099/actuator/health/liveness; \
-        else \
-          curl -fsS http://127.0.0.1:8097/actuator/health/liveness; \
-        fi || exit 1
+    CMD case "${PLATFORM_COOLIFY_SERVICE_ROLE:-runtime}" in \
+          connector) port=8082 ;; \
+          vectorization-runner) port=8099 ;; \
+          *) port=8097 ;; \
+        esac; exec curl -qfsS --noproxy '*' -o /dev/null "http://127.0.0.1:${port}/actuator/health/liveness"
 
 ENTRYPOINT ["/app/entrypoint.sh"]

@@ -27,6 +27,9 @@ public class ChatQueryRequest {
     private Map<String, String> promptPreview;
     /** Optional backend authoring reference; accepted only with dedicated verified authoring scope. */
     private ConfigurationWork configurationWork;
+    /** Explicit published task name. Only accepted through canonical backend messages. */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private String applicationTask;
     public record ConfigurationWork(String sessionId, String turnId, String task, String profileId,
                                     String releaseId, String bundleHash, boolean previewOnly, int maxCorrections,
                                     boolean goalMode, String authorityReference, String goalId, java.time.Instant authorityDeadline,

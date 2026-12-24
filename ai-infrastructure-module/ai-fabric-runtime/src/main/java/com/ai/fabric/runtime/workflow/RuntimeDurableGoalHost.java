@@ -35,6 +35,10 @@ import static org.springframework.http.HttpStatus.*;
 /** Restores host authority on the SDK worker; owns no queue, provider loop or browser credentials. */
 @Component
 public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
+    @org.springframework.beans.factory.annotation.Autowired
+    private ObjectProvider<com.ai.fabric.runtime.worker.WorkerRuntime> workers;
+    @org.springframework.beans.factory.annotation.Autowired
+    private BrainWorkflowStore store;
     private static final String ROOTS = "authoringGoalRoots";
     private static final String STATE = "authoringGoal";
     private static final Set<String> TERMINAL = Set.of("COMPLETE", "FAILED", "CANCELLED", "BLOCKED");
@@ -57,15 +61,38 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
 
     record Root(ConfigurationWork work, String conversationId, long userSequence, String interactionKey,
                 long controlEpoch, ChatReceipt budgetReceipt, JsonNode sourceVersions,
-                String issuer, List<String> audiences, String customerId) {
+                String issuer, List<String> audiences, String customerId, ApplicationTaskAuthority application) {
+        Root(ConfigurationWork work, String conversationId, long userSequence, String interactionKey,
+             long controlEpoch, ChatReceipt receipt, JsonNode sources, String issuer, List<String> audiences, String customerId) {
+            this(work, conversationId, userSequence, interactionKey, controlEpoch, receipt, sources, issuer, audiences, customerId, null);
+        }
+        String ownerId() { return application == null ? "authoring:" + work.sessionId() : application.owner(); }
         Root { if (sourceVersions != null && sourceVersions.isNull()) sourceVersions = null; }
         Root withSources(JsonNode sources) {
             return new Root(work, conversationId, userSequence, interactionKey, controlEpoch, budgetReceipt,
-                sources == null ? null : sources.deepCopy(), issuer, audiences, customerId);
+                sources == null ? null : sources.deepCopy(), issuer, audiences, customerId, application);
         }
     }
+    // The HTTP converter uses Jackson 3; keep SDK Jackson 2 trees off the wire.
     public record Control(String command, String authorityId, String goalId, String sessionId, String turnId,
-                          long requestRevision, long cancellationEpoch, int segment, JsonNode directive) { }
+                          long requestRevision, long cancellationEpoch, int segment, Object directive) {
+        @com.fasterxml.jackson.annotation.JsonCreator
+        public static Control fromWire(
+            @com.fasterxml.jackson.annotation.JsonProperty("command") String command,
+            @com.fasterxml.jackson.annotation.JsonProperty("authorityId") String authorityId,
+            @com.fasterxml.jackson.annotation.JsonProperty("goalId") String goalId,
+            @com.fasterxml.jackson.annotation.JsonProperty("sessionId") String sessionId,
+            @com.fasterxml.jackson.annotation.JsonProperty("turnId") String turnId,
+            @com.fasterxml.jackson.annotation.JsonProperty("requestRevision") Long revision,
+            @com.fasterxml.jackson.annotation.JsonProperty("cancellationEpoch") Long epoch,
+            @com.fasterxml.jackson.annotation.JsonProperty("segment") Integer segment,
+            @com.fasterxml.jackson.annotation.JsonProperty("directive") Map<String, Object> directive) {
+            if (revision == null || (authorityId != null || goalId != null || sessionId != null || turnId != null)
+                && (epoch == null || segment == null)) throw new IllegalArgumentException("Incomplete work control");
+            return new Control(command, authorityId, goalId, sessionId, turnId, revision,
+                epoch == null ? 0 : epoch, segment == null ? 0 : segment, directive);
+        }
+    }
 
     public RuntimeDurableGoalHost(WorkflowAssistanceBundle bundle, AuthoringPlatformClient platform,
         RuntimeConfiguredWorkflowDispatcher dispatcher, ObjectProvider<AIExecutionGateway> gateways,
@@ -81,6 +108,21 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         this.projectionMapper = mapper.copy().disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     }
 
+    public String workScope() { return bundle.workScope(); }
+
+    public ConfigurationWork prepareApplication(ChatQueryRequest body, RuntimeResolvedIdentity identity, String key) {
+        if (platform.enabled()) throw denied();
+        var work = ApplicationTaskAuthority.prepare(bundle, platform.releaseId(), identity.getAuthContext(), body, key, clock.instant());
+        if (store == null || !store.ready() || budgets.getIfUnique() == null
+            || !(gateways.getIfUnique() instanceof DurableAIExecutionGateway))
+            throw new ResponseStatusException(SERVICE_UNAVAILABLE, "BACKGROUND_HOST_UNAVAILABLE");
+        var profile = bundle.byId(work.profileId());
+        bundle.registered(profile, required(registries));
+        if (!dispatcher.writeChannelReady(profile))
+            throw new ResponseStatusException(SERVICE_UNAVAILABLE, "BACKGROUND_WRITE_CHANNEL_UNAVAILABLE");
+        return work;
+    }
+
     public ChatQueryResponse submit(ChatQueryRequest body, RuntimeResolvedIdentity identity, RuntimeConversationTurn turn,
         ChatReceipt receipt) {
         var profile = dispatcher.validate(body, identity, turn);
@@ -91,13 +133,12 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         if (!work.goalMode() || receipt == null || body.getAttachments() != null && !body.getAttachments().isEmpty()
             || body.getActionDraftSubmission() != null || body.getContext() != null && !body.getContext().isEmpty())
             throw new ResponseStatusException(BAD_REQUEST, "AUTHORING_GOAL_REQUIRES_SCOPED_WORK_REFERENCES");
-        var user = required(conversations).messages(turn.scope(), 0, 500).stream()
-            .filter(message -> work.turnId().equals(message.clientMessageId()) && message.role() == ConversationParticipantRole.USER)
-            .findFirst().orElseThrow(() -> new ResponseStatusException(CONFLICT, "AUTHORING_GOAL_USER_MESSAGE_MISSING"));
+        var user = submittedMessage(turn.scope(), work.turnId());
         var policy = required(registries).require(profile.specialist()).executionProfile().workflowPolicy();
         Instant deadline = clock.instant().plus(policy.goal().maxElapsed());
         var root = new Root(work, body.getConversationId(), user.sequence(), work.turnId(), turn.lease().controlEpoch(), receipt, null,
-            auth.getIssuer(), auth.getAudiences(), auth.getCustomerId());
+            auth.getIssuer(), auth.getAudiences(), auth.getCustomerId(),
+            bundle.applicationTask() ? ApplicationTaskAuthority.capture(auth, null) : null);
         installRoot(root, trusted(identity, body.getConversationId()));
         var input = mapper.createObjectNode().put("query", body.getQuery());
         ExecutionHandle handle;
@@ -123,7 +164,20 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
                 "usage", Map.of(), "progress", Map.of())).build();
     }
 
+    private ConversationMessage submittedMessage(ConversationScope scope, String key) {
+        long after = 0;
+        while (true) {
+            var page = required(conversations).messages(scope, after, 500);
+            for (var message : page)
+                if (key.equals(message.clientMessageId()) && message.role() == ConversationParticipantRole.USER) return message;
+            if (page.isEmpty() || page.getLast().sequence() <= after)
+                throw new ResponseStatusException(CONFLICT, "AUTHORING_GOAL_USER_MESSAGE_MISSING");
+            after = page.getLast().sequence();
+        }
+    }
+
     @Override public AIExecutionRequest<?> prepareSubmission(GoalExecutionRequest submission) {
+        if (submission.externalGoal()) return workers.getObject().prepareSubmission(submission);
         var request = submission.request();
         Root root = lookupRoot(request.trustedExecutionContext(), submission.authorityReference());
         var work = root.work();
@@ -135,7 +189,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
             || !root.interactionKey().equals(request.idempotencyKey()) || !profile.specialist().equals(request.specialistId())
             || trusted.subject() == null || !root.conversationId().equals(trusted.subject().subjectId())
             || trusted.source() != ExecutionSource.APPLICATION || trusted.initiator().principalType() != ExecutionPrincipalType.SERVICE
-            || !trusted.grantedScopes().contains("configuration:author") || !trusted.grantedScopes().containsAll(profile.requiredScopes())
+            || !trusted.grantedScopes().contains(bundle.workScope()) || !trusted.grantedScopes().containsAll(profile.requiredScopes())
             || !platform.releaseId().equals(work.releaseId()) || !bundle.contentHash().equals(work.bundleHash())
             || work.authorityDeadline() == null || !clock.instant().isBefore(work.authorityDeadline())
             || request.deadline() == null || !clock.instant().isBefore(request.deadline())) throw denied();
@@ -148,6 +202,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
 
     @Override public AIExecutionResult<?> executeSegment(GoalExecutionClaim claim, AIExecutionRequest<?> persisted,
         Function<AIExecutionRequest<?>, AIExecutionResult<?>> execute) {
+        if (claim.externalGoal()) return workers.getObject().executeSegment(claim, persisted, execute);
         var record = required(repositories).findById(claim.invocationId()).orElseThrow();
         Root initial = persistedRoot(record);
         if (!claim.authorityReference().equals(initial.work().authorityReference())) throw denied();
@@ -161,8 +216,24 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
             if ("RUNNING".equals(checkpoint.path("state").asText())) segment = Math.max(1, segment - 1);
             ConfigurationWork requestedWork = initial.work().renewed(state.path("requestRevision").asLong(initial.work().requestRevision()),
                 state.path("cancellationEpoch").asLong(initial.work().cancellationEpoch()), segment, initial.work().authorityDeadline());
-            var lease = platform.renew(requestedWork, claim.invocationId());
-            var identity = renewedIdentity(initial, requestedWork, lease, persisted.trustedExecutionContext(), claim.invocationId());
+            JsonNode lease;
+            RuntimeResolvedIdentity identity;
+            if (initial.application() != null) {
+                if (store == null || !store.ready() || !platform.releaseId().equals(requestedWork.releaseId())
+                    || !bundle.contentHash().equals(requestedWork.bundleHash()) || platform.enabled()) throw denied();
+                var published = bundle.select(requestedWork.task(), requestedWork.profileId());
+                bundle.registered(published, required(registries));
+                if (!persisted.trustedExecutionContext().grantedScopes().containsAll(published.requiredScopes())) throw denied();
+                identity = initial.application().restore(initial, persisted.trustedExecutionContext(), clock.instant());
+                var local = mapper.createObjectNode().put("validUntil", requestedWork.authorityDeadline().toString());
+                local.putObject("sourceVersions");
+                if (initial.application().clarification() != null)
+                    local.putObject("directive").put("query", initial.application().clarification());
+                lease = local;
+            } else {
+                lease = platform.renew(requestedWork, claim.invocationId());
+                identity = renewedIdentity(initial, requestedWork, lease, persisted.trustedExecutionContext(), claim.invocationId());
+            }
             Root root = admitSources(initial, requestedWork, scope, claim, lease.path("sourceVersions"));
             ConfigurationWork work = requestedWork.renewed(requestedWork.requestRevision(), requestedWork.cancellationEpoch(),
                 requestedWork.segment(), Instant.parse(lease.path("validUntil").asText()));
@@ -182,8 +253,8 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
             var delegate = turn.guard();
             var segmentOpen = new java.util.concurrent.atomic.AtomicBoolean(true);
             var authorityFailure = new java.util.concurrent.atomic.AtomicReference<String>();
-            var guard = new ai.fabric.intent.orchestration.control.OrchestrationTurnGuard() {
-                public void verifyBeforeOrchestration() {
+            var guard = new RuntimeBudgetTurnScopes.SegmentGuard() {
+                public void verifyCheckpoint() {
                     if (!segmentOpen.get()) throw new OrchestrationControlException("AUTHORING_SEGMENT_RELEASED", "The segment lease was released.");
                     if (!clock.instant().isBefore(segmentDeadline))
                         throw new ai.fabric.intent.orchestration.workflow.WorkflowAllowance.Stop("WORKFLOW_AUTHORITY_EXPIRED");
@@ -195,6 +266,11 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
                         || !turn.lease().leaseId().equals(latest.path("segmentLease").path("leaseId").asText())
                         || Set.of("PAUSED", "CANCELLED").contains(latest.path("state").asText()))
                         throw new OrchestrationControlException("AUTHORING_GOAL_FENCED", "Work authority changed.");
+                }
+                public void verifyBeforeOrchestration() {
+                    verifyCheckpoint();
+                    // Application authority is bounded by the signed expiry and the canonical fence above.
+                    if (root.application() != null) return;
                     try {
                         var renewed = platform.renew(work, claim.invocationId());
                         renewedIdentity(root, work, renewed, persisted.trustedExecutionContext(), claim.invocationId());
@@ -222,7 +298,9 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
                 profile.specialist().toString(), snapshot.revision(), snapshot.sourceTurnCount(), snapshot.historyMessages(), snapshot.capturedAt());
             var registry = required(snapshots);
             var binding = registry.approve(new ConversationBinding(identity.ownerId(), root.conversationId()), approved);
-            try (var budget = required(budgets).openGoalSegment(identity, root.budgetReceipt(), guard)) {
+            try (var budget = root.application() == null
+                ? required(budgets).openGoalSegment(identity, root.budgetReceipt(), guard)
+                : required(budgets).openApplicationSegment(identity, root.budgetReceipt(), guard)) {
                 context.setOrchestrationTurnGuard(budget);
                 try (var installed = dispatcher.installSegment(work, identity, turn, context, segmentDeadline, profile, claim)) {
                     var auth = identity.getAuthContext();
@@ -261,10 +339,12 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         return projection(snapshot, record, conversationId);
     }
 
-    public ChatQueryResponse control(RuntimeResolvedIdentity identity, String conversationId, String workId, Control control, String key) {
+    public ChatQueryResponse control(RuntimeResolvedIdentity identity, String conversationId, String workId, Control requested, String key) {
         var record = owned(identity, conversationId, workId);
         Root root = persistedRoot(record);
-        if (control == null || !Set.of("PAUSE", "RESUME", "CANCEL", "DIRECTIVE").contains(control.command())
+        if (requested == null || requested.command() == null) throw denied();
+        var control = root.application() == null ? requested : applicationControl(root, requested);
+        if (!Set.of("PAUSE", "RESUME", "CANCEL", "DIRECTIVE").contains(control.command())
             || !root.work().goalId().equals(control.goalId()) || !root.work().authorityReference().equals(control.authorityId())
             || !root.work().sessionId().equals(control.sessionId()) || !root.work().turnId().equals(control.turnId())
             || control.requestRevision() < 1 || control.cancellationEpoch() < 0) throw denied();
@@ -280,7 +360,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
             throw new ResponseStatusException(CONFLICT, "AUTHORING_GOAL_STALE_CONTROL");
         boolean directiveResumes = replay ? prior.path("lastControlResume").asBoolean()
             : "DIRECTIVE".equals(control.command()) && !"PAUSED".equals(prior.path("state").asText());
-        if ("RESUME".equals(control.command()) || directiveResumes) {
+        if (root.application() == null && ("RESUME".equals(control.command()) || directiveResumes)) {
             var work = root.work().renewed(control.requestRevision(), control.cancellationEpoch(), Math.max(1, control.segment()), root.work().authorityDeadline());
             renewedIdentity(root, work, platform.renew(work, workId), trusted(identity, conversationId), workId);
         }
@@ -298,6 +378,24 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
             if (lockedReplay) {
                 if (!fingerprint.equals(next.get("lastControlHash"))) throw new ResponseStatusException(CONFLICT, "AUTHORING_GOAL_CONTROL_KEY_REUSED");
                 if (Boolean.TRUE.equals(next.get("lastControlApplied"))) return copy;
+            }
+            if (root.application() != null && !lockedReplay) {
+                if (requested.requestRevision() != ((Number) next.get("requestRevision")).longValue())
+                    throw new ResponseStatusException(CONFLICT, "APPLICATION_TASK_STALE_CONTROL");
+                if ("RESUME".equals(control.command())) {
+                    if (!platform.releaseId().equals(root.work().releaseId()) || !bundle.contentHash().equals(root.work().bundleHash()))
+                        throw new ResponseStatusException(CONFLICT, "APPLICATION_TASK_RELEASE_CHANGED");
+                    var auth = identity.getAuthContext();
+                    var work = root.work().renewed(control.requestRevision(), control.cancellationEpoch(), 1, auth.getExpiresAt());
+                    String hint = control.directive() == null ? root.application().clarification() : mapper.valueToTree(control.directive()).path("query").textValue();
+                    var renewed = new Root(work, root.conversationId(), root.userSequence(), root.interactionKey(), root.controlEpoch(),
+                        root.budgetReceipt(), root.sourceVersions(), root.issuer(), root.audiences(), root.customerId(),
+                        ApplicationTaskAuthority.capture(auth, hint));
+                    var roots = new LinkedHashMap<>(mapper.convertValue(values.get(ROOTS), new TypeReference<Map<String, Object>>() {}));
+                    roots.put(work.goalId(), required(securities).protect(Map.of("root", mapper.valueToTree(renewed)),
+                        "canonical-goal-root:" + work.goalId()));
+                    copy.put(ROOTS, roots);
+                }
             }
             var current = required(repositories).findById(workId).orElseThrow(RuntimeDurableGoalHost::missing);
             boolean alreadyApplied = lockedReplay && (command == GoalExecutionControl.RESUME
@@ -318,7 +416,30 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         return find(identity, conversationId, workId);
     }
 
+    private Control applicationControl(Root root, Control input) {
+        JsonNode hint = input.directive() == null ? null : mapper.valueToTree(input.directive());
+        if (!Set.of("PAUSE", "RESUME", "CANCEL").contains(input.command())
+            || input.requestRevision() < 1 || input.requestRevision() == Long.MAX_VALUE
+            || input.authorityId() != null || input.goalId() != null || input.turnId() != null || input.sessionId() != null
+            || input.segment() != 0 || input.cancellationEpoch() != 0
+            || hint != null && (!"RESUME".equals(input.command()) || !hint.isObject() || hint.size() != 1
+                || !hint.path("query").isTextual() || hint.path("query").textValue().isBlank() || hint.path("query").textValue().length() > 8000))
+            throw new ResponseStatusException(BAD_REQUEST, "INVALID_APPLICATION_TASK_CONTROL");
+        var work = root.work();
+        long revision = input.requestRevision() + 1;
+        return new Control(input.command(), work.authorityReference(), work.goalId(), work.sessionId(), work.turnId(),
+            revision, revision - 1, 1, hint);
+    }
+
+    @Override public boolean beforeExternalCommit(GoalExecutionClaim claim, AIExecutionResult<?> result) {
+        return workers.getObject().beforeExternalCommit(claim, result);
+    }
+
     @Override public void executionUpdated(ExecutionSnapshot snapshot, String authorityReference) {
+        if (authorityReference != null && authorityReference.startsWith("worker:")) {
+            workers.getObject().executionUpdated(snapshot, authorityReference);
+            return;
+        }
         var record = required(repositories).findById(snapshot.handle().invocationId()).orElseThrow();
         if (record.status() != snapshot.handle().status()) return;
         Root root;
@@ -467,9 +588,9 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
     private DurableExecutionRecord owned(RuntimeResolvedIdentity identity, String conversationId, String workId) {
         if (identity == null || identity.getAuthContext() == null) throw missing();
         var auth = identity.getAuthContext();
-        if (!auth.getGrantedScopes().contains("configuration:author") || auth.getCallerType() != RuntimeAuthCallerType.TRUSTED_BACKEND
+        if (!auth.getGrantedScopes().contains(bundle.workScope()) || auth.getCallerType() != RuntimeAuthCallerType.TRUSTED_BACKEND
             || auth.getAuthMode() != RuntimeAuthMode.PRIVATE_RUNTIME_BACKEND_MEDIATED || auth.getSubjectType() != RuntimeAuthSubjectType.END_USER
-            || !identity.ownerId().startsWith("authoring:")) throw missing();
+            || !bundle.applicationTask() && !identity.ownerId().startsWith("authoring:")) throw missing();
         var record = required(repositories).findById(workId).orElseThrow(RuntimeDurableGoalHost::missing);
         if (!record.goalExecution() || !required(securities).sameFingerprint(record.accessFingerprint(),
             required(securities).accessFingerprint(trusted(identity, conversationId)))) throw missing();
@@ -477,6 +598,10 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         if (Boolean.TRUE.equals(payload.get("erased")) || !"conversation".equals(payload.get("subjectType"))
             || !conversationId.equals(payload.get("subjectId")) || !identity.ownerId().equals(payload.get("principalId"))) throw missing();
         required(conversations).status(new ConversationScope(auth.getTenantId(), auth.getDeploymentId(), conversationId, identity.ownerId()));
+        if (bundle.applicationTask()) {
+            Root root = persistedRoot(record);
+            root.application().verifyOwner(root, auth, clock.instant());
+        }
         return record;
     }
 
@@ -510,14 +635,15 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         if (!stored.isTextual()) throw missing();
         var root = mapper.convertValue(required(securities).unprotect(stored.textValue(), "canonical-goal-root:" + authority).get("root"), Root.class);
         if (!authority.equals(root.work().goalId()) || !authority.equals(root.work().authorityReference())
-            || !root.conversationId().equals(scope.conversationId()) || !("authoring:" + root.work().sessionId()).equals(scope.ownerId())
+            || !root.conversationId().equals(scope.conversationId()) || !root.ownerId().equals(scope.ownerId())
+            || (root.application() != null) != bundle.applicationTask()
             || root.controlEpoch() != control.controlEpoch()) throw denied();
         return root;
     }
     private ConversationScope scopeFromRoot(DurableExecutionRecord record, Root root) {
         var payload = required(securities).unprotect(record.protectedRequest(), record.invocationId() + ":request");
         return new ConversationScope(String.valueOf(payload.get("tenantId")), String.valueOf(payload.get("deploymentId")),
-            root.conversationId(), "authoring:" + root.work().sessionId());
+            root.conversationId(), root.ownerId());
     }
     private static ConversationScope scope(TrustedExecutionContext context, Root root) {
         return new ConversationScope(context.tenantId(), context.deploymentId(), root.conversationId(), context.initiator().principalId());
@@ -626,13 +752,20 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         goal.put("segment", checkpoint.path("goal").path("segmentNumber").asInt(1));
         goal.put("usage", checkpoint.path("usage")); goal.put("nextEligibleAt", record.nextEligibleAt());
         var output = snapshot.result() == null ? mapper.createObjectNode() : mapper.valueToTree(snapshot.result().output());
-        goal.put("progress", workflow.path("progress"));
+        if (bundle.applicationTask()) {
+            Root root = persistedRoot(record);
+            var current = state(scopeFromRoot(record, root), root.controlEpoch());
+            goal.put("requestRevision", record.invocationId().equals(current.path("workId").asText())
+                ? current.path("requestRevision").asLong() : root.work().requestRevision());
+        } else goal.put("progress", workflow.path("progress"));
         if (snapshot.result() != null) {
             String answer = output.path("answer").asText(null);
             if ((answer == null || answer.isBlank()) && "WAITING_FOR_INPUT".equals(state)) answer = message;
             goal.put("answer", answer);
-            goal.put("workflow", snapshot.result().diagnostics().get("workflow"));
-            goal.put("providerDiagnostics", snapshot.result().diagnostics().get("providerDiagnostics"));
+            if (!bundle.applicationTask()) {
+                goal.put("workflow", snapshot.result().diagnostics().get("workflow"));
+                goal.put("providerDiagnostics", snapshot.result().diagnostics().get("providerDiagnostics"));
+            }
         }
         // Keep SDK Jackson2 trees out of Boot's Jackson3 HTTP converter.
         Map<String, Object> projection = projectionMapper.convertValue(goal, new TypeReference<LinkedHashMap<String, Object>>() {});

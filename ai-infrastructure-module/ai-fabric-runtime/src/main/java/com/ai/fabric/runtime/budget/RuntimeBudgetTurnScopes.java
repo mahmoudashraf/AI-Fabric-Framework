@@ -63,6 +63,22 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
         }
     }
 
+    /** Only for a task co-hosted with a worker. The receipt is minted here, never accepted from the client. */
+    public Turn openIsolatedTask(RuntimeResolvedIdentity verifiedIdentity, String taskCode) {
+        requireNoScope();
+        try {
+            var receipt = budgets.recordVerifiedTaskIngress(verifiedIdentity, taskCode, true);
+            var turn = new Turn(receipt, null, new AtomicReference<>(), new CompletionObservations(), true,
+                Objects.requireNonNull(receipt.serverAttemptId()));
+            current.set(turn);
+            return turn;
+        } catch (BudgetException denied) {
+            throw control(denied);
+        } catch (RuntimeBudgetBindingException denied) {
+            throw control(denied);
+        }
+    }
+
     public Turn openSuggestions(RuntimeResolvedIdentity verifiedIdentity) {
         requireNoScope();
         try {
@@ -88,19 +104,31 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
 
     /** Restore an already-admitted durable root; every native exchange still reserves its own usage. */
     public Turn openGoalSegment(RuntimeResolvedIdentity identity, ChatReceipt rootReceipt, OrchestrationTurnGuard guard) {
+        return openSegment(identity, rootReceipt, guard, "configuration:author");
+    }
+
+    public Turn openApplicationSegment(RuntimeResolvedIdentity identity, ChatReceipt rootReceipt, OrchestrationTurnGuard guard) {
+        return openSegment(identity, rootReceipt, guard, com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle.APPLICATION_SCOPE);
+    }
+
+    public Turn openWorkerSegment(RuntimeResolvedIdentity identity, ChatReceipt rootReceipt, OrchestrationTurnGuard guard) {
+        return openSegment(identity, rootReceipt, guard, "worker:start");
+    }
+
+    private Turn openSegment(RuntimeResolvedIdentity identity, ChatReceipt rootReceipt, OrchestrationTurnGuard guard, String requiredScope) {
         requireNoScope();
         var auth = Objects.requireNonNull(identity).getAuthContext();
         var scope = budgets.scope();
         if (rootReceipt == null || guard == null || auth == null
             || !scope.customerId().equals(auth.getCustomerId()) || !scope.deploymentId().equals(auth.getDeploymentId())
-            || !auth.getGrantedScopes().contains("configuration:author")
+            || !auth.getGrantedScopes().contains(requiredScope)
             || !"TRUSTED_BACKEND".equals(String.valueOf(auth.getCallerType()))
             || !"PRIVATE_RUNTIME_BACKEND_MEDIATED".equals(String.valueOf(auth.getAuthMode()))
             || auth.getExpiresAt() == null || !java.time.Instant.now().isBefore(auth.getExpiresAt()))
             throw new IllegalArgumentException("RUNTIME_BUDGET_GOAL_AUTHORITY_REQUIRED");
         try {
             budgets.requireActive();
-            Turn turn = new Turn(rootReceipt, guard, new AtomicReference<>(), new CompletionObservations(), true);
+            Turn turn = new Turn(rootReceipt, guard, new AtomicReference<>(), new CompletionObservations(), true, null);
             current.set(turn);
             return turn;
         }
@@ -122,7 +150,14 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
             throw new OpenAiBudgetException(OpenAiBudgetException.Code.UNSUPPORTED_REQUEST);
         }
         Turn turn = current.get();
-        if (turn != null) return new OpenAiBudgetInvocation(UUID.randomUUID(), turn::observeFailure, turn.observations::add);
+        if (turn != null) {
+            long started = System.nanoTime();
+            return new OpenAiBudgetInvocation(UUID.randomUUID(), turn::observeFailure, completion -> {
+                turn.observations.add(completion);
+                org.slf4j.LoggerFactory.getLogger(RuntimeBudgetTurnScopes.class).info(
+                    "provider_attempt operation={} elapsedMs={}", operation, (System.nanoTime() - started) / 1_000_000);
+            }, turn.taskIngressId);
+        }
         EmbeddingWork work = indexing.get();
         if (work != null && operation == OpenAiBudgetInvocation.Operation.EMBEDDING) {
             return new OpenAiBudgetInvocation(UUID.randomUUID(), work::observeFailure);
@@ -187,7 +222,7 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
         if (parent == null) return task;
         return () -> {
             requireNoScope();
-            Turn child = new Turn(parent.receipt, parent.delegate, parent.interruption, parent.observations, parent.stopAfterDenial);
+            Turn child = new Turn(parent.receipt, parent.delegate, parent.interruption, parent.observations, parent.stopAfterDenial, parent.taskIngressId);
             current.set(child);
             try (child) {
                 try {
@@ -258,21 +293,28 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
         @Override public void close() { requireOwner(); indexing.remove(); }
     }
 
+    /** A durable segment with a local, revocable fence in addition to full live authorization. */
+    public interface SegmentGuard extends OrchestrationTurnGuard {
+        void verifyCheckpoint();
+    }
+
     public final class Turn implements OrchestrationTurnGuard, AutoCloseable {
         private final Thread owner = Thread.currentThread();
         private final ChatReceipt receipt;
+        private final UUID taskIngressId;
         private final OrchestrationTurnGuard delegate;
         private final AtomicReference<BudgetInterruption> interruption;
         private final boolean stopAfterDenial;
         private final CompletionObservations observations;
 
         private Turn(ChatReceipt receipt, OrchestrationTurnGuard delegate) {
-            this(receipt, delegate, new AtomicReference<>(), new CompletionObservations(), false);
+            this(receipt, delegate, new AtomicReference<>(), new CompletionObservations(), false, null);
         }
 
         private Turn(ChatReceipt receipt, OrchestrationTurnGuard delegate, AtomicReference<BudgetInterruption> interruption,
-                     CompletionObservations observations, boolean stopAfterDenial) {
+                     CompletionObservations observations, boolean stopAfterDenial, UUID taskIngressId) {
             this.receipt = receipt;
+            this.taskIngressId = taskIngressId;
             this.delegate = delegate;
             this.interruption = interruption;
             this.observations = observations;
@@ -289,6 +331,20 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
 
         @Override
         public void verifyBeforeOrchestration() {
+            verifyBudget();
+            if (delegate != null) delegate.verifyBeforeOrchestration();
+        }
+
+        public void verifyCheckpoint() {
+            if (!(delegate instanceof SegmentGuard segment)) {
+                verifyBeforeOrchestration();
+                return;
+            }
+            verifyBudget();
+            segment.verifyCheckpoint();
+        }
+
+        private void verifyBudget() {
             requireOwnerScope();
             try { budgets.requireActive(); }
             catch (BudgetException denied) { throw control(denied); }
@@ -297,7 +353,6 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
             if (stopAfterDenial && denied != null)
                 throw new OrchestrationControlException(denied.budgetCode() == null ? INTERRUPTION_CODE
                     : "PROVIDER_BUDGET_" + denied.budgetCode().name(), "Provider spending must be restored before work continues.");
-            if (delegate != null) delegate.verifyBeforeOrchestration();
         }
 
         @Override

@@ -52,7 +52,7 @@ class RuntimeProviderBudgetPostgresMigrationTest {
         var before = ledger.read(approval.id(), scope);
         var bindingBefore = service.readStore().binding();
         flyway.migrate();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("30");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("32");
         assertThat(ledger.read(approval.id(), scope)).isEqualTo(before);
         assertThat(service.readStore().binding()).isEqualTo(bindingBefore);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_budget_validity_extension", Long.class)).isZero();
@@ -107,7 +107,7 @@ class RuntimeProviderBudgetPostgresMigrationTest {
         var before = tables.stream().map(table -> jdbc.queryForList("SELECT * FROM " + table)).toList();
         var upgraded = Flyway.configure().dataSource(source).schemas(schema).defaultSchema(schema).locations("classpath:db/runtime-migration").load();
         upgraded.migrate(); upgraded.validate();
-        assertThat(upgraded.info().current().getVersion().getVersion()).isEqualTo("30");
+        assertThat(upgraded.info().current().getVersion().getVersion()).isEqualTo("32");
         // Compare every original column; migration adds only immutable original-limit copies and an empty receipt table.
         for (int i = 0; i < tables.size(); i++) {
             var after = jdbc.queryForList("SELECT * FROM " + tables.get(i));
@@ -143,17 +143,32 @@ class RuntimeProviderBudgetPostgresMigrationTest {
         var service = new RuntimeBudgetBindingService(new RuntimeBudgetConfiguration(true, scope, "tenant"), ledger, source, clock);
         var binding = service.initialize(new RuntimeBudgetAllocation(approval, RuntimeBudgetAllocation.fingerprint(approval)));
         service.activate(new RuntimeBudgetBindingService.Activation(binding.approvalId(), binding.storeUuid(), binding.runtimeFingerprint()));
-        var attempt = UUID.randomUUID(); ledger.reserveAttempt(approval.id(), scope, attempt, new Usage(100, 10, 1000));
-        ledger.markAmbiguous(approval.id(), scope, attempt, "historical unknown");
-        ledger.recordChatIngress(approval.id(), scope, UUID.randomUUID());
-        service.topUp(new TopUpCommand(1, "existing-topup", approval.id(), binding.storeUuid(), binding.runtimeFingerprint(), approval.limits(),
-            new Limits(0, 100_000, 20_000_000_000L), "operator", "existing-approval", "payer", "existing topup"));
+        // Seed the historical layout, before task-specific columns existed.
+        jdbc.update("""
+            INSERT INTO provider_budget_attempt (approval_id,attempt_id,bound_input_tokens,bound_output_tokens,
+                bound_cost_nano_usd,attempt_state,ambiguity_reason) VALUES (?,?,100,10,1000,'AMBIGUOUS','historical unknown')
+            """, approval.id(), UUID.randomUUID().toString());
+        jdbc.update("INSERT INTO provider_budget_chat_ingress (approval_id,server_attempt_id,ordinal) VALUES (?,?,1)",
+            approval.id(), UUID.randomUUID().toString());
+        jdbc.update("""
+            INSERT INTO provider_budget_top_up (top_up_id,approval_id,store_uuid,runtime_fingerprint,previous_chat,
+                previous_tokens,previous_cost,additional_chat,additional_tokens,additional_cost,authorized_by,
+                approval_evidence_ref,payer_ref,reason_sha256,authorized_second,authorized_nano)
+            VALUES ('existing-topup',?,?,?,50,2000000,5000000000,0,100000,20000000000,'operator',
+                'existing-approval','payer',?,?,0)
+            """, approval.id(), binding.storeUuid().toString(), binding.runtimeFingerprint(), "a".repeat(64), clock.instant().getEpochSecond());
+        jdbc.update("""
+            UPDATE provider_budget_approval SET provider_attempts=1,chat_attempts=1,accounted_input_tokens=100,
+                accounted_output_tokens=10,accounted_cost_nano_usd=1000,max_total_tokens=2100000,max_cost_nano_usd=25000000000
+            WHERE approval_id=?
+            """, approval.id());
         service.extendValidity(new ValidityExtensionCommand(1, "existing-validity", approval.id(), binding.storeUuid(), binding.runtimeFingerprint(),
             approval.expiresAt(), approval.expiresAt().plusSeconds(3600), "existing validity"));
         var tables = java.util.List.of("provider_budget_approval", "provider_budget_attempt", "provider_budget_chat_ingress",
             "provider_budget_top_up", "provider_budget_validity_extension", "runtime_provider_budget_binding");
         var before = tables.stream().map(table -> jdbc.queryForList("SELECT * FROM " + table)).toList();
-        var upgraded = Flyway.configure().dataSource(source).schemas(schema).defaultSchema(schema).locations("classpath:db/runtime-migration").load();
+        var upgraded = Flyway.configure().dataSource(source).schemas(schema).defaultSchema(schema)
+            .locations("classpath:db/runtime-migration").target("30").load();
         assertThat(upgraded.migrate().migrationsExecuted).isEqualTo(1);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM runtime_provider_budget_pricing_amendment", Integer.class)).isZero();
         var command = new RuntimeBudgetPricingAmendment.Command(1, "astra-owner-review", approval.id(), binding.storeUuid(), binding.runtimeFingerprint(),
@@ -163,5 +178,26 @@ class RuntimeProviderBudgetPostgresMigrationTest {
         var reloaded = new RuntimeBudgetBindingService(new RuntimeBudgetConfiguration(true, scope, "tenant"), ledger, source, clock);
         assertThat(reloaded.amendPricing(command)).isEqualTo(receipt);
         assertThat(reloaded.pricingAmendment()).contains(receipt); upgraded.validate();
+
+        var current = Flyway.configure().dataSource(source).schemas(schema).defaultSchema(schema)
+            .locations("classpath:db/runtime-migration").load();
+        assertThat(current.migrate().migrationsExecuted).isEqualTo(2);
+        current.validate();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM loomai_worker_run", Integer.class)).isZero();
+        assertThat(reloaded.pricingAmendment()).contains(receipt);
+        for (int i = 0; i < tables.size(); i++) {
+            var after = jdbc.queryForList("SELECT * FROM " + tables.get(i));
+            assertThat(after).hasSameSizeAs(before.get(i));
+            for (int j = 0; j < after.size(); j++) assertThat(after.get(j)).containsAllEntriesOf(before.get(i).get(j));
+        }
+        assertThat(reloaded.taskPool()).isEmpty();
+        assertThat(reloaded.readTopUp("existing-topup").orElseThrow().schemaVersion()).isEqualTo(1);
+        var original = reloaded.requireActive();
+        var additional = new Limits(2, 1_000, 10_000);
+        reloaded.topUp(new TopUpCommand(2, "tasks", approval.id(), binding.storeUuid(), binding.runtimeFingerprint(),
+            original.effectiveLimits(), additional, "operator", "task-only-approval", "payer", "new tests"));
+        assertThat(reloaded.workerLimits(approval)).isEqualTo(original.effectiveLimits());
+        assertThat(reloaded.taskPool().orElseThrow().limits()).isEqualTo(additional);
+        assertThat(reloaded.requireActive().accountedUsage()).isEqualTo(new Usage(100, 10, 1000));
     }
 }

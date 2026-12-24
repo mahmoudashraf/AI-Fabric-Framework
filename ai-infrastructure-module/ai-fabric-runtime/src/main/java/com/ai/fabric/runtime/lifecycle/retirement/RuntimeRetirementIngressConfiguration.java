@@ -22,7 +22,7 @@ public class RuntimeRetirementIngressConfiguration implements WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(new DrainIngress(service)).addPathPatterns("/api/**");
+        registry.addInterceptor(new DrainIngress(service)).addPathPatterns("/api/**", "/integrations/**");
         coverage.installed("runtime-ingress");
     }
 

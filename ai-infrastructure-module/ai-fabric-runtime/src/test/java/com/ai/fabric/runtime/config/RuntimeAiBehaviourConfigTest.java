@@ -12,6 +12,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 class RuntimeAiBehaviourConfigTest {
     @Test
+    void deploymentYamlAndJsonKeepTheSameContract() {
+        var properties = new RuntimeDeploymentPromptConfigProperties();
+        for (String extension : new String[]{"yml", "YAML"}) {
+            properties.setConfigFile("fixture." + extension);
+            var service = service(properties, "answerGenerationPrompt: 'Value: with colon'");
+            service.load();
+            assertThat(service.currentPromptOverlay())
+                .isEqualTo(load("{\"answerGenerationPrompt\":\"Value: with colon\"}").currentPromptOverlay());
+        }
+    }
+
+    @Test
     void unconfiguredRuntimeRetainsExistingSuggestionPolicy() {
         assertThat(load("{\"answerGenerationPrompt\":\"Original guidance\"}").currentManagedNextStepsEnabled()).isNull();
     }

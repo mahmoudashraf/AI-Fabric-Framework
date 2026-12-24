@@ -223,6 +223,49 @@ class RuntimeDurableGoalHostTest {
         assertThat(fixture.record.protectedRequest()).doesNotContain("Bearer", "fresh-fixture");
     }
 
+    @Test void localCheckpointsFenceCancellationWithoutContactingThePlatform() throws Exception {
+        var fixture = new Fixture();
+        when(fixture.platform.renew(any(), anyString())).thenReturn(fixture.lease());
+        var result = fixture.host.executeSegment(fixture.claim, fixture.request, request -> {
+            var guard = (RuntimeBudgetTurnScopes.SegmentGuard) fixture.guard.get();
+            guard.verifyCheckpoint();
+            var metadata = new LinkedHashMap<>(fixture.metadata.get());
+            var state = new LinkedHashMap<>((Map<String, Object>) metadata.get("authoringGoal"));
+            state.put("cancellationEpoch", 1L);
+            metadata.put("authoringGoal", state);
+            fixture.metadata.set(metadata);
+            guard.verifyCheckpoint();
+            fail("A changed epoch must fence the next checkpoint");
+            return fixture.success();
+        });
+        assertThat(result.status()).isEqualTo(AIExecutionStatus.PAUSED);
+        assertThat(result.failure().reason()).isEqualTo("AUTHORING_GOAL_FENCED");
+        verify(fixture.platform, times(1)).renew(any(), anyString());
+    }
+
+    @Test void revokedPlatformAccessStillStopsEachExternalBoundary() throws Exception {
+        for (var boundary : List.of("model", "action", "commit")) {
+            var fixture = new Fixture();
+            when(fixture.platform.renew(any(), anyString())).thenReturn(fixture.lease())
+                .thenThrow(new ResponseStatusException(UNAUTHORIZED));
+            var result = fixture.host.executeSegment(fixture.claim, fixture.request, request -> {
+                var guard = (RuntimeBudgetTurnScopes.SegmentGuard) fixture.guard.get();
+                guard.verifyCheckpoint();
+                guard.verifyCheckpoint();
+                switch (boundary) {
+                    case "model" -> guard.verifyBeforeOrchestration();
+                    case "action" -> guard.verifyBeforeAction(null, null);
+                    case "commit" -> guard.verifyBeforeResultCommit();
+                }
+                fail("Revoked permission must block " + boundary);
+                return fixture.success();
+            });
+            assertThat(result.status()).isEqualTo(AIExecutionStatus.PAUSED);
+            assertThat(result.failure().reason()).isEqualTo("AUTHORING_REAUTHENTICATION_REQUIRED");
+            verify(fixture.platform, times(2)).renew(any(), anyString());
+        }
+    }
+
     @Test void aRenewalCannotChangeThePinnedTenantOrPrincipal() throws Exception {
         var fixture = new Fixture(); var calls = new AtomicInteger();
         when(fixture.platform.renew(any(), anyString())).thenReturn(fixture.lease());

@@ -13,7 +13,9 @@ import java.util.Map;
 
 final class RuntimeDeploymentResolvedConfigSupport {
 
-    private static final ObjectMapper YAML_MAPPER = new ObjectMapper(new YAMLFactory());
+    private static final class Yaml {
+        private static final ObjectMapper MAPPER = new ObjectMapper(new YAMLFactory());
+    }
 
     private RuntimeDeploymentResolvedConfigSupport() {
     }
@@ -34,7 +36,7 @@ final class RuntimeDeploymentResolvedConfigSupport {
                                ObjectMapper jsonMapper) throws Exception {
         String normalized = location == null ? "" : location.toLowerCase();
         if (normalized.endsWith(".yml") || normalized.endsWith(".yaml")) {
-            return YAML_MAPPER.readTree(inputStream);
+            return Yaml.MAPPER.readTree(inputStream);
         }
         return jsonMapper.readTree(inputStream);
     }

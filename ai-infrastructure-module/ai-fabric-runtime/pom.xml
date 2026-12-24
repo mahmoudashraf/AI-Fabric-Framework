@@ -23,6 +23,15 @@
 
     <dependencies>
         <dependency>
+            <groupId>com.ai.fabric</groupId>
+            <artifactId>ai-fabric-connector-engine</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.httpcomponents.client5</groupId>
+            <artifactId>httpclient5</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.ai.fabric.product</groupId>
             <artifactId>ai-fabric-provider-budget-openai</artifactId>
             <version>1.0.0</version>

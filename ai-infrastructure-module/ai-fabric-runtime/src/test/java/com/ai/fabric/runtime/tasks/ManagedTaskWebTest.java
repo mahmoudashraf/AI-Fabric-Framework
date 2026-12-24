@@ -14,6 +14,7 @@ import com.ai.fabric.runtime.RuntimePrivateAssertionTestSupport;
 import com.ai.fabric.runtime.auth.RuntimePrivateAssertionService;
 import com.ai.fabric.runtime.auth.RuntimeRequestAuthResolver;
 import com.ai.fabric.runtime.config.RuntimeAuthProperties;
+import com.ai.fabric.runtime.budget.TaskPoolFixture;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -22,6 +23,78 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.servlet.config.annotation.DelegatingWebMvcConfiguration;
 
 class ManagedTaskWebTest {
+    @Test void dedicatedTaskCredentialIsBoundToJustTheApprovedExecutionAndPool() throws Exception {
+        var workflow = mock(com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle.class);
+        when(workflow.externalWorker()).thenReturn(true);
+        var properties = RuntimePrivateAssertionTestSupport.strictPrivateRuntimeProperties();
+        var grant = properties.getIngress().getTaskClient();
+        grant.setSubject("client-service-42");
+        grant.setIssuer("backend-test");
+        grant.setAudience("dep-123");
+        grant.setApiKey("a".repeat(42));
+        grant.setSigningKey("b".repeat(42));
+        grant.setCodes(List.of("assess-request"));
+        var taskSigner = new RuntimeAuthProperties();
+        taskSigner.getIngress().getPrivateAssertions().setSigningKey(grant.getSigningKey());
+        var signer = new RuntimePrivateAssertionService(taskSigner);
+        var auth = new RuntimeRequestAuthResolver(properties);
+        var caller = identity(EXECUTE).getAuthContext();
+        String key = properties.getIngress().getTrustedBackend().getApiKeyHeader();
+        String token = properties.getIngress().getPrivateAssertions().getAuthorizationHeader();
+        String path = ManagedTaskController.PATH + "/assess-request/execute";
+        String body = "{\"input\":{\"request\":\"Explain the next step\"}}";
+        String version = "\"version-123\"";
+        try (var h = new Harness(fixture(), workflow); var write = new Harness(writeFixture(), workflow)) {
+            TaskPoolFixture.allow(h.budgets, "assess-request");
+            var mvc = MockMvcBuilders.standaloneSetup(new ManagedTaskController(auth, h.service))
+                .setMessageConverters(new ManagedTaskConfiguration.TaskJsonConverter(MAPPER)).build();
+            for (var wrong : List.of(caller.toBuilder().customerId("another").build(),
+                caller.toBuilder().subjectId("reviewer").build(), caller.toBuilder().tenantId("different").build(),
+                caller.toBuilder().deploymentId("other").build(), identity(EXECUTE, "worker:execute").getAuthContext(),
+                identity(READ).getAuthContext(), caller.toBuilder().issuer("other").build())) {
+                assertThat(mvc.perform(post(path).header(key, grant.getApiKey())
+                    .header(token, "Bearer " + signer.issueAssertion(wrong)).header("If-Match", version)
+                    .contentType("application/json").content(body)).andReturn().getResponse().getStatus()).isIn(401, 403);
+            }
+            var signedHeader = "Bearer " + signer.issueAssertion(caller);
+            for (var match : List.of("", "\"other\""))
+                assertThat(mvc.perform(post(path).header(key, grant.getApiKey()).header(token, signedHeader)
+                    .header("If-Match", match).contentType("application/json").content(body))
+                    .andReturn().getResponse().getStatus()).isEqualTo(412);
+            assertThat(mvc.perform(signed(post(path), properties, EXECUTE).header("If-Match", version)
+                .contentType("application/json").content(body)).andReturn().getResponse().getStatus()).isEqualTo(401);
+            var request = new org.springframework.mock.web.MockHttpServletRequest();
+            request.addHeader(key, grant.getApiKey());
+            request.addHeader(token, signedHeader);
+            assertThatThrownBy(() -> auth.resolveVerifiedPrivateContext(request, "worker"))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+            assertThatThrownBy(() -> auth.resolveTaskExecution(request, "other"))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+            assertThatThrownBy(() -> write.service.requireIsolatedTask("assess-request"))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+            verifyNoInteractions(h.budgets, h.client, write.budgets, write.client);
+            assertThat(mvc.perform(post(path).header(key, grant.getApiKey()).header(token, signedHeader)
+                .header("If-Match", version).contentType("application/json").content(body))
+                .andReturn().getResponse().getStatus()).isEqualTo(200);
+            TaskPoolFixture.verifyStart(h.budgets, "assess-request");
+            verify(h.client).execute(any());
+            var operator = caller.toBuilder().subjectType(com.ai.fabric.runtime.auth.RuntimeAuthSubjectType.INTERNAL_PLATFORM_USER)
+                .callerType(com.ai.fabric.runtime.auth.RuntimeAuthCallerType.PLATFORM_PROXY)
+                .authMode(com.ai.fabric.runtime.auth.RuntimeAuthMode.PLATFORM_PROXY_SESSION)
+                .subjectId("operator-72").sessionId("target-proxy-1").build();
+            var proxy = new RuntimePrivateAssertionService(properties);
+            for (var forged : List.of(signer.issueAssertion(operator), proxy.issueAssertion(caller))) {
+                assertThat(mvc.perform(post(path).header(key, grant.getApiKey()).header(token, "Bearer " + forged)
+                    .header("X-AIFABRIC-TASK-CALLER", "console").header("If-Match", version)
+                    .contentType("application/json").content(body)).andReturn().getResponse().getStatus()).isIn(401, 403);
+            }
+            assertThat(mvc.perform(post(path).header(key, grant.getApiKey()).header(token, "Bearer " + proxy.issueAssertion(operator))
+                .header("X-AIFABRIC-TASK-CALLER", "console").header("If-Match", version)
+                .contentType("application/json").content(body)).andReturn().getResponse().getStatus()).isEqualTo(200);
+            verify(h.client, times(2)).execute(any());
+        }
+    }
+
     @Test void realMvcPreservesJsonOutputAndPrivateAuthenticationAndRejectsOverrides() throws Exception {
         try (var h = new Harness(fixture())) {
             var properties = RuntimePrivateAssertionTestSupport.strictPrivateRuntimeProperties();

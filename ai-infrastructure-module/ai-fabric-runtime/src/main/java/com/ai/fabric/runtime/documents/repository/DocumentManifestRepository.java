@@ -1,6 +1,7 @@
 package com.ai.fabric.runtime.documents.repository;
 
 import com.ai.fabric.runtime.documents.entity.DocumentManifestEntity;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.domain.Pageable;
 
@@ -9,6 +10,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
+@Lazy
 public interface DocumentManifestRepository extends JpaRepository<DocumentManifestEntity, String> {
     Optional<DocumentManifestEntity> findBySourceIdAndSourceVersion(String sourceId, long sourceVersion);
     List<DocumentManifestEntity> findBySourceIdOrderBySourceVersionAsc(String sourceId);

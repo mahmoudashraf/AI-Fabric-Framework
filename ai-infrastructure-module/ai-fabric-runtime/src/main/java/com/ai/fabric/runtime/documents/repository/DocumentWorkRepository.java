@@ -1,11 +1,13 @@
 package com.ai.fabric.runtime.documents.repository;
 
 import com.ai.fabric.runtime.documents.entity.DocumentWorkEntity;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.util.List;
 import java.util.Optional;
 
+@Lazy
 public interface DocumentWorkRepository extends JpaRepository<DocumentWorkEntity, String> {
     List<DocumentWorkEntity> findByManifestIdAndOperationOrderByCreatedAtAsc(String manifestId, DocumentWorkEntity.Operation operation);
     List<DocumentWorkEntity> findByManifestIdAndOperationAndSubmissionAttemptOrderByCreatedAtAsc(

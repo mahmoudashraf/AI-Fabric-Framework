@@ -38,7 +38,7 @@ public class RuntimePublicTokenService {
     private final Map<String, Deque<Instant>> bootstrapRateLimitBuckets = new ConcurrentHashMap<>();
 
     public RuntimePublicTokenService(RuntimeAuthProperties properties) {
-        this(properties, new ObjectMapper());
+        this(properties, RuntimeAuthJson.MAPPER);
     }
 
     RuntimePublicTokenService(RuntimeAuthProperties properties, ObjectMapper objectMapper) {
@@ -46,7 +46,7 @@ public class RuntimePublicTokenService {
     }
 
     public RuntimePublicTokenService(RuntimeAuthProperties properties, Clock clock) {
-        this(properties, new ObjectMapper(), clock);
+        this(properties, RuntimeAuthJson.MAPPER, clock);
     }
 
     RuntimePublicTokenService(RuntimeAuthProperties properties, ObjectMapper objectMapper, Clock clock) {

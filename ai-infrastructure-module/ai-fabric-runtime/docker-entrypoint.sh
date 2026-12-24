@@ -107,10 +107,15 @@ if [ "$(id -u)" = "0" ]; then
   chown -R "${RUNTIME_UID}:0" /data /app/data /config || true
   if [ "${LOOMAI_DOCUMENTS_UPLOAD_ENABLED:-false}" = "true" ]; then
     [ "${LOOMAI_DOCUMENTS_CONNECTOR_TYPE:-}" = "MOUNTED_FOLDER" ]
-    [ "${LOOMAI_DOCUMENTS_MOUNTED_ROOT:-}" = "/customer-documents" ]
-    [ -d /customer-documents/_uploads ] && [ ! -L /customer-documents/_uploads ]
+    upload_source_root="${LOOMAI_DOCUMENTS_MOUNTED_ROOT:-}"
+    case "$upload_source_root" in
+      /customer-documents|/app/document-sources) ;;
+      *) echo "Document upload requires a dedicated managed mount." >&2; exit 1 ;;
+    esac
+    [ -d "$upload_source_root" ] && [ ! -L "$upload_source_root" ]
+    [ -d "$upload_source_root/_uploads" ] && [ ! -L "$upload_source_root/_uploads" ]
     # Only the dedicated writable volume, never the imported read-only host folder.
-    chown "${RUNTIME_UID}:0" /customer-documents/_uploads
+    chown "${RUNTIME_UID}:0" "$upload_source_root/_uploads"
   fi
   prepare_entity_config
   prepare_specialist_bundle LOOMAI_SPECIALIST_ASSISTANCE

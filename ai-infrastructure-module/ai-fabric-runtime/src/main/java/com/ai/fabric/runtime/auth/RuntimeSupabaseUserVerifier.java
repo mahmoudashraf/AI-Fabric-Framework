@@ -1,7 +1,6 @@
 package com.ai.fabric.runtime.auth;
 
 import com.ai.fabric.runtime.config.RuntimeAuthProperties;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nimbusds.jwt.SignedJWT;
 import java.io.IOException;
 import java.net.URI;
@@ -14,19 +13,20 @@ import java.util.List;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Flow;
 import org.springframework.http.HttpStatus;
+import org.springframework.util.function.SingletonSupplier;
 import org.springframework.web.server.ResponseStatusException;
 
 /** Supabase's provider-owned user record, never editable user_metadata, proves email confirmation. */
 final class RuntimeSupabaseUserVerifier {
     private static final int MAX_BYTES = 65_536;
-    private final HttpClient client;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final SingletonSupplier<HttpClient> client;
 
     RuntimeSupabaseUserVerifier() {
-        this(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).followRedirects(HttpClient.Redirect.NEVER).build());
+        client = SingletonSupplier.of(() -> HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3))
+            .followRedirects(HttpClient.Redirect.NEVER).build());
     }
 
-    RuntimeSupabaseUserVerifier(HttpClient client) { this.client = client; }
+    RuntimeSupabaseUserVerifier(HttpClient client) { this.client = SingletonSupplier.of(client); }
 
     boolean confirmed(RuntimeAuthProperties.ExternalIdentityBroker config, String token, String subject) {
         String key = config.getSupabasePublicKey();
@@ -39,10 +39,10 @@ final class RuntimeSupabaseUserVerifier {
         try {
             var request = HttpRequest.newBuilder(URI.create(issuer + "/user")).timeout(Duration.ofSeconds(5))
                 .header("apikey", key).header("Authorization", "Bearer " + token).GET().build();
-            var response = client.send(request, ignored -> new LimitedBody());
+            var response = client.obtain().send(request, ignored -> new LimitedBody());
             if (response.statusCode() == 401 || response.statusCode() == 403) return false;
             if (response.statusCode() != 200) throw unavailable();
-            var user = mapper.readTree(response.body());
+            var user = RuntimeAuthJson.MAPPER.readTree(response.body());
             return subject != null && subject.equals(user.path("id").asText())
                 && !user.path("is_anonymous").asBoolean(false) && !user.path("email").asText("").isBlank()
                 && !user.path("email_confirmed_at").asText("").isBlank();

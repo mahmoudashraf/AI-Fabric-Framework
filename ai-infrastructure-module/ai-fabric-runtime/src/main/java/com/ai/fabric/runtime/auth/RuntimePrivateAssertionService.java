@@ -26,7 +26,7 @@ public class RuntimePrivateAssertionService {
     private final ObjectMapper objectMapper;
 
     public RuntimePrivateAssertionService(RuntimeAuthProperties properties) {
-        this(properties, new ObjectMapper());
+        this(properties, RuntimeAuthJson.MAPPER);
     }
 
     RuntimePrivateAssertionService(RuntimeAuthProperties properties, ObjectMapper objectMapper) {

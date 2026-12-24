@@ -20,7 +20,7 @@ public final class AuthoringToolActionContributor implements AIActionRegistryCon
         this.bundle = bundle; this.client = client; this.mapper = mapper;
     }
     @Override public List<AIActionHandler> getHandlers() {
-        if (!bundle.enabled() || !client.enabled()) return List.of();
+        if (!bundle.authoring() || !client.enabled()) return List.of();
         var result = new ArrayList<AIActionHandler>();
         AuthoringPlatformClient.READS.stream().sorted().forEach(name -> result.add(new Handler(name, false)));
         AuthoringPlatformClient.WRITES.stream().sorted().forEach(name -> result.add(new Handler(name, true)));

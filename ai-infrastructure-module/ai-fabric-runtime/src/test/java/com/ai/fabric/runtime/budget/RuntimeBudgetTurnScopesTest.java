@@ -29,6 +29,32 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class RuntimeBudgetTurnScopesTest extends RuntimeBudgetFixture.TestScope {
+    @Test void isolatedTaskNeedsItsOwnApprovedReceiptAndCarriesItOnlyIntoItsChildren() throws Exception {
+        var budgets = new RuntimeBudgetFixture().register();
+        var turns = new RuntimeBudgetTurnScopes(budgets);
+        var auth = identity("customer", "deployment", List.of("task:decide:execute"));
+        assertThatThrownBy(() -> turns.openIsolatedTask(auth, "decide")).isInstanceOf(OrchestrationControlException.class);
+        assertThat(budgets.readCurrent().chatAttempts()).isZero();
+        var binding = budgets.readStore().binding();
+        budgets.topUp(new com.ai.fabric.budget.ProviderBudgetLedger.TopUpCommand(2, "isolated", APPROVAL.id(),
+            binding.storeUuid(), binding.runtimeFingerprint(), APPROVAL.limits(), new Limits(1, 100_000, 1_000_000_000),
+            "staff", "new-approval", "owner", "isolated task"));
+        assertThatThrownBy(() -> turns.openIsolatedTask(chatIdentity(), "decide"))
+            .isInstanceOf(org.springframework.web.server.ResponseStatusException.class);
+        try (var task = turns.openIsolatedTask(auth, "decide"); var executor = Executors.newSingleThreadExecutor()) {
+            var receipt = task.chatReceipt().orElseThrow().serverAttemptId();
+            assertThat(turns.capture(OpenAiBudgetInvocation.Operation.CHAT_COMPLETION).taskIngressId()).isEqualTo(receipt);
+            executor.submit(turns.propagateTask(() -> assertThat(turns.capture(OpenAiBudgetInvocation.Operation.EMBEDDING)
+                .taskIngressId()).isEqualTo(receipt))).get(5, TimeUnit.SECONDS);
+        }
+        assertThatThrownBy(() -> turns.openIsolatedTask(auth, "decide")).isInstanceOf(OrchestrationControlException.class);
+        try (var chat = turns.openChat(chatIdentity(), null)) {
+            assertThat(turns.capture(OpenAiBudgetInvocation.Operation.CHAT_COMPLETION).taskIngressId()).isNull();
+        }
+        assertThat(budgets.taskPool().orElseThrow().accounted().chatAttempts()).isEqualTo(1);
+        assertThat(budgets.readCurrent().chatAttempts()).isEqualTo(2);
+    }
+
     @Test
     void durableSegmentsReuseTheAdmittedRootButRecheckCurrentFundingAndIdentity() throws Exception {
         var budgets = new RuntimeBudgetFixture().register();
@@ -276,6 +302,39 @@ class RuntimeBudgetTurnScopesTest extends RuntimeBudgetFixture.TestScope {
                 .isEqualTo(new ReportedOutcome(OrchestrationResultType.COMPOUND_HANDLED, true, null));
             assertThat(result.getSanitizedPayload()).containsEntry("success", false);
             assertThat(result.getSanitizedPayload().get("safeSummary")).isNotEqualTo("Everything succeeded");
+        }
+    }
+
+    @Test
+    void checkpointKeepsBudgetAndSegmentFenceButNeverAuthorizesDispatchOrResult() throws Exception {
+        var fixture = new RuntimeBudgetFixture();
+        var turns = new RuntimeBudgetTurnScopes(fixture.register());
+        var guard = mock(RuntimeBudgetTurnScopes.SegmentGuard.class);
+        try (var turn = turns.openChat(chatIdentity(), guard)) {
+            turn.verifyCheckpoint();
+            verify(guard).verifyCheckpoint();
+            verify(guard, never()).verifyBeforeOrchestration();
+            turn.verifyBeforeOrchestration();
+            verify(guard).verifyBeforeOrchestration();
+            turn.verifyBeforeAction(null, null);
+            verify(guard).verifyBeforeAction(null, null);
+            turn.verifyBeforeResultCommit();
+            verify(guard).verifyBeforeResultCommit();
+            doThrow(new OrchestrationControlException("STALE", "Cancelled")).when(guard).verifyCheckpoint();
+            assertThatThrownBy(turn::verifyCheckpoint).hasMessage("Cancelled");
+            fixture.ledger.stop(APPROVAL.id(), SCOPE, "OWNER_STOP");
+            assertThatThrownBy(turn::verifyCheckpoint).isInstanceOf(OrchestrationControlException.class);
+            verify(guard, times(2)).verifyCheckpoint();
+        }
+    }
+
+    @Test
+    void ordinaryCheckpointStillUsesTheFullGuard() throws Exception {
+        var turns = new RuntimeBudgetTurnScopes(new RuntimeBudgetFixture().register());
+        var guard = mock(OrchestrationTurnGuard.class);
+        try (var turn = turns.openChat(chatIdentity(), guard)) {
+            turn.verifyCheckpoint();
+            verify(guard).verifyBeforeOrchestration();
         }
     }
 

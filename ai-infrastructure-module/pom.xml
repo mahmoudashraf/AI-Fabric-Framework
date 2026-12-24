@@ -14,6 +14,7 @@
     <description>Private deployable LoomAI product services that consume the public AI Fabric framework artifacts.</description>
 
     <modules>
+        <module>ai-fabric-connector-engine</module>
         <module>ai-infrastructure-generic-rest-connector</module>
         <module>ai-fabric-runtime</module>
         <module>ai-fabric-relay</module>
@@ -25,7 +26,7 @@
         <maven.compiler.proc>full</maven.compiler.proc>
         <maven-compiler-plugin.version>3.13.0</maven-compiler-plugin.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <ai-fabric.framework.version>0.8.74</ai-fabric.framework.version>
+        <ai-fabric.framework.version>0.8.76</ai-fabric.framework.version>
         <spring-boot.version>4.1.0</spring-boot.version>
         <openai.version>0.18.2</openai.version>
         <lucene.version>9.10.0</lucene.version>

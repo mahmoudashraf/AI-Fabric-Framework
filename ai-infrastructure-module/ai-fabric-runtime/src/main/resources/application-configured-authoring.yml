@@ -48,6 +48,9 @@ loomai:
     enabled: true
     protect-history: true
     platform-base-url: ${LOOMAI_CONFIGURATION_ASSISTANT_PLATFORM_BASE_URL:}
+    allow-private-http: ${LOOMAI_CONFIGURATION_ASSISTANT_ALLOW_PRIVATE_HTTP:false}
+    installation-mode: ${LOOMAI_CONFIGURATION_ASSISTANT_INSTALLATION_MODE:SAAS}
+    private-http-origin: ${LOOMAI_CONFIGURATION_ASSISTANT_PRIVATE_HTTP_ORIGIN:}
   conversation-control:
     enabled: true
   conversation-handover:

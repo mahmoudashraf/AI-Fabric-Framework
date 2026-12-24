@@ -266,8 +266,11 @@ public class ChatRuntimeController {
         long authStartTime = System.currentTimeMillis();
         RuntimeResolvedIdentity identity = runtimeRequestAuthResolver.resolveVerifiedForChat(servletRequest);
         runtimeRequestAuthResolver.requireScope(identity, SCOPE_CHAT_QUERY, requestPath);
+        if (request.getApplicationTask() != null && (controlledTurn == null || request.getConfigurationWork() == null))
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST, "APPLICATION_TASK_REQUIRES_CANONICAL_MESSAGE");
         if (request.getConfigurationWork() != null) {
-            runtimeRequestAuthResolver.requireScope(identity, "configuration:author", requestPath);
+            runtimeRequestAuthResolver.requireScope(identity, request.getApplicationTask() == null ? "configuration:author"
+                : com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle.APPLICATION_SCOPE, requestPath);
             if (controlledTurn == null || configuredWorkflows == null
                 || (request.getPromptPreview() != null && !request.getPromptPreview().isEmpty())) {
                 throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN,
@@ -1115,7 +1118,9 @@ public class ChatRuntimeController {
         }
         if (canonicalConversationsAvailable()) {
             requiredConversationHandoverService().closeConversation(identity, conversationId, idempotencyKey);
-            if (identity.getAuthContext().getGrantedScopes().contains("configuration:author")) {
+            if (identity.getAuthContext().getGrantedScopes().contains("configuration:author")
+                || workflowPrivacy != null && workflowPrivacy.applicationTasksEnabled()
+                    && identity.getAuthContext().getGrantedScopes().contains(com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle.APPLICATION_SCOPE)) {
                 if (workflowPrivacy == null) throw new IllegalStateException("Authoring content erasure is unavailable.");
                 workflowPrivacy.erase(identity, conversationId);
             }

@@ -3,9 +3,11 @@ package com.ai.fabric.runtime.mcp;
 import ai.fabric.http.*;
 import ai.fabric.intent.action.*;
 import ai.fabric.intent.orchestration.OrchestrationContext;
+import com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.ObjectProvider;
 
 import java.util.List;
 import java.util.Map;
@@ -74,6 +76,32 @@ class RuntimeManagedMcpExecutorTest {
         assertThat(executor.execute("legacy", ActionAccessMode.READ, Map.of(), context(true), Map.of())
             .getErrorCode()).isEqualTo("MCP_TOOL_NOT_AVAILABLE");
         verifyNoInteractions(http);
+    }
+
+    @Test @SuppressWarnings("unchecked")
+    void aWorkerCommandOrToolAliasNeedsBothTheWorkerSessionAndTheManagedScope() {
+        var bundle = mock(WorkflowAssistanceBundle.class);
+        ObjectProvider<WorkflowAssistanceBundle> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(bundle);
+        when(bundle.externalWorker()).thenReturn(true);
+        when(bundle.workerActionPins()).thenReturn(mapper.valueToTree(
+            Map.of("worker_start", Map.of("connectionId", "mcp-1", "toolName", "start"))));
+        executor.setWorkflows(provider);
+        Map<String, Object> alias = Map.of("execution", Map.of("mcp", Map.of("connectionId", "mcp-1", "toolName", "start")));
+        assertThat(executor.execute("worker_start", ActionAccessMode.WRITE_ONLY, Map.of(), context(true), Map.of())
+            .getErrorCode()).isEqualTo("MCP_ACCESS_DENIED");
+        assertThat(executor.execute("alias", ActionAccessMode.READ, Map.of(), context(true), alias)
+            .getErrorCode()).isEqualTo("MCP_ACCESS_DENIED");
+        var interceptor = mock(RuntimeMcpCallScope.Interceptor.class);
+        try (var ignored = RuntimeMcpCallScope.open(interceptor)) {
+            for (String actionId : List.of("worker_start", "alias")) {
+                assertThat(executor.execute(actionId, ActionAccessMode.READ, Map.of(), context(true), alias)
+                    .getErrorCode()).isEqualTo("MCP_ACCESS_DENIED");
+            }
+        }
+        verifyNoInteractions(http, interceptor);
+        when(http.execute(any())).thenReturn(new OutboundHttpExecutionResponse(200, "{\"success\":true}", Map.of()));
+        assertThat(executor.execute("unreserved", ActionAccessMode.READ, Map.of(), context(true), config).isSuccess()).isTrue();
     }
 
     @Test void businessReconnectionIsAVisibleFailureNotAVisitorLoginOrRetry() {

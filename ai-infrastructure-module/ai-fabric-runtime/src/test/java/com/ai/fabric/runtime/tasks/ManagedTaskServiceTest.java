@@ -421,6 +421,9 @@ class ManagedTaskServiceTest {
         final ExecutorService workers = Executors.newSingleThreadExecutor();
         final ManagedTaskService service;
         Harness(ObjectNode fixture) {
+            this(fixture, new com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle(MAPPER, "", ""));
+        }
+        Harness(ObjectNode fixture, com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle workflow) {
             bundle = bundle(fixture);
             var spec = resource(fixture, "Specialist").path("spec");
             var adapter = new JsonSchemaSpecialistInputAdapter(MAPPER.convertValue(resource(fixture, "SpecialistSchema"), SpecialistSchemaDefinition.class),
@@ -446,7 +449,7 @@ class ManagedTaskServiceTest {
             service = new ManagedTaskService(bundle, provider(SpecialistRegistry.class, registry), provider(SpecialistClientFactory.class, factory),
                 provider(RuntimeBudgetTurnScopes.class, turns), provider(SpecialistAssistanceBundle.class, null), provider(ActionProposalCoordinator.class, proposals),
                 provider(ReviewDecisionGateway.class, reviews), provider(AIActionRegistry.class, actions), guard, MAPPER, workers,
-                "dep-123", "tenant-123", "customer-123", "version-123");
+                "dep-123", "tenant-123", "customer-123", "version-123", workflow);
         }
         static AIActionMetaData writeMetadata(String action, boolean confirmation) {
             return AIActionMetaData.builder().name(action).accessMode(ActionAccessMode.WRITE_ONLY)

@@ -11,10 +11,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.JsonNode;
 import java.util.*;
 import java.util.function.Consumer;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 /** Evidence-only answer and metered evaluator inference; no retrieval or business tools. */
 @Component
+@ConditionalOnProperty(prefix = "loomai.documents", name = "enabled", havingValue = "true")
 public class DocumentEvaluationModels {
     private final AICoreService core;
     private final ObjectMapper mapper;

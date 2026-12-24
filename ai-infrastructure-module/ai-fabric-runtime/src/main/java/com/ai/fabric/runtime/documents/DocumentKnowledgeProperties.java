@@ -189,6 +189,9 @@ public class DocumentKnowledgeProperties {
         private String accessKey;
         private String secretKey;
         private String sessionToken;
+        private String readerUrl;
+        private String readerToken;
+        private boolean allowInsecureReaderEndpoint;
         private boolean pathStyleAccess = true;
         private boolean allowInsecureEndpoint;
         private String allowedEndpointHost;
@@ -209,6 +212,12 @@ public class DocumentKnowledgeProperties {
         public void setSecretKey(String secretKey) { this.secretKey = secretKey; }
         public String getSessionToken() { return sessionToken; }
         public void setSessionToken(String sessionToken) { this.sessionToken = sessionToken; }
+        public String getReaderUrl(){return readerUrl;}
+        public void setReaderUrl(String value){readerUrl=value;}
+        public String getReaderToken(){return readerToken;}
+        public void setReaderToken(String value){readerToken=value;}
+        public boolean isAllowInsecureReaderEndpoint(){return allowInsecureReaderEndpoint;}
+        public void setAllowInsecureReaderEndpoint(boolean value){allowInsecureReaderEndpoint=value;}
         public boolean isPathStyleAccess() { return pathStyleAccess; }
         public void setPathStyleAccess(boolean pathStyleAccess) { this.pathStyleAccess = pathStyleAccess; }
         public boolean isAllowInsecureEndpoint() { return allowInsecureEndpoint; }

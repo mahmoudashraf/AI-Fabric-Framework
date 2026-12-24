@@ -9,8 +9,12 @@ import org.springframework.boot.health.actuate.endpoint.HealthEndpointGroupsPost
 import org.springframework.boot.health.actuate.endpoint.HttpCodeStatusMapper;
 import org.springframework.boot.health.actuate.endpoint.StatusAggregator;
 
-/** Add accounting to readiness, explicitly exclude it from liveness, preserve other membership/policy. */
+/** Add a required component to readiness but not liveness, preserving other membership and policy. */
 public final class RuntimeBudgetHealthGroups implements HealthEndpointGroupsPostProcessor {
+    private final String component;
+    public RuntimeBudgetHealthGroups() { this("providerBudget"); }
+    public RuntimeBudgetHealthGroups(String component) { this.component = component; }
+
     @Override
     public HealthEndpointGroups postProcessHealthEndpointGroups(HealthEndpointGroups groups) {
         var named = new LinkedHashMap<String, HealthEndpointGroup>();
@@ -22,10 +26,10 @@ public final class RuntimeBudgetHealthGroups implements HealthEndpointGroupsPost
         return HealthEndpointGroups.of(groups.getPrimary(), named);
     }
 
-    private static HealthEndpointGroup group(HealthEndpointGroup delegate, boolean includeBudget, boolean newReadiness) {
+    private HealthEndpointGroup group(HealthEndpointGroup delegate, boolean includeComponent, boolean newReadiness) {
         return new HealthEndpointGroup() {
             @Override public boolean isMember(String name) {
-                if ("providerBudget".equals(name)) return includeBudget;
+                if (component.equals(name)) return includeComponent;
                 return newReadiness ? "readinessState".equals(name) : delegate.isMember(name);
             }
             @Override public boolean showComponents(SecurityContext context) { return delegate.showComponents(context); }

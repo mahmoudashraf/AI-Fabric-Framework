@@ -3,13 +3,11 @@ package com.ai.fabric.runtime.config;
 import ai.fabric.prompt.PromptPreviewOverlaySupport;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.ResourceLoader;
 import org.springframework.stereotype.Service;
-import org.springframework.util.ResourceUtils;
 import org.springframework.util.StringUtils;
 
 import java.io.InputStream;
@@ -23,7 +21,6 @@ public class RuntimeDeploymentPromptConfigService {
     private final RuntimeDeploymentPromptConfigProperties properties;
     private final ResourceLoader resourceLoader;
     private final ObjectMapper jsonMapper;
-    private final ObjectMapper yamlMapper;
 
     private volatile Map<String, String> promptOverlay = Map.of();
     private volatile Double ragSimilarityThreshold;
@@ -42,7 +39,6 @@ public class RuntimeDeploymentPromptConfigService {
         this.properties = properties;
         this.resourceLoader = resourceLoader;
         this.jsonMapper = objectMapper;
-        this.yamlMapper = new ObjectMapper(new YAMLFactory());
     }
 
     @PostConstruct
@@ -63,13 +59,13 @@ public class RuntimeDeploymentPromptConfigService {
             return;
         }
 
-        Resource resource = resolveResource(location);
+        Resource resource = RuntimeDeploymentResolvedConfigSupport.resolveResource(resourceLoader, location);
         if (resource == null || !resource.exists()) {
             throw new IllegalStateException("Deployment prompt config not found: " + location);
         }
 
         try (InputStream inputStream = resource.getInputStream()) {
-            JsonNode root = readConfig(location, inputStream);
+            JsonNode root = RuntimeDeploymentResolvedConfigSupport.readConfig(location, inputStream, jsonMapper);
             promptOverlay = sanitizePromptOverlay(root);
             ragSimilarityThreshold = sanitizeRagSimilarityThreshold(root);
             ragMaxDocumentsUsedForContext = sanitizePositiveInteger(root, "ragMaxDocumentsUsedForContext");
@@ -138,25 +134,6 @@ public class RuntimeDeploymentPromptConfigService {
 
     public Integer currentResponseGenerationMaxTokensDeep() {
         return responseGenerationMaxTokensDeep;
-    }
-
-    private Resource resolveResource(String location) {
-        String trimmed = location == null ? "" : location.trim();
-        if (!StringUtils.hasText(trimmed)) {
-            return null;
-        }
-        if (ResourceUtils.isUrl(trimmed) || trimmed.startsWith("classpath:") || trimmed.startsWith("file:")) {
-            return resourceLoader.getResource(trimmed);
-        }
-        return resourceLoader.getResource("classpath:" + trimmed);
-    }
-
-    private JsonNode readConfig(String location, InputStream inputStream) throws Exception {
-        String normalized = location.toLowerCase();
-        if (normalized.endsWith(".yml") || normalized.endsWith(".yaml")) {
-            return yamlMapper.readTree(inputStream);
-        }
-        return jsonMapper.readTree(inputStream);
     }
 
     private Map<String, String> sanitizePromptOverlay(JsonNode root) {

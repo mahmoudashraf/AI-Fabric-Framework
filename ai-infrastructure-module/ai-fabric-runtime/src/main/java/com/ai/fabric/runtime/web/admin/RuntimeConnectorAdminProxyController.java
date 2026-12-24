@@ -35,6 +35,10 @@ public class RuntimeConnectorAdminProxyController {
     private String connectorBaseUrl;
     @Value("${ai.actions.connector.public-base-url:}")
     private String publicConnectorBaseUrl;
+    @Value("${loomai.connector.placement:SEPARATE}")
+    private String placement = "SEPARATE";
+    @Value("${LOOMAI_EMBEDDED_REST_CONNECTOR_RUNTIME_PROXY_ENABLED:true}")
+    private boolean embeddedProxyEnabled = true;
 
     @GetMapping("/overview")
     public ResponseEntity<String> overview(HttpServletRequest httpRequest) {
@@ -171,7 +175,9 @@ public class RuntimeConnectorAdminProxyController {
                 return response;
             }
             ObjectNode runtimeProxy = objectNode.with("runtimeProxy");
-            runtimeProxy.put("enabled", StringUtils.hasText(connectorBaseUrl));
+            if ("EMBEDDED".equals(placement)) runtimeProxy.put("placement", placement);
+            runtimeProxy.put("enabled", StringUtils.hasText(connectorBaseUrl)
+                && (!"EMBEDDED".equals(placement) || embeddedProxyEnabled));
             runtimeProxy.put("baseUrl", StringUtils.hasText(connectorBaseUrl) ? connectorBaseUrl.trim() : "");
             return new RuntimeConnectorAdminProxyService.ProxyResponse(
                 response.status(),

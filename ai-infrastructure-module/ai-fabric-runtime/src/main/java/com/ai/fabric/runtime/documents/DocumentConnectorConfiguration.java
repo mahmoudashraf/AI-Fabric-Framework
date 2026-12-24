@@ -49,7 +49,11 @@ public class DocumentConnectorConfiguration {
             );
             builder.endpointOverride(endpoint);
         }
-        if (StringUtils.hasText(options.getAccessKey()) || StringUtils.hasText(options.getSecretKey())) {
+        if(StringUtils.hasText(options.getReaderUrl())||StringUtils.hasText(options.getReaderToken())){
+            if(StringUtils.hasText(options.getAccessKey())||StringUtils.hasText(options.getSecretKey())||StringUtils.hasText(options.getSessionToken()))
+                throw new IllegalStateException("Choose one document credential mode.");
+            builder.credentialsProvider(new DocumentReaderCredentialsProvider(options,Clock.systemUTC()));
+        } else if (StringUtils.hasText(options.getAccessKey()) || StringUtils.hasText(options.getSecretKey())) {
             String accessKey = required(options.getAccessKey(), "S3 access key");
             String secretKey = required(options.getSecretKey(), "S3 secret key");
             if (StringUtils.hasText(options.getSessionToken())) {

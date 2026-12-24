@@ -1183,6 +1183,24 @@ class GuardedNativeTransportTest {
         assertEquals(0, ledger.read("approval", scope).providerAttempts());
     }
 
+    @Test void taskReceiptFollowsNativeSdkDispatchAndCannotBorrowReviewFunds() {
+        approve(1_000_000);
+        var original = ledger.read("approval", scope).approval();
+        ledger.topUp(original, new TopUpCommand(TASK_ONLY_TOP_UP, "dedicated", "approval", UUID.randomUUID(),
+            "a".repeat(64), original.limits(), new Limits(1, 1_000_000, 2_000_000_000L),
+            "staff", "evidence", "owner", "dedicated test"));
+        var task = ledger.recordTaskIngress("approval", scope, UUID.randomUUID());
+        captures = operation -> new OpenAiBudgetInvocation(UUID.randomUUID(), failure -> {}, completion -> {}, task.serverAttemptId());
+        var request = AIGenerationRequest.builder().model(CHAT_MODEL).maxTokens(1000).build();
+        replies.add(new Reply(200, CHAT, null, null));
+        resolver().resolveChatModel("openai", request).call(new Prompt("fixture"));
+        assertEquals(15, ledger.readTaskPool("approval", scope).orElseThrow().accounted().totalTokens());
+        var review = ledger.recordChatIngress("approval", scope, UUID.randomUUID());
+        captures = operation -> new OpenAiBudgetInvocation(UUID.randomUUID(), failure -> {}, completion -> {}, review.serverAttemptId());
+        assertThrows(RuntimeException.class, () -> resolver().resolveChatModel("openai", request).call(new Prompt("fixture")));
+        assertEquals(1, sends.get());
+    }
+
     private void approve(long tokens) {
         ledger.approve(new Approval("approval", scope, new Limits(50, tokens, 2_000_000_000L), Instant.now().plusSeconds(120)));
     }

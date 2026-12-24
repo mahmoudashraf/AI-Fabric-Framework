@@ -115,7 +115,7 @@ class RuntimeAdminOverviewControllerTest {
                 .locations("classpath:db/runtime-migration").load();
             v20.migrate(); v20.validate();
             beans.addBean("flyway", v20);
-            assertThat(v20.info().current().getVersion().getVersion()).isEqualTo("30");
+            assertThat(v20.info().current().getVersion().getVersion()).isEqualTo("32");
             var after = migrationOverview(controller, authProperties);
             assertThat(after).containsEntry("available", true);
             assertThat((List<String>) after.get("appliedMigrationIds")).contains("provider-budget-accounting-v1", "provider-budget-validity-extensions-v1", "provider-budget-top-ups-v1", "loomai-document-preparation-evaluation-v1")
@@ -126,8 +126,9 @@ class RuntimeAdminOverviewControllerTest {
             assertThat((List<Map<String, String>>) after.get("applied")).contains(Map.of("id", "release-scoped-retirement-v24",
                 "version", "24", "description", "release scoped retirement", "state", "SUCCESS"));
             assertThat((List<String>) after.get("appliedMigrationIds")).contains("reranking-budget-binding-v1")
-                .contains("provider-pricing-amendment-v30")
-                .hasSize(((List<?>) before.get("appliedMigrationIds")).size() + 10);
+                .contains("provider-pricing-amendment-v30", "external-worker-runs-v31")
+                .contains("provider-budget-task-pool-v1")
+                .hasSize(((List<?>) before.get("appliedMigrationIds")).size() + 12);
         }
     }
 
@@ -288,7 +289,7 @@ class RuntimeAdminOverviewControllerTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> body = (Map<String, Object>) response.getBody();
         assertThat(body).containsEntry("success", true);
-        assertThat(body).containsEntry("aiFabricFrameworkVersion", System.getProperty("ai-fabric.framework.version", "0.8.74"));
+        assertThat(body).containsEntry("aiFabricFrameworkVersion", System.getProperty("ai-fabric.framework.version", "0.8.76"));
         assertThat(body).containsEntry("configuredAiFabricFrameworkVersion", "0.8.52");
         @SuppressWarnings("unchecked")
         Map<String, Object> autonomy = (Map<String, Object>) body.get("conversationalAutonomy");
@@ -315,7 +316,7 @@ class RuntimeAdminOverviewControllerTest {
             "schemaVersion",
             "loomai-runtime-capabilities-v1"
         );
-        assertThat(runtimeCapabilityManifest).containsEntry("aiFabricVersion", "0.8.74");
+        assertThat(runtimeCapabilityManifest).containsEntry("aiFabricVersion", "0.8.76");
         assertThat(runtimeCapabilityManifest.get("supportedBehaviorTypes")).isEqualTo(List.of(
             "AGENTIC_SPECIALIST_TEAM",
             "CONVERSATIONAL",

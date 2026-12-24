@@ -16,6 +16,8 @@ import static org.springframework.http.HttpStatus.*;
 /** Authoring content erasure retains closed authority tombstones and separate financial receipts. */
 @Component
 public class RuntimeWorkflowPrivacy {
+    @org.springframework.beans.factory.annotation.Autowired
+    private WorkflowAssistanceBundle bundle;
     private final AuthoringPlatformClient platform;
     private final ObjectProvider<DurableExecutionRepository> repositories;
     private final ObjectProvider<DurableExecutionSecurity> securities;
@@ -33,12 +35,16 @@ public class RuntimeWorkflowPrivacy {
         this.jdbc = new JdbcTemplate(source); this.transactions = new TransactionTemplate(transactions);
         this.protectedHistory = protectedHistory;
     }
+    public boolean applicationTasksEnabled() { return bundle != null && bundle.applicationTask(); }
+
     public void erase(RuntimeResolvedIdentity identity, String conversationId) {
         var auth = identity.getAuthContext();
-        if (!protectedHistory || auth == null || !identity.ownerId().startsWith("authoring:")
+        boolean application = applicationTasksEnabled();
+        if (application) ApplicationTaskAuthority.requireCaller(auth, java.time.Instant.now());
+        if (auth == null || !application && (!protectedHistory || !identity.ownerId().startsWith("authoring:"))
             || !"TRUSTED_BACKEND".equals(String.valueOf(auth.getCallerType()))
             || !"PRIVATE_RUNTIME_BACKEND_MEDIATED".equals(String.valueOf(auth.getAuthMode()))
-            || !auth.getGrantedScopes().containsAll(List.of("chat:conversations", "configuration:author")))
+            || !auth.getGrantedScopes().containsAll(List.of("chat:conversations", application ? WorkflowAssistanceBundle.APPLICATION_SCOPE : "configuration:author")))
             throw new ResponseStatusException(FORBIDDEN, "AUTHORING_ERASURE_DENIED");
         Object[] scope = { auth.getTenantId(), auth.getDeploymentId(), conversationId, identity.ownerId() };
         transactions.executeWithoutResult(ignored -> {
@@ -81,7 +87,8 @@ public class RuntimeWorkflowPrivacy {
                 if (next <= after) throw new IllegalStateException("AUTHORING_HISTORY_PAGE_DID_NOT_ADVANCE");
                 after = next;
             }
-            var ids = jdbc.queryForList("SELECT idempotency_key FROM ai_conversation_ai_interaction WHERE tenant_id=? AND deployment_id=? AND conversation_id=? AND owner_id=?", String.class, scope);
+            // Only the managed editor also has synchronous work IDs in the execution table.
+            var ids = application ? List.<String>of() : jdbc.queryForList("SELECT idempotency_key FROM ai_conversation_ai_interaction WHERE tenant_id=? AND deployment_id=? AND conversation_id=? AND owner_id=?", String.class, scope);
             for (String id : ids) {
                 var record = repository.findById(id).orElse(null);
                 if (record == null) continue;

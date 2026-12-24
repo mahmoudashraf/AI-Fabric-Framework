@@ -79,12 +79,20 @@ public class ConversationHandoverController {
             "/api/chat/me/conversations/{conversationId}/messages"
         );
         body.setConversationId(conversationId);
+        ChatQueryRequest.ConfigurationWork application = null;
+        if (body.getApplicationTask() != null) {
+            if (durableGoals == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "BACKGROUND_HOST_UNAVAILABLE");
+            application = durableGoals.prepareApplication(body, identity, idempotencyKey);
+        } else if (body.getConfigurationWork() != null) {
+            authResolver.requireScope(identity, "configuration:author", "configured authoring work");
+        }
         if (body.getConfigurationWork() != null && body.getConfigurationWork().goalMode()
             && !idempotencyKey.equals(body.getConfigurationWork().turnId()))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "AUTHORING_GOAL_ROOT_KEY_MISMATCH");
         ConversationView before = handoverService.view(identity, conversationId, 0);
         if (before.controlState() == ConversationControlState.HUMAN_PENDING
             || before.controlState() == ConversationControlState.HUMAN_ACTIVE) {
+            if (application != null) throw new ResponseStatusException(HttpStatus.CONFLICT, "CONVERSATION_CONTROLLED");
             HumanMessageAcceptance accepted = handoverService.appendHumanBoundUserMessage(
                 identity,
                 conversationId,
@@ -109,6 +117,7 @@ public class ConversationHandoverController {
         }
 
         var userMetadata = new java.util.LinkedHashMap<String, Object>();
+        if (application != null) userMetadata.put("authoringGoalId", application.goalId());
         userMetadata.put("source", "canonical-message-api"); userMetadata.put("attachmentRefs", attachmentRefs(body));
         if (body.getConfigurationWork() != null && body.getConfigurationWork().goalMode())
             userMetadata.put("authoringGoalId", body.getConfigurationWork().goalId());
@@ -165,6 +174,8 @@ public class ConversationHandoverController {
 
         ResponseEntity<ChatQueryResponse> response;
         try {
+            // Fingerprint the caller's stable request, not the transient assertion expiry.
+            if (application != null) body.setConfigurationWork(application);
             response = chatRuntimeController.controlledQuery(body, request, turn);
         } catch (OrchestrationControlException exception) {
             ConversationView current = handoverService.view(identity, conversationId, 0);
@@ -249,7 +260,7 @@ public class ConversationHandoverController {
     @GetMapping("/{conversationId}/work/{workId}")
     public ChatQueryResponse work(@PathVariable String conversationId, @PathVariable String workId, HttpServletRequest request) {
         var identity = authorize(request, RuntimeScopeCatalog.CHAT_MESSAGES, "/api/chat/me/conversations/{conversationId}/work/{workId}");
-        authResolver.requireScope(identity, "configuration:author", "configured authoring work");
+        authResolver.requireScope(identity, durableGoals == null ? "configuration:author" : durableGoals.workScope(), "workflow status");
         if (durableGoals == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "DURABLE_AUTHORING_HOST_UNAVAILABLE");
         return durableGoals.find(identity, conversationId, workId);
     }
@@ -259,7 +270,7 @@ public class ConversationHandoverController {
         @RequestHeader("Idempotency-Key") String key,
         @RequestBody com.ai.fabric.runtime.workflow.RuntimeDurableGoalHost.Control body, HttpServletRequest request) {
         var identity = authorize(request, RuntimeScopeCatalog.CHAT_MESSAGES, "/api/chat/me/conversations/{conversationId}/work/{workId}/control");
-        authResolver.requireScope(identity, "configuration:author", "configured authoring work control");
+        authResolver.requireScope(identity, durableGoals == null ? "configuration:author" : durableGoals.workScope(), "workflow control");
         if (key == null || key.isBlank() || key.length() > 512) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "AUTHORING_CONTROL_KEY_INVALID");
         if (durableGoals == null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "DURABLE_AUTHORING_HOST_UNAVAILABLE");
         return durableGoals.control(identity, conversationId, workId, body, key);

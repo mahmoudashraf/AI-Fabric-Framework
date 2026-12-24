@@ -9,8 +9,6 @@ import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
-import org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration;
-import org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration;
 import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -49,11 +47,24 @@ class AIFabricGenericRestConnectorApplicationTest {
         SpringBootApplication annotation = AIFabricGenericRestConnectorApplication.class
             .getAnnotation(SpringBootApplication.class);
 
-        assertThat(annotation.exclude()).containsExactlyInAnyOrder(
-            DataSourceAutoConfiguration.class,
-            HibernateJpaAutoConfiguration.class,
-            DataJpaRepositoriesAutoConfiguration.class
+        assertThat(annotation.exclude()).contains(DataSourceAutoConfiguration.class);
+        assertThat(annotation.excludeName()).contains(
+            "org.springframework.boot.hibernate.autoconfigure.HibernateJpaAutoConfiguration",
+            "org.springframework.boot.data.jpa.autoconfigure.DataJpaRepositoriesAutoConfiguration"
         );
+    }
+
+    @Test
+    void standaloneUsesTheWireTypesWithoutLoadingTheEngines() {
+        var loader = getClass().getClassLoader();
+        for (String type : new String[] {
+            "org/hibernate/Session", "org/springframework/data/jpa/repository/JpaRepository",
+            "ai/fabric/config/AIInfrastructureAutoConfiguration", "ai/fabric/indexing/config/AIIndexingAutoConfiguration"
+        }) {
+            assertThat(loader.getResource(type + ".class")).as(type).isNull();
+        }
+        assertThat(loader.getResource("ai/fabric/datasync/dto/DataSyncBatchRequest.class")).isNotNull();
+        assertThat(loader.getResource("ai/fabric/chat/channel/ConversationChannelEvent.class")).isNotNull();
     }
 
     @Test

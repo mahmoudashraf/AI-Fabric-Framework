@@ -3,10 +3,12 @@ package com.ai.fabric.runtime;
 import ai.fabric.chat.control.ConversationControlGateway;
 import ai.fabric.intent.action.connector.AIActionConnectorProperties;
 import com.ai.fabric.runtime.handover.RuntimeConversationHandoverService;
+import com.ai.fabric.runtime.lifecycle.retirement.RuntimeRetirementStoreVerification;
+import com.ai.fabric.runtime.lifecycle.retirement.RuntimeRetirementTopology.Feature;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.context.ApplicationContext;
+import org.springframework.context.ConfigurableApplicationContext;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -43,7 +45,29 @@ class AIFabricRuntimeApplicationTest {
     private ConversationControlGateway conversationControlGateway;
 
     @Autowired
-    private ApplicationContext applicationContext;
+    private ConfigurableApplicationContext applicationContext;
+
+    @Test
+    void unusedRepositoriesAreRegisteredButNotBootstrapped() {
+        var factory = applicationContext.getBeanFactory();
+        for (String name : java.util.List.of("documentCommandRepository", "documentEvaluationRepository",
+            "documentManifestRepository", "documentManifestChunkRepository", "documentWorkRepository",
+            "smartBrainDeliveryRepository", "smartBrainOperationRepository")) {
+            assertThat(factory.containsBeanDefinition(name)).as(name).isTrue();
+            assertThat(factory.containsSingleton(name)).as(name).isFalse();
+        }
+        // The version filter and webhook delivery still need their normal eager dependencies.
+        assertThat(factory.containsSingleton("documentSourceRepository")).isTrue();
+        assertThat(factory.containsSingleton("actionWebhookDeliveryRepository")).isTrue();
+        assertThat(applicationContext.containsBean("documentEvaluationModels")).isFalse();
+        assertThat(applicationContext.containsBean("ragasWorker")).isFalse();
+
+        var verification = applicationContext.getBean(RuntimeRetirementStoreVerification.class);
+        assertThat(verification.supported(Feature.DOCUMENTS)).isTrue();
+        assertThat(verification.supported(Feature.SMART_BRAIN)).isTrue();
+        assertThat(factory.containsSingleton("documentWorkRepository")).isTrue();
+        assertThat(factory.containsSingleton("smartBrainOperationRepository")).isTrue();
+    }
 
     @Test
     void contextLoads() {
@@ -52,5 +76,8 @@ class AIFabricRuntimeApplicationTest {
         assertThat(conversationHandoverService).isNotNull();
         assertThat(conversationControlGateway).isNotNull();
         assertThat(applicationContext.containsBean("runtimeConversationHandoverRepository")).isTrue();
+        assertThat(applicationContext.getBeanNamesForType(org.quartz.Scheduler.class)).isEmpty();
+        assertThat(applicationContext.getBeanNamesForType(
+            org.springframework.scheduling.annotation.ScheduledAnnotationBeanPostProcessor.class)).isNotEmpty();
     }
 }

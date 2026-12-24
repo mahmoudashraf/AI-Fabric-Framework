@@ -85,6 +85,20 @@ class RuntimeConnectorAdminProxyControllerTest {
     }
 
     @Test
+    void embeddedPassiveConnectorReportsLocalOriginWithoutClaimingAnEnabledReverseProxy() {
+        var service = mock(RuntimeConnectorAdminProxyService.class);
+        when(service.forwardGet("/api/admin/overview")).thenReturn(proxyResponse(200, "{\"success\":true}", "application/json"));
+        var auth = authProperties();
+        var controller = new RuntimeConnectorAdminProxyController(service,
+            new RuntimeRequestAuthResolver(auth, new RuntimePrivateAssertionService(auth), null));
+        ReflectionTestUtils.setField(controller, "connectorBaseUrl", "http://127.0.0.1:8082");
+        ReflectionTestUtils.setField(controller, "placement", "EMBEDDED");
+        ReflectionTestUtils.setField(controller, "embeddedProxyEnabled", false);
+        var response = controller.overview(authorizedRequest(auth, RuntimeAdminScopeCatalog.RUNTIME_CONNECTOR_READ));
+        assertThat(response.getBody()).contains("\"enabled\":false", "\"placement\":\"EMBEDDED\"", "http://127.0.0.1:8082");
+    }
+
+    @Test
     void configReturnsConnectorOverviewForAuthorizedAdmin() {
         RuntimeConnectorAdminProxyService proxyService = mock(RuntimeConnectorAdminProxyService.class);
         when(proxyService.forwardGet("/api/admin/overview"))

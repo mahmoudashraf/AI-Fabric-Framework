@@ -4,6 +4,7 @@ import ai.fabric.intent.action.connector.AIActionConnectorProperties;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import org.springframework.util.function.SingletonSupplier;
 
 import java.io.InputStream;
 import java.net.URI;
@@ -19,16 +20,15 @@ public class RuntimeConnectorAdminProxyService {
     private static final int MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
     private final AIActionConnectorProperties connectorProperties;
-    private final HttpClient httpClient;
+    private final SingletonSupplier<HttpClient> httpClient;
 
     public RuntimeConnectorAdminProxyService(AIActionConnectorProperties connectorProperties) {
         this.connectorProperties = connectorProperties != null ? connectorProperties : new AIActionConnectorProperties();
         Duration connectTimeout = this.connectorProperties.getConnectTimeout() != null
             ? this.connectorProperties.getConnectTimeout()
             : Duration.ofSeconds(3);
-        this.httpClient = HttpClient.newBuilder()
-            .connectTimeout(connectTimeout)
-            .build();
+        HttpClient.Builder builder = HttpClient.newBuilder().connectTimeout(connectTimeout);
+        this.httpClient = SingletonSupplier.of(builder::build);
     }
 
     public ProxyResponse forwardGet(String upstreamPath) {
@@ -82,7 +82,7 @@ public class RuntimeConnectorAdminProxyService {
         }
 
         try {
-            HttpResponse<InputStream> response = httpClient.send(
+            HttpResponse<InputStream> response = httpClient.obtain().send(
                 builder.build(),
                 HttpResponse.BodyHandlers.ofInputStream()
             );

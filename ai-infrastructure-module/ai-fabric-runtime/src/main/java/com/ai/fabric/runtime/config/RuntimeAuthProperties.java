@@ -25,6 +25,7 @@ public class RuntimeAuthProperties {
         private List<String> acceptedIssuers = new ArrayList<>();
         private List<String> acceptedAudiences = new ArrayList<>();
         private TrustedBackend trustedBackend = new TrustedBackend();
+        private TaskClient taskClient = new TaskClient();
         private IntegrationService integrationService = new IntegrationService();
         private CustomerIngestion customerIngestion = new CustomerIngestion();
         private PrivateAssertions privateAssertions = new PrivateAssertions();
@@ -34,6 +35,17 @@ public class RuntimeAuthProperties {
     public static class TrustedBackend {
         private String apiKeyHeader = "X-AIFABRIC-RUNTIME-API-KEY";
         private String apiKeyValue;
+    }
+
+    @lombok.Getter
+    @lombok.Setter
+    public static class TaskClient {
+        private String apiKey;
+        private String signingKey;
+        private String subject;
+        private String issuer;
+        private String audience;
+        private List<String> codes = new ArrayList<>();
     }
 
     @Data

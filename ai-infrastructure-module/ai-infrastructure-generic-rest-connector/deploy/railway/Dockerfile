@@ -31,6 +31,6 @@ EXPOSE 8082
 ENV JAVA_OPTS=""
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=60s --retries=12 \
-    CMD curl -fsS http://127.0.0.1:8082/actuator/health/liveness || exit 1
+    CMD ["curl", "-qfsS", "--noproxy", "*", "-o", "/dev/null", "http://127.0.0.1:8082/actuator/health/liveness"]
 
 ENTRYPOINT ["/app/entrypoint.sh"]

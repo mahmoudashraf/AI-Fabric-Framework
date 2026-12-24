@@ -1,0 +1,210 @@
+{
+  "contractVersion": "LOOMAI_WORKFLOW_ASSISTANCE_V1",
+  "defaultProfileId": "catalogue",
+  "entryPoint": "APPLICATION_TASK",
+  "goal": {
+    "continuationDelaySeconds": 1,
+    "enabled": true,
+    "maxConsecutiveNoProgress": 8,
+    "maxConsecutivePlannerFailures": 4,
+    "maxElapsedSeconds": 86400
+  },
+  "policy": {
+    "deadlineSeconds": 120,
+    "maxActionSteps": 8,
+    "maxCorrections": 2,
+    "maxModelCalls": 16,
+    "maxWriteSteps": 1
+  },
+  "profiles": [
+    {
+      "allowedActions": [
+        "read_catalogue",
+        "save"
+      ],
+      "delegatedProfiles": [],
+      "id": "catalogue",
+      "name": "Catalogue",
+      "requiredScopes": [
+        "action:read_catalogue",
+        "action:save",
+        "items:read",
+        "items:write",
+        "specialist:workflow-catalogue@1",
+        "workflow:execute",
+        "workflow:write"
+      ],
+      "specialistRef": "workflow-catalogue@1"
+    }
+  ],
+  "resources": [
+    {
+      "apiVersion": "ai.fabric/v1",
+      "kind": "SpecialistSchema",
+      "metadata": {
+        "name": "workflow-query",
+        "version": "1"
+      },
+      "spec": {
+        "direction": "INPUT",
+        "draft": "2020-12",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "query": {
+              "maxLength": 8000,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
+      "apiVersion": "ai.fabric/v1",
+      "kind": "SpecialistSchema",
+      "metadata": {
+        "name": "workflow-result",
+        "version": "1"
+      },
+      "spec": {
+        "direction": "OUTPUT",
+        "draft": "2020-12",
+        "schema": {
+          "additionalProperties": false,
+          "properties": {
+            "answer": {
+              "maxLength": 8000,
+              "type": "string"
+            },
+            "work": {
+              "additionalProperties": true,
+              "type": "object"
+            }
+          },
+          "required": [
+            "answer",
+            "work"
+          ],
+          "type": "object"
+        }
+      }
+    },
+    {
+      "apiVersion": "ai.fabric/v1",
+      "kind": "SpecialistPromptProfile",
+      "metadata": {
+        "name": "workflow-catalogue",
+        "version": "1"
+      },
+      "spec": {
+        "constraints": "Compare the approved catalogue items.",
+        "outputContract": "The workflow's final message is projected with actual work receipts. Never manufacture a saved or executed effect."
+      }
+    },
+    {
+      "apiVersion": "ai.fabric/v1",
+      "kind": "Specialist",
+      "metadata": {
+        "description": "Review supplier items",
+        "displayName": "Catalogue",
+        "name": "workflow-catalogue",
+        "version": "1"
+      },
+      "spec": {
+        "capabilities": {
+          "actions": {
+            "proposableWrites": [
+              "save"
+            ],
+            "requestableReads": [
+              "read_catalogue"
+            ],
+            "visible": [
+              "read_catalogue",
+              "save"
+            ]
+          },
+          "retrieval": {
+            "enabled": false,
+            "vectorSpaces": []
+          }
+        },
+        "conversation": {
+          "binding": "REQUIRED",
+          "interactionCapability": "DIALOGUE_CAPABLE",
+          "recordValidatedTurns": false
+        },
+        "execution": {
+          "strategy": "BOUNDED_ITERATIVE",
+          "workflow": {
+            "enabled": true,
+            "goal": {
+              "continuationDelay": "PT1S",
+              "delegatedProfiles": [],
+              "enabled": true,
+              "maxConsecutiveNoProgress": 8,
+              "maxConsecutivePlannerFailures": 4,
+              "maxElapsed": "PT86400S"
+            },
+            "maxActions": 8,
+            "maxCorrections": 2,
+            "maxModelCalls": 16,
+            "maxWrites": 1,
+            "timeout": "PT120S"
+          },
+          "writePolicy": "ACTION_POLICY"
+        },
+        "grounding": {
+          "requireEvidenceCitations": false,
+          "requirement": "WHEN_CAPABILITY_USED",
+          "sources": [],
+          "validatorRefs": []
+        },
+        "input": {
+          "context": {
+            "position": "resolver"
+          },
+          "contextPointers": [],
+          "conversationTextPointer": "/query",
+          "primaryTextPointer": "/query",
+          "rendering": "PRIMARY_TEXT_WITH_JSON_CONTEXT",
+          "schemaRef": "workflow-query@1"
+        },
+        "instructions": {
+          "objective": "Review supplier items",
+          "promptProfileRef": "workflow-catalogue@1"
+        },
+        "limits": {
+          "maxDuration": "PT120S",
+          "maxEvidenceReferences": 16,
+          "maxGroundingCharacters": 100000,
+          "maxInputCharacters": 100000,
+          "maxOutputCharacters": 16000,
+          "maxOutputTokens": 4096
+        },
+        "mode": "executor",
+        "output": {
+          "conversationTextPointer": "/answer",
+          "directProjectorRef": "workflow-answer@1",
+          "finalValidatorRefs": [],
+          "mode": "DIRECT_PROJECTION",
+          "schemaRef": "workflow-result@1"
+        }
+      }
+    }
+  ],
+  "taskBindings": [
+    {
+      "profileId": "catalogue",
+      "task": "CATALOGUE_REVIEW"
+    }
+  ],
+  "writeReceivers": {
+    "save": "https://supplier.example/save"
+  }
+}
