@@ -174,7 +174,10 @@ final class AuthoringTeam {
             for (var group : contracts.at("/aiBehaviourProfiles/groups"))
                 for (var option : group.path("options")) if (option instanceof ObjectNode item) item.retain("id", "label", "description");
             contracts.put("behaviorContract", "For preset selections SET /promptConfig/aiBehaviour/{group}/presetId to the exact option id. "
-                + "Console supplies canonical instructions. Do not rewrite unchanged settings. For custom instructions or other prompt details "
+                + "Console supplies canonical instructions. Only send changed IDs requested this turn. Values to preserve are the "
+                + "currentState here, never values from previous requests. Omit unchanged groups. For a simple save use "
+                + "authoring_update_draft directly (validation included), with parameters.changes and top-level returnAfterSuccess:true. "
+                + "Use authoring_check_candidate for preview. For custom instructions or other prompt details "
                 + "read authoring_get_context with detail FULL first; only a summary is visible here.");
         }
         result.remove(List.of("binding", "goal", "selectedSourcePreviews", "currentValidation"));

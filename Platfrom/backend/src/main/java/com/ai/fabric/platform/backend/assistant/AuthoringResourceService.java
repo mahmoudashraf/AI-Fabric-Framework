@@ -267,6 +267,8 @@ public class AuthoringResourceService {
                 touched.contains("shellConfig") ? config.get("shellConfig") : null,
                 touched.contains("marketplaceDatasetConfig") ? config.get("marketplaceDatasetConfig") : null,
                 touched.contains("behaviorConfig") ? config.get("behaviorConfig") : null));
+            if (touched.contains("promptConfig"))
+                result = changes.savedPrompts(result, saved.promptConfig(), current.catalogue().path("secretReferences"));
             receipt = mapper.createObjectNode().put("resourceId", id).put("draftId", saved.id())
                 .put("savedAt", saved.updatedAt().toString()).put("published", false);
         } else if ("PRIVATE_DATA_PLUGIN".equals(kind)) {

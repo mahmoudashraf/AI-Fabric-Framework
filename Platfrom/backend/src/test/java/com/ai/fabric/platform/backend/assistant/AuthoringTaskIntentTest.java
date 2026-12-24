@@ -52,6 +52,17 @@ class AuthoringTaskIntentTest {
         assertThat(result.editorContext().section()).isEqualTo("ACTIONS");
         assertThat(result.editorContext().selectedDefinitionIds()).containsExactly("product_lookup");
     }
+    @Test void brainWideFocusDoesNotCreateASecondRequestFromThePage() {
+        String request = "Add the public catalogue endpoint; leave all response settings unchanged.";
+        var page = new AuthoringTaskIntent.EditorContext("BEHAVIOUR", List.of());
+        var result = AuthoringTaskIntent.resolve("BRAIN_SETUP", request, "PREPARE", page);
+        assertThat(result.query()).startsWith(request).contains("not an additional request", "BEHAVIOUR")
+            .doesNotContain(AuthoringTaskIntent.Section.BEHAVIOUR.intent);
+        assertThat(AuthoringTaskIntent.resolve("BRAIN_SETUP", "", "PREPARE", page).query())
+            .startsWith(AuthoringTaskIntent.Section.BEHAVIOUR.intent);
+        assertThat(AuthoringTaskIntent.resolve("BRAIN_SETUP", request, null, page).query()).isEqualTo(request);
+    }
+
     @Test void apiGuidanceSeparatesVisitorIdentityFromServiceCredentialsWithoutChangingToolAuthority() {
         var workflow = new ConfigurationAssistantTemplate(new com.fasterxml.jackson.databind.ObjectMapper())
             .behavior().path("workflowAssistance");

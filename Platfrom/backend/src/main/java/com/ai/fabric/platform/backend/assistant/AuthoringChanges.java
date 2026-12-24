@@ -168,6 +168,27 @@ public class AuthoringChanges {
         return new Result(candidate, diffs);
     }
 
+    // The draft service canonicalizes presets and can turn a named option into a
+    // custom one. Only project the fields in this operation, not the full draft.
+    Result savedPrompts(Result requested, JsonNode persisted, JsonNode references) {
+        if (requested.candidate().path("promptConfig").equals(persisted)) return requested;
+        ObjectNode actual = requested.candidate().deepCopy();
+        actual.set("promptConfig", persisted.deepCopy());
+        var projected = project(actual, references);
+        ArrayNode diff = requested.diff().deepCopy();
+        var recorded = new java.util.HashSet<String>();
+        for (int i = diff.size() - 1; i >= 0; i--) {
+            var entry = (ObjectNode) diff.get(i);
+            String path = entry.path("path").asText();
+            if ((path.equals("/promptConfig") || path.startsWith("/promptConfig/"))
+                && !entry.has("key") && recorded.add(path)
+                && !requested.candidate().at(path).equals(actual.at(path))) {
+                entry.set("after", projected.at(path));
+            }
+        }
+        return new Result(actual, diff);
+    }
+
     // A preset is a single editor choice, not just its ID. Check the expanded path
     // against the normal task scope and record the complete change for undo.
     private JsonNode expandPresetSelection(JsonNode change) {
@@ -184,7 +205,9 @@ public class AuthoringChanges {
         // An abbreviated group path is a preset selection, not a second prompt
         // field. Model copies of catalogue instructions can be incomplete.
         // Explicit instruction edits at the real path remain customisable.
-        if (!shorthand && !leaf && value.isObject() && value.size() != 1) return change;
+        if (!shorthand && !leaf && value.isObject() && value.size() != 1
+            && !(value.size() == 2 && value.has("presetId") && value.path("revision").isIntegralNumber()
+                && value.path("revision").asLong() == 1)) return change;
         String id = (leaf || value.isTextual() ? value : value.path("presetId")).textValue();
         if (shorthand && value.isObject()) {
             var fields = value.fieldNames();

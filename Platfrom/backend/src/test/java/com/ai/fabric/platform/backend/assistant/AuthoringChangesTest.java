@@ -63,6 +63,27 @@ class AuthoringChangesTest {
             .hasMessageContaining("AI behaviour group path");
     }
 
+    @Test void idWithRevisionUsesCanonicalInstructionsButReceiptsReflectActualCustomText() throws Exception {
+        var start = DeploymentAiBehaviourProfiles.select(mapper.createObjectNode(), mapper.createObjectNode()
+            .put("answerBreadth", "grounded").put("nextSteps", "contextual"));
+        var current = mapper.createObjectNode().set("promptConfig", start);
+        var patch = mapper.readTree("""
+            [{"path":"/promptConfig/aiBehaviour/answerBreadth","operation":"SET","value":{"presetId":"advisory","revision":1}},
+             {"path":"/promptConfig/aiBehaviour/nextSteps","operation":"SET","value":{"presetId":"off","revision":1,"instructions":"My custom wording."}}]
+            """);
+        var result = changes.apply(current, patch, List.of("/promptConfig"));
+        var saved = DeploymentAiBehaviourProfiles.normalize(result.candidate().path("promptConfig"));
+        var actual = changes.savedPrompts(result, saved, mapper.createArrayNode());
+        assertThat(actual.diff().at("/0/after/presetId").asText()).isEqualTo("advisory");
+        assertThat(actual.diff().at("/1/after/presetId").asText()).isEqualTo("custom");
+        assertThat(actual.diff().at("/1/after/instructions").asText()).isEqualTo("My custom wording.");
+        assertThat(actual.candidate().path("promptConfig")).isEqualTo(saved);
+        assertThat(AuthoringTeam.outcome(mapper, "responses", "SAVED_DRAFT", actual.candidate(), actual.diff())
+            .at("/currentState/nextSteps/presetId").asText()).isEqualTo("custom");
+        assertThat(changes.undo(actual.candidate(), actual.diff(), List.of("/promptConfig")).candidate()).isEqualTo(current);
+        assertThat(result.diff().at("/1/after/presetId").asText()).isEqualTo("off");
+    }
+
     @Test void explicitCustomInstructionsAndUnrelatedPresetFieldsRemainIntact() throws Exception {
         var patch = mapper.readTree("""
             [{"path":"/promptConfig/aiBehaviour/tone","operation":"SET",

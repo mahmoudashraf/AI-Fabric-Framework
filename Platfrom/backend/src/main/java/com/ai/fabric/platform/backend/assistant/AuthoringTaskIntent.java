@@ -54,7 +54,11 @@ final class AuthoringTaskIntent {
             throw bad("Select at most sixteen editor definitions with bounded identifiers.");
         String resolved = prepare
             ? query.isBlank() ? section.intent + " for this resource."
-                : query + "\n\nCurrent editor task:\n" + section.intent + " for this resource."
+                : "BRAIN_SETUP".equals(task)
+                    ? query + "\n\nCurrent page hint (not an additional request): " + section.name()
+                        + ". Only perform the current request and its revisions. Use history to resolve references, not as a backlog. "
+                        + "Preserve means leave the current draft value untouched, even when earlier turns used different values."
+                    : query + "\n\nCurrent editor task:\n" + section.intent + " for this resource."
             : query;
         return new Resolved(resolved, command, new EditorContext(section.name(), List.copyOf(ids)));
     }
