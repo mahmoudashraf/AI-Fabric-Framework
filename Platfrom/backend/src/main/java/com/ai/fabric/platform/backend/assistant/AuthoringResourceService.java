@@ -68,6 +68,31 @@ public class AuthoringResourceService {
         this.specialistAuthority = specialistAuthority;
     }
 
+    interface Presentation {
+        String customerId();
+        String displayName();
+        boolean editable();
+        String readOnlyReason();
+    }
+    record Permission(String customerId, List<String> allowedPaths, String version, boolean editable,
+                      String displayName, String readOnlyReason) implements Presentation {
+        Permission(Snapshot current) {
+            this(current.customerId(), current.allowedPaths(), current.version(), current.editable(),
+                current.displayName(), current.readOnlyReason());
+        }
+    }
+
+    Permission permission(String kind, String id, String task) {
+        if (!"DEPLOYMENT_DRAFT".equals(kind)) {
+            return new Permission(load(kind, id, task));
+        }
+        if (!PlatformSecurityContext.isAuthenticated()) throw new ResponseStatusException(UNAUTHORIZED, "Sign in to configure this resource.");
+        var allowed = paths(kind, task);
+        var brain = access.requireDeploymentEditorAccess(deployments.findById(id).orElseThrow(this::missing));
+        access.requireDeploymentAccess(brain);
+        return new Permission(brain.getCustomerId(), allowed, draftLock.currentId(brain), true, brain.getName(), "");
+    }
+
     public Snapshot load(String kind, String id, String task) {
         if (!PlatformSecurityContext.isAuthenticated()) throw new ResponseStatusException(UNAUTHORIZED, "Sign in to configure this resource.");
         if ("DOCUMENT_SOURCE".equals(kind)) {
@@ -286,7 +311,7 @@ public class AuthoringResourceService {
     }
     private ResponseStatusException missing() { return new ResponseStatusException(NOT_FOUND, "Configuration resource not found."); }
     public record Snapshot(String customerId, String displayName, JsonNode configuration, ObjectNode catalogue,
-                           List<String> allowedPaths, String version, boolean editable, String readOnlyReason) {
+                           List<String> allowedPaths, String version, boolean editable, String readOnlyReason) implements Presentation {
         public Snapshot {
             if (editable) readOnlyReason = "";
         }

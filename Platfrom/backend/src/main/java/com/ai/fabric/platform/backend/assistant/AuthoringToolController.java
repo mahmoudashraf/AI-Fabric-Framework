@@ -30,7 +30,13 @@ public class AuthoringToolController {
     }
     @PostMapping("/authority") public JsonNode authority(@PathVariable String sessionId, @PathVariable String turnId,
         @RequestHeader HttpHeaders headers, @RequestBody AuthoringGoalService.Renewal request) {
-        return goals.renew(authentication.verifyAuthority(headers, sessionId, turnId), request);
+        long started = System.nanoTime();
+        var caller = authentication.verifyAuthority(headers, sessionId, turnId);
+        long authenticated = System.nanoTime();
+        var lease = goals.renew(caller, request);
+        if (lease.path("timing") instanceof com.fasterxml.jackson.databind.node.ObjectNode timing)
+            timing.put("authMs", (authenticated - started) / 1_000_000);
+        return lease;
     }
     @PostMapping("/authoring_check_candidate")
     public JsonNode check(@PathVariable String sessionId, @PathVariable String turnId, @RequestHeader HttpHeaders headers, @RequestBody JsonNode body) {
@@ -40,6 +46,10 @@ public class AuthoringToolController {
     public JsonNode status(@PathVariable String sessionId, @PathVariable String turnId, @RequestHeader HttpHeaders headers,
         @RequestBody(required = false) AuthoringDraftOperations.ReceiptRead request) {
         var caller = authentication.verify(headers, sessionId, turnId, "authoring_get_work_status");
+        if (headers.containsKey("X-LOOMAI-AUTHORING-RESOLVE-WRITE")) {
+            String action = authentication.recoveryAction(headers);
+            return operations.resolveWrite(caller, action, request == null ? null : request.operationId());
+        }
         return request == null || request.equals(new AuthoringDraftOperations.ReceiptRead(null, null, null))
             ? operations.status(caller) : operations.status(caller, request);
     }

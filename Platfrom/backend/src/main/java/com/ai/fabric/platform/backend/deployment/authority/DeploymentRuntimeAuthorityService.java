@@ -279,17 +279,18 @@ public class DeploymentRuntimeAuthorityService {
         DeploymentEntity locked = forUpdate ? lock(deployment.getId(), release.getTargetProfileId(), true, false) : null;
         // JDBC joins this transaction but bypasses JPA's pre-fence identity map. Never clear or
         // refresh outer managed entities: provisioning may have pending mutable provider state.
-        DeploymentEntity current = workerRow(DeploymentEntity.class, "select * from platform_deployments where id=?",
+        var rows = FrozenReleaseRows.readIfSupported(workerReadback, release);
+        DeploymentEntity current = rows != null ? rows.deployment() : workerRow(DeploymentEntity.class, "select * from platform_deployments where id=?",
             () -> forUpdate ? locked : deployments.findById(deployment.getId())
                 .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "Deployment not found.")), deployment.getId());
         required(current.getCustomerId());
         required(current.getTenantId());
-        var target = workerRow(com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity.class,
+        var target = rows != null ? rows.target() : workerRow(com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity.class,
             "select * from deployment_target_profiles where id=?", () -> targets.findById(release.getTargetProfileId()).orElseThrow(), release.getTargetProfileId());
         if (!target.isActive() || current.getArchivedAt() != null || "ARCHIVED".equals(current.getStatus())) throw conflict("Target authority is unavailable for an inactive target or archived deployment.");
-        var persistedRelease = workerRow(DeploymentReleaseEntity.class, "select * from platform_deployment_releases where id=?",
+        var persistedRelease = rows != null ? rows.release() : workerRow(DeploymentReleaseEntity.class, "select * from platform_deployment_releases where id=?",
             () -> release(current, release.getTargetProfileId(), release.getId()), release.getId());
-        var persistedVersion = workerRow(DeploymentVersionEntity.class, "select * from platform_deployment_versions where id=?",
+        var persistedVersion = rows != null ? rows.version() : workerRow(DeploymentVersionEntity.class, "select * from platform_deployment_versions where id=?",
             () -> version(current, version.getId()), version.getId());
         if (!Objects.equals(current.getCustomerId(), deployment.getCustomerId())
             || !Objects.equals(current.getTenantId(), deployment.getTenantId())
@@ -303,9 +304,9 @@ public class DeploymentRuntimeAuthorityService {
             || !Objects.equals(release.getRuntimeAuthorityFingerprint(), persistedRelease.getRuntimeAuthorityFingerprint())) {
             throw conflict("Frozen release authority evidence does not match the persisted deployment, version and release.");
         }
-        RuntimeAuthorityEntity authority = workerAuthority(current.getId(), release.getTargetProfileId());
+        RuntimeAuthorityEntity authority = rows != null ? rows.authority() : workerAuthority(current.getId(), release.getTargetProfileId());
         requireOwner(current, authority);
-        RuntimeAuthoritySnapshotEntity snapshot = workerRow(RuntimeAuthoritySnapshotEntity.class,
+        RuntimeAuthoritySnapshotEntity snapshot = rows != null ? rows.snapshot() : workerRow(RuntimeAuthoritySnapshotEntity.class,
             "select * from platform_runtime_authority_snapshots where id=?", () -> snapshots.findById(release.getRuntimeAuthoritySnapshotId())
                 .orElseThrow(() -> conflict("Frozen release authority snapshot is unavailable.")), release.getRuntimeAuthoritySnapshotId());
         if (!release.getId().equals(snapshot.getReleaseId())

@@ -117,7 +117,10 @@ public class ConfigurationAssistantService {
         });
     }
     public JsonNode get(String id) {
-        return tx.execute(ignored -> { var session = owned(id, false); return view(session, resource(session)); });
+        return tx.execute(ignored -> {
+            var session = owned(id, false);
+            return view(session, "DEPLOYMENT_DRAFT".equals(session.resourceKind) ? permission(session) : resource(session));
+        });
     }
     public JsonNode sourceContent(String id, String sourceId) {
         return tx.execute(ignored -> {
@@ -292,7 +295,7 @@ public class ConfigurationAssistantService {
             JsonNode response = brainRuntime.message(binding, id, work.conversationId(), turnId, work.task(), work.query(),
                 work.preview(), work.corrections(), work.deadline());
             tx.executeWithoutResult(ignored -> {
-                var session = owned(id, true); resource(session); var content = content(session); var turn = findTurn(content, turnId);
+                var session = owned(id, true); permission(session); var content = content(session); var turn = findTurn(content, turnId);
                 turn.set("runtime", changes.project(response.path("metadata")));
                 var workflow = response.at("/metadata/workflow");
                 if (workflow.isMissingNode()) workflow = response.at("/metadata/resultData/workflow");
@@ -524,6 +527,11 @@ public class ConfigurationAssistantService {
         if (!actor().equals(session.actorId) || !session.expiresAt.isAfter(Instant.now())) throw new ResponseStatusException(NOT_FOUND, "Assistant session not found.");
         return session;
     }
+    private AuthoringResourceService.Permission permission(AuthoringSessionEntity session) {
+        var current = resources.permission(session.resourceKind, session.resourceId, session.task);
+        if (!session.customerId.equals(current.customerId())) throw new ResponseStatusException(NOT_FOUND, "Assistant session not found.");
+        return current;
+    }
     private AuthoringResourceService.Snapshot resource(AuthoringSessionEntity session) {
         var resource = resources.load(session.resourceKind, session.resourceId, session.task);
         if (!session.customerId.equals(resource.customerId())) throw new ResponseStatusException(NOT_FOUND, "Assistant session not found.");
@@ -536,13 +544,13 @@ public class ConfigurationAssistantService {
     private void requireIdle(AuthoringSessionEntity session) {
         if ("RUNNING".equals(session.status)) throw new ResponseStatusException(CONFLICT, "Finish or cancel the current assistant turn first.");
     }
-    private JsonNode view(AuthoringSessionEntity session, AuthoringResourceService.Snapshot resource) {
+    private JsonNode view(AuthoringSessionEntity session, AuthoringResourceService.Presentation resource) {
         var content = content(session); var result = mapper.createObjectNode().put("id", session.id)
             .put("resourceKind", session.resourceKind).put("resourceId", session.resourceId).put("task", session.task)
             .put("displayName", resource.displayName()).put("status", session.status).put("activeTurnId", session.activeTurnId)
             .put("expiresAt", session.expiresAt.toString()).put("editable", resource.editable()).put("readOnlyReason", resource.readOnlyReason());
         result.put("engine", content.path("engine").asText("LEGACY"));
-        result.set("goal", goals.view(session.id));
+        result.set("goal", goals.view(session, content, resource));
         if (properties.isConfiguredBrainEnabled() && !"CONFIGURED_BRAIN".equals(content.path("engine").asText()))
             result.put("editable", false).put("readOnlyReason", "Earlier assistant history is read-only. Start a new Build with AI session.");
         var sourceViews = result.putArray("sources");

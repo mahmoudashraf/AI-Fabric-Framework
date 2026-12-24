@@ -13,6 +13,14 @@ import static org.springframework.http.HttpStatus.CONFLICT;
 public class AuthoringDraftLock {
     private final EntityManager entities;
     public AuthoringDraftLock(EntityManager entities) { this.entities = entities; }
+    /** Projection for a permission check only. The actual edit still locks and reloads both rows. */
+    String currentId(DeploymentEntity deployment) {
+        if (deployment.getActiveDraftId() == null || deployment.getArchivedAt() != null
+            || "ARCHIVED".equalsIgnoreCase(deployment.getStatus())) throw changed();
+        return entities.createQuery("select d.id from DeploymentDraftEntity d where d.id = :draft and d.deploymentId = :brain", String.class)
+            .setParameter("draft", deployment.getActiveDraftId()).setParameter("brain", deployment.getId())
+            .getResultList().stream().findFirst().orElseThrow(AuthoringDraftLock::changed);
+    }
     public void lock(String kind, String resourceId, String draftId) {
         if (!"DEPLOYMENT_DRAFT".equals(kind)) return;
         var deployment = entities.find(DeploymentEntity.class, resourceId, LockModeType.PESSIMISTIC_WRITE);

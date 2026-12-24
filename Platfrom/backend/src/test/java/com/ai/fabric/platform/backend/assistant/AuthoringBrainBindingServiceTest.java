@@ -54,6 +54,25 @@ class AuthoringBrainBindingServiceTest {
         assertThatThrownBy(() -> service.resolve("ACTIONS")).hasMessageContaining("MANAGED_BRAIN_UNAVAILABLE");
         verifyNoInteractions(authority);
     }
+    @Test void eachRenewalChecksTheExactProfileAndDelegatesOneFreshAuthorityCheckToIssuance() {
+        var pinned = service.resolve("ACTIONS");
+        clearInvocations(authority);
+        when(authority.issueReviewedIntegrationSessionHeaders(brain, version, release, "authoring:session", pinned.scopes()))
+            .thenReturn(Map.of("signed", "first"))
+            .thenThrow(new IllegalStateException("Frozen authority changed"));
+        assertThat(service.renewHeaders(pinned, "ACTIONS", "session")).containsEntry("signed", "first");
+        assertThatThrownBy(() -> service.renewHeaders(pinned, "ACTIONS", "session")).hasMessageContaining("Frozen authority changed");
+        verify(authority, times(2)).issueReviewedIntegrationSessionHeaders(brain, version, release, "authoring:session", pinned.scopes());
+        verifyNoMoreInteractions(authority);
+    }
+    @Test void changedTaskOrReleaseCannotRenewTheOriginalScopes() {
+        var pinned = service.resolve("ACTIONS");
+        clearInvocations(authority);
+        assertThatThrownBy(() -> service.renewHeaders(pinned, "KIT", "session")).hasMessageContaining("PINNED_DEFINITION_UNAVAILABLE");
+        release.setVerificationStatus("FAILED");
+        assertThatThrownBy(() -> service.renewHeaders(pinned, "ACTIONS", "session")).hasMessageContaining("MANAGED_BRAIN_UNAVAILABLE");
+        verifyNoInteractions(authority);
+    }
     @Test void localPublishedEndpointIsUnavailableUntilTheActualReleaseAndVerificationBothPass() {
         when(endpoints.runtimeBaseUrl(release)).thenReturn("http://local-assistant-runtime:8097");
         release.setStatus("PROVISIONING");

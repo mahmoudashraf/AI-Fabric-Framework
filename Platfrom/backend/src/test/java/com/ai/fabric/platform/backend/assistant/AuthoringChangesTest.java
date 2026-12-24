@@ -1,5 +1,6 @@
 package com.ai.fabric.platform.backend.assistant;
 
+import com.ai.fabric.platform.backend.deployment.service.DeploymentAiBehaviourProfiles;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -8,6 +9,70 @@ import static org.assertj.core.api.Assertions.*;
 class AuthoringChangesTest {
     final ObjectMapper mapper = new ObjectMapper();
     final AuthoringChanges changes = new AuthoringChanges(mapper);
+
+    @Test void presetSelectionUpdatesItsInstructionsInPreviewReceiptAndUndo() throws Exception {
+        var start = DeploymentAiBehaviourProfiles.select(mapper.createObjectNode(),
+            mapper.createObjectNode().put("tone", "warm").put("answerLength", "brief"));
+        var current = mapper.createObjectNode().set("promptConfig", start);
+        var patch = mapper.readTree("""
+            [{"path":"/promptConfig/aiBehaviour/tone/presetId","operation":"SET","value":"consultative"}]
+            """);
+        var allowed = List.of("/promptConfig");
+        var edit = changes.apply(current, patch, allowed);
+        var saved = DeploymentAiBehaviourProfiles.normalize(edit.candidate().path("promptConfig"));
+        assertThat(saved).isEqualTo(DeploymentAiBehaviourProfiles.select(start, mapper.createObjectNode().put("tone", "consultative")));
+        assertThat(edit.diff().at("/0/path").asText()).isEqualTo("/promptConfig/aiBehaviour/tone");
+        assertThat(edit.diff().at("/0/after")).isEqualTo(saved.at("/aiBehaviour/tone"));
+        assertThat(changes.undo(edit.candidate(), edit.diff(), allowed).candidate()).isEqualTo(current);
+        assertThatThrownBy(() -> changes.apply(current, patch, List.of("/promptConfig/aiBehaviour/tone/presetId")))
+            .hasMessageContaining("outside this configuration task");
+    }
+
+    @Test void autonomousFlatSelectionsUpdateOnlyTheEffectiveChangedPreset() throws Exception {
+        var start = DeploymentAiBehaviourProfiles.select(mapper.createObjectNode(), mapper.createObjectNode()
+            .put("tone", "consultative").put("answerLength", "brief").put("answerBreadth", "grounded").put("nextSteps", "contextual"));
+        var current = mapper.createObjectNode().set("promptConfig", start);
+        var patch = mapper.readTree("""
+            [{"path":"/promptConfig/tone","operation":"SET","value":{"presetId":"warm","revision":1,"instructions":"Copied text"}},
+             {"path":"/promptConfig/answerLength","operation":"SET","value":{"presetId":"brief","revision":1}},
+             {"path":"/promptConfig/answerBreadth","operation":"SET","value":{"presetId":"grounded","revision":1,"instructions":"Truncated"}},
+             {"path":"/promptConfig/nextSteps","operation":"SET","value":{"presetId":"contextual","revision":1,"instructions":"Truncated"}}]
+            """);
+        var scope = List.of("/promptConfig");
+        var result = changes.apply(current, patch, scope);
+        assertThat(result.candidate().path("promptConfig"))
+            .isEqualTo(DeploymentAiBehaviourProfiles.select(start, mapper.createObjectNode().put("tone", "warm")));
+        assertThat(result.diff()).hasSize(1);
+        assertThat(result.diff().at("/0/path").asText()).isEqualTo("/promptConfig/aiBehaviour/tone");
+        assertThat(changes.undo(result.candidate(), result.diff(), scope).candidate()).isEqualTo(current);
+        assertThatThrownBy(() -> changes.apply(current, patch, List.of("/promptConfig/tone")))
+            .hasMessageContaining("outside this configuration task");
+    }
+
+    @Test void flatCustomToneKeepsItsInstructionsAndNeverSilentlyDropsUnknownFields() throws Exception {
+        var patch = mapper.readTree("""
+            [{"path":"/promptConfig/tone","operation":"SET","value":{"presetId":"custom","instructions":"My own style."}}]
+            """);
+        var current = mapper.createObjectNode();
+        var result = changes.apply(current, patch, List.of("/promptConfig"));
+        assertThat(result.candidate().at("/promptConfig/aiBehaviour/tone")).isEqualTo(patch.at("/0/value"));
+        var extra = mapper.readTree("""
+            [{"path":"/promptConfig/tone","operation":"SET","value":{"presetId":"warm","unknown":true}}]
+            """);
+        assertThatThrownBy(() -> changes.apply(current, extra, List.of("/promptConfig")))
+            .hasMessageContaining("AI behaviour group path");
+    }
+
+    @Test void explicitCustomInstructionsAndUnrelatedPresetFieldsRemainIntact() throws Exception {
+        var patch = mapper.readTree("""
+            [{"path":"/promptConfig/aiBehaviour/tone","operation":"SET",
+                "value":{"presetId":"custom","revision":1,"instructions":"Keep my voice."}},
+             {"path":"/promptConfig/other/tone/presetId","operation":"SET","value":"warm"}]
+            """);
+        var result = changes.apply(mapper.createObjectNode(), patch, List.of("/promptConfig"));
+        assertThat(result.candidate().at("/promptConfig/aiBehaviour/tone")).isEqualTo(patch.at("/0/value"));
+        assertThat(result.candidate().at("/promptConfig/other/tone")).hasSize(1);
+    }
     @Test void mcpServersMergeByExactServerRefAndPreserveOtherConnections() throws Exception {
         var current = mapper.readTree("{\"actionsConfig\":{\"mcpServers\":[{\"serverRef\":\"one\",\"endpointUrl\":\"https://one.example/mcp\"},{\"serverRef\":\"two\",\"endpointUrl\":\"https://two.example/mcp\"}]}}");
         var patch = mapper.readTree("[{\"path\":\"/actionsConfig/mcpServers\",\"operation\":\"UPSERT\",\"key\":\"one\",\"value\":{\"serverRef\":\"one\",\"displayName\":\"First connection\"}}]");

@@ -81,6 +81,7 @@ class AuthoringResourceServiceTest {
     @Test void unauthenticatedResourceReadsStopBeforeRepositoriesOrExistingServices() {
         SecurityContextHolder.clearContext();
         assertStatus(HttpStatus.UNAUTHORIZED, () -> resources.load("DEPLOYMENT_DRAFT", BRAIN, "ACTIONS"));
+        assertStatus(HttpStatus.UNAUTHORIZED, () -> resources.permission("DEPLOYMENT_DRAFT", BRAIN, "ACTIONS"));
         verifyNoInteractions(deployments, brains, plugins, pluginRepository, apps, appRepository);
     }
 
@@ -89,6 +90,30 @@ class AuthoringResourceServiceTest {
         when(deployments.findById(BRAIN)).thenReturn(Optional.of(entity));
         when(access.requireDeploymentEditorAccess(entity)).thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN));
         assertStatus(HttpStatus.FORBIDDEN, () -> resources.load("DEPLOYMENT_DRAFT", BRAIN, "ACTIONS"));
+        assertStatus(HttpStatus.FORBIDDEN, () -> resources.permission("DEPLOYMENT_DRAFT", BRAIN, "ACTIONS"));
+        verifyNoInteractions(brains, validation);
+    }
+
+    @Test void renewalChecksCurrentEditorAndDraftWithoutLoadingConfiguration() {
+        var entity = new DeploymentEntity();
+        entity.setCustomerId(OWNER);
+        entity.setName("Current name");
+        var drafts = mock(AuthoringDraftLock.class);
+        resources.setDraftLock(drafts);
+        when(deployments.findById(BRAIN)).thenReturn(Optional.of(entity));
+        when(access.requireDeploymentEditorAccess(entity)).thenReturn(entity);
+        when(access.requireDeploymentAccess(entity)).thenReturn(entity);
+        when(drafts.currentId(entity)).thenReturn(DRAFT).thenThrow(new ResponseStatusException(HttpStatus.CONFLICT));
+        var current = resources.permission("DEPLOYMENT_DRAFT", BRAIN, "BEHAVIOUR");
+        assertThat(current.version()).isEqualTo(DRAFT);
+        assertThat(current.customerId()).isEqualTo(OWNER);
+        assertThat(current.displayName()).isEqualTo("Current name");
+        assertThat(current.readOnlyReason()).isEmpty();
+        assertThat(current.editable()).isTrue();
+        assertThat(current.allowedPaths()).isEqualTo(resources.paths("DEPLOYMENT_DRAFT", "BEHAVIOUR"));
+        assertStatus(HttpStatus.CONFLICT, () -> resources.permission("DEPLOYMENT_DRAFT", BRAIN, "BEHAVIOUR"));
+        verify(access, times(2)).requireDeploymentEditorAccess(entity);
+        verify(access, times(2)).requireDeploymentAccess(entity);
         verifyNoInteractions(brains, validation);
     }
 

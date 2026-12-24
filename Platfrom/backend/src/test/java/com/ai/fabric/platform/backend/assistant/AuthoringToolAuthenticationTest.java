@@ -65,6 +65,21 @@ class AuthoringToolAuthenticationTest {
             assertThat(((ResponseStatusException) failure).getStatusCode().value()).isEqualTo(404));
         verify(secrets, never()).resolveSecret(anyString());
     }
+    @Test void aStatusReadCannotCloseAWritableStepWithoutItsOwnActionScope() {
+        var request = headers();
+        String header = "X-LOOMAI-AUTHORING-RESOLVE-WRITE";
+        request.set(header, "authoring_update_draft");
+        request.set("X-AIFABRIC-AUTH-SCOPES", "configuration:author,action:authoring_get_work_status");
+        authentication.verify(request, "session", "turn", "authoring_get_work_status");
+        assertThatThrownBy(() -> authentication.recoveryAction(request)).hasMessageContaining("ACCESS_DENIED");
+        request.set("X-AIFABRIC-AUTH-SCOPES", "configuration:author,action:authoring_get_work_status,action:authoring_update_draft");
+        assertThat(authentication.recoveryAction(request)).isEqualTo("authoring_update_draft");
+        request.add(header, "authoring_update_draft");
+        assertThatThrownBy(() -> authentication.recoveryAction(request)).hasMessageContaining("ACCESS_DENIED");
+        request.set(header, "authoring_get_work_status");
+        assertThatThrownBy(() -> authentication.recoveryAction(request)).hasMessageContaining("ACCESS_DENIED");
+    }
+
     @Test void authoringScopeDoesNotImplyAnIndividualToolPermission() {
         assertThatThrownBy(() -> authentication.verify(headers(), "session", "turn", "authoring_update_draft"))
             .hasMessageContaining("ACCESS_DENIED");

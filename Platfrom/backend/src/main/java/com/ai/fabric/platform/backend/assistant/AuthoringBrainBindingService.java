@@ -1,6 +1,9 @@
 package com.ai.fabric.platform.backend.assistant;
 
 import com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService;
+import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
+import com.ai.fabric.platform.backend.deployment.entity.DeploymentReleaseEntity;
+import com.ai.fabric.platform.backend.deployment.entity.DeploymentVersionEntity;
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentRepository;
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentReleaseRepository;
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentVersionRepository;
@@ -17,6 +20,7 @@ import static org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE;
 
 /** Resolves only the operator's verified, normally published assistant release. */
 @Service
+@org.springframework.transaction.annotation.Transactional
 public class AuthoringBrainBindingService {
     public record Binding(String deploymentId, String releaseId, String runtimeUrl, String profileId,
                           String specialistId, String bundleHash, int maxWrites, int maxCorrections,
@@ -44,6 +48,15 @@ public class AuthoringBrainBindingService {
     }
     public Binding conversationBinding() { return resolve("CONFIGURATION", true); }
     private Binding resolve(String task, boolean conversationOnly) {
+        var candidate = candidate(task, conversationOnly);
+        authority.requireReleaseUnchangedForProvisioning(candidate.deployment(), candidate.version(), candidate.release());
+        return candidate.binding();
+    }
+
+    // Request-local only. Always verify frozen authority before returning a binding or issuing headers.
+    private record Candidate(DeploymentEntity deployment, DeploymentVersionEntity version,
+                             DeploymentReleaseEntity release, Binding binding) {}
+    private Candidate candidate(String task, boolean conversationOnly) {
         if (!properties.isEnabled() || !conversationOnly && !properties.isConfiguredBrainEnabled()) throw unavailable();
         var release = (properties.getManagedReleaseId() == null || properties.getManagedReleaseId().isBlank()
             ? releases.findTopByDeploymentIdOrderByCreatedAtDesc(properties.getDeploymentId())
@@ -60,11 +73,11 @@ public class AuthoringBrainBindingService {
         JsonNode behavior;
         try { behavior = mapper.readTree(version.getBehaviorConfigJson()); }
         catch (Exception invalid) { throw unavailable(); }
-        authority.requireReleaseUnchangedForProvisioning(deployment, version, release);
         if (com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(behavior)) throw unavailable();
-        if (conversationOnly) return new Binding(deployment.getId(), release.getId(), endpoints.runtimeBaseUrl(release), "", "",
+        if (conversationOnly) return new Candidate(deployment, version, release,
+            new Binding(deployment.getId(), release.getId(), endpoints.runtimeBaseUrl(release), "", "",
             behavior.at("/workflowAssistance/contentHash").asText(), 0, 0,
-            List.of("configuration:author", "chat:query", "chat:messages", "chat:conversations"));
+            List.of("configuration:author", "chat:query", "chat:messages", "chat:conversations")));
         if (!WorkflowAssistanceCompiler.enabled(behavior)) throw unavailable();
         var config = behavior.path(WorkflowAssistanceCompiler.FIELD);
         var bundle = config.path("compiled"); String hash = config.path("contentHash").asText();
@@ -76,25 +89,32 @@ public class AuthoringBrainBindingService {
         if (selected == null) throw unavailable();
         var scopes = new LinkedHashSet<>(List.of("configuration:author", "chat:query", "chat:messages", "chat:conversations"));
         selected.path("requiredScopes").forEach(scope -> scopes.add(scope.asText()));
-        return new Binding(deployment.getId(), release.getId(), endpoints.runtimeBaseUrl(release), profile,
+        var binding = new Binding(deployment.getId(), release.getId(), endpoints.runtimeBaseUrl(release), profile,
             selected.path("specialistRef").asText(), hash,
             AuthoringNativeCapabilities.WRITES.stream().anyMatch(action -> scopes.contains("action:" + action)) ? bundle.at("/policy/maxWriteSteps").asInt() : 0,
             bundle.at("/policy/maxCorrections").asInt(), List.copyOf(scopes), bundle.at("/goal/enabled").asBoolean());
+        return new Candidate(deployment, version, release, binding);
+    }
+    Map<String, String> renewHeaders(Binding pinned, String task, String sessionId) {
+        var current = candidate(task, false);
+        if (!pinned.equals(current.binding())) throw new ResponseStatusException(
+            org.springframework.http.HttpStatus.CONFLICT, "AUTHORING_PINNED_DEFINITION_UNAVAILABLE");
+        // Issuance itself checks persisted release authority, secret revisions and provisioning.
+        return authority.issueReviewedIntegrationSessionHeaders(current.deployment(), current.version(), current.release(),
+            "authoring:" + sessionId, current.binding().scopes());
     }
     public Map<String, String> headers(Binding binding, String sessionId) {
-        var current = conversationBinding();
-        if (!binding.releaseId().equals(current.releaseId()) || !binding.bundleHash().equals(current.bundleHash())) throw unavailable();
-        var release = releases.findById(binding.releaseId()).orElseThrow(AuthoringBrainBindingService::unavailable);
-        var deployment = deployments.findById(binding.deploymentId()).orElseThrow(AuthoringBrainBindingService::unavailable);
-        var version = versions.findById(release.getDeploymentVersionId()).orElseThrow(AuthoringBrainBindingService::unavailable);
-        return authority.issueReviewedIntegrationSessionHeaders(deployment, version, release, "authoring:" + sessionId, binding.scopes());
+        var current = candidate("CONFIGURATION", true);
+        if (!binding.releaseId().equals(current.binding().releaseId()) || !binding.bundleHash().equals(current.binding().bundleHash())
+            || !binding.deploymentId().equals(current.binding().deploymentId())) throw unavailable();
+        // The issuer checks the frozen release, current secrets and provisioning inside its transaction.
+        return authority.issueReviewedIntegrationSessionHeaders(current.deployment(), current.version(), current.release(),
+            "authoring:" + sessionId, binding.scopes());
     }
     public com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthorityBinding identity(String releaseId) {
-        var current = resolve("CONFIGURATION");
-        if (!current.releaseId().equals(releaseId)) throw unavailable();
-        var release = releases.findById(releaseId).orElseThrow(AuthoringBrainBindingService::unavailable);
-        return authority.requireReleaseUnchangedForProvisioning(deployments.findById(current.deploymentId()).orElseThrow(),
-            versions.findById(release.getDeploymentVersionId()).orElseThrow(), release).binding();
+        var current = candidate("CONFIGURATION", false);
+        if (!current.binding().releaseId().equals(releaseId)) throw unavailable();
+        return authority.requireReleaseUnchangedForProvisioning(current.deployment(), current.version(), current.release()).binding();
     }
     private static ResponseStatusException unavailable() { return new ResponseStatusException(SERVICE_UNAVAILABLE, "AUTHORING_MANAGED_BRAIN_UNAVAILABLE"); }
 }

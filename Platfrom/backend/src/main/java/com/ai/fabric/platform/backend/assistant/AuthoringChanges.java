@@ -1,5 +1,6 @@
 package com.ai.fabric.platform.backend.assistant;
 
+import com.ai.fabric.platform.backend.deployment.service.DeploymentAiBehaviourProfiles;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -86,7 +87,8 @@ public class AuthoringChanges {
         if (changes == null || !changes.isArray() || changes.size() > 30) throw invalid("Expected at most 30 structured changes.");
         var candidate = (ObjectNode) current.deepCopy();
         var diffs = mapper.createArrayNode();
-        for (var change : changes) {
+        for (var requested : changes) {
+            var change = restoring ? requested : expandPresetSelection(requested);
             String path = text(change, "path");
             if (!path.startsWith("/") || path.length() > 600 || !allowedPaths.stream()
                 .anyMatch(allowed -> path.equals(allowed) || path.startsWith(allowed + "/")))
@@ -95,6 +97,7 @@ public class AuthoringChanges {
             String operation = text(change, "operation");
             boolean namedOperation = Set.of("UPSERT", "REMOVE_ITEM").contains(operation);
             JsonNode before = candidate.at(path).deepCopy();
+            if (change != requested && before.equals(change.path("value"))) continue;
             JsonNode parent = candidate;
             for (int i = 0; i < parts.size() - 1; i++) {
                 String part = parts.get(i);
@@ -163,6 +166,43 @@ public class AuthoringChanges {
         validateCredentials(current, candidate, restoring, references);
         validateReferenceExpansion(current, candidate, List.of(), candidate, references);
         return new Result(candidate, diffs);
+    }
+
+    // A preset is a single editor choice, not just its ID. Check the expanded path
+    // against the normal task scope and record the complete change for undo.
+    private JsonNode expandPresetSelection(JsonNode change) {
+        String prefix = "/promptConfig/aiBehaviour/";
+        String path = change.path("path").asText("");
+        if (!"SET".equals(change.path("operation").asText()) || !path.startsWith("/promptConfig/"))
+            return change;
+        boolean shorthand = !path.startsWith(prefix);
+        String suffix = path.substring(shorthand ? "/promptConfig/".length() : prefix.length());
+        boolean leaf = suffix.endsWith("/presetId");
+        String group = leaf ? suffix.substring(0, suffix.length() - "/presetId".length()) : suffix;
+        if (!Set.of("tone", "answerLength", "answerBreadth", "nextSteps").contains(group)) return change;
+        JsonNode value = change.path("value");
+        // An abbreviated group path is a preset selection, not a second prompt
+        // field. Model copies of catalogue instructions can be incomplete.
+        // Explicit instruction edits at the real path remain customisable.
+        if (!shorthand && !leaf && value.isObject() && value.size() != 1) return change;
+        String id = (leaf || value.isTextual() ? value : value.path("presetId")).textValue();
+        if (shorthand && value.isObject()) {
+            var fields = value.fieldNames();
+            while (fields.hasNext()) {
+                if (!Set.of("presetId", "instructions", "revision").contains(fields.next()))
+                    throw invalid("Use the AI behaviour group path for advanced settings.");
+            }
+        }
+        if (shorthand && "custom".equals(id) && !leaf && value.path("instructions").isTextual())
+            return mapper.createObjectNode().put("operation", "SET").put("path", prefix + group).set("value", value);
+        if (id == null || "custom".equals(id)) {
+            if (shorthand) throw invalid("Select a preset or set custom instructions under " + prefix + group + ".");
+            return change;
+        }
+        var preset = DeploymentAiBehaviourProfiles.select(mapper.createObjectNode(),
+            mapper.createObjectNode().put(group, id)).path("aiBehaviour").path(group);
+        if (!preset.isObject()) return change;
+        return mapper.createObjectNode().put("operation", "SET").put("path", prefix + group).set("value", preset);
     }
 
     private JsonNode merge(JsonNode before, JsonNode proposed, List<String> path, boolean restoring, Set<String> references) {

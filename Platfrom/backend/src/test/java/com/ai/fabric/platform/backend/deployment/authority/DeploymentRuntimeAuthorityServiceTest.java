@@ -398,7 +398,8 @@ class DeploymentRuntimeAuthorityServiceTest {
             var expected = frozen.binding().secrets().values().stream().map(value -> value.reference()).toList();
             assertThat(expected.size()).isGreaterThan(1);
             var calls = org.mockito.Mockito.mockingDetails(worker).getInvocations().stream()
-                .filter(c -> c.getArgument(0).toString().contains("from platform_secrets")).toList();
+                .filter(c -> c.getRawArguments().length > 0 && c.getRawArguments()[0] instanceof String sql
+                    && sql.contains("from platform_secrets")).toList();
             assertThat(calls).hasSize(1);
             assertThat((Object[]) calls.getFirst().getRawArguments()[2]).containsExactlyInAnyOrderElementsOf(expected);
             assertThat(jdbc.update("delete from platform_secrets where name=?",expected.getLast())).isOne();

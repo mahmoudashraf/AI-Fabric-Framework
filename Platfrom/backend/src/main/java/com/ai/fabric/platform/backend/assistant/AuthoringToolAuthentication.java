@@ -50,6 +50,14 @@ public class AuthoringToolAuthentication {
             goalId == null ? 0 : number(headers, "X-LOOMAI-AUTHORING-CANCELLATION-EPOCH"),
             goalId == null ? 0 : Math.toIntExact(number(headers, "X-LOOMAI-AUTHORING-SEGMENT")));
     }
+    // Only the trusted recovery client sets this header; never use a planner argument.
+    String recoveryAction(HttpHeaders headers) {
+        String action = single(headers, "X-LOOMAI-AUTHORING-RESOLVE-WRITE");
+        if (!("authoring_update_draft".equals(action) || "authoring_undo_request".equals(action))
+            || !member(headers, "X-AIFABRIC-AUTH-SCOPES", "action:" + action)) throw denied();
+        return action;
+    }
+
     /** Renewal authenticates the fixed host, not the expired assertion being renewed. */
     public AuthoringDraftOperations.Caller verifyAuthority(HttpHeaders headers, String sessionId, String turnId) {
         if (!properties.isEnabled() || !properties.isConfiguredBrainEnabled()) throw new ResponseStatusException(NOT_FOUND);

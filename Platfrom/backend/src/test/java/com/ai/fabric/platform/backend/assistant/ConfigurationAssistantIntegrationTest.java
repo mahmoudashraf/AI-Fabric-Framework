@@ -72,6 +72,10 @@ class ConfigurationAssistantIntegrationTest {
         when(logins.capture(any())).thenAnswer(call -> mapper.createObjectNode().put("validUntil", Instant.now().plusSeconds(3600).toString()).put("loginSessionId", "fixture-login"));
         when(bindings.conversationBinding()).thenAnswer(call -> bindings.resolve("CONFIGURATION"));
         when(resources.load(eq("DEPLOYMENT_DRAFT"), eq(resourceId), anyString())).thenAnswer(call -> snapshot(call.getArgument(2)));
+        when(resources.permission(anyString(), anyString(), anyString())).thenAnswer(call -> {
+            var current = resources.load(call.getArgument(0), call.getArgument(1), call.getArgument(2));
+            return new AuthoringResourceService.Permission(current);
+        });
         when(resources.check(anyString(), anyString(), any(), any())).thenReturn(mapper.createObjectNode().put("valid", true).put("publishReady", true));
         when(resources.save(eq("DEPLOYMENT_DRAFT"), eq(resourceId), anyString(), any())).thenAnswer(call -> {
             var snapshot = snapshot(call.getArgument(2));
@@ -143,6 +147,67 @@ class ConfigurationAssistantIntegrationTest {
         when(runtime.work(any(), anyString(), anyString(), anyString())).thenReturn(nativeView);
         return assistant.turn(sessionId, new ConfigurationAssistantService.TurnRequest("Set the greeting.", false, null, null, null, null, null, "AUTONOMOUS"), "goal-start").path("goal");
     }
+    private void pollNow(String id) {
+        var record = goalRecords.findById(id).orElseThrow();
+        record.nextPollAt = Instant.now().minusSeconds(1);
+        goalRecords.saveAndFlush(record);
+        goals.refresh(id);
+    }
+    @Test void automaticCheckpointRecoveryReusesTheLoginAndGoalAndStopsAfterThreeSegments() {
+        var goal = startGoal(); String id = goal.path("id").asText(); String root = goal.path("workId").asText();
+        operations.save(goalCaller(goal), root + ":step:1", change("One save"));
+        var before = goalRecords.findById(id).orElseThrow();
+        var pause = mapper.createObjectNode().put("workId", root);
+        var state = pause.putObject("goal").put("state", "PAUSED").put("reasonCode", "WORKFLOW_AUTHORITY_EXPIRED")
+            .put("canResume", true).put("terminal", false);
+        when(runtime.work(any(), anyString(), anyString(), anyString())).thenReturn(pause);
+        when(runtime.controlWork(any(), eq(sessionId), anyString(), eq(root), any())).thenAnswer(call -> {
+            JsonNode command = call.getArgument(4);
+            var response = mapper.createObjectNode().put("workId", root);
+            response.putObject("goal").put("state", "RUNNING").put("segment", command.path("segment").asInt());
+            return response;
+        });
+        for (int segment = 1; segment <= 4; segment++) {
+            state.put("segment", segment);
+            pollNow(id);
+            var record = goalRecords.findById(id).orElseThrow();
+            assertThat(record.validUntil).isEqualTo(before.validUntil);
+            assertThat(record.cancellationEpoch).isEqualTo(Math.min(segment, 3));
+            if (segment == 4) {
+                assertThat(record.pendingControl).isNull();
+                assertThat(record.state).isEqualTo("PAUSED");
+            } else {
+                assertThat(record.pendingControl).isEqualTo("RESUME");
+                assertThat(record.state).isEqualTo("QUEUED");
+                pollNow(id);
+            }
+        }
+        verify(logins, times(1)).capture(any());
+        verify(runtime, times(3)).controlWork(any(), eq(sessionId), anyString(), eq(root),
+            argThat(command -> "RESUME".equals(command.path("command").asText())));
+        assertThat(assistant.get(sessionId).at("/goal/operationCount").asInt()).isOne();
+    }
+    @ParameterizedTest @ValueSource(strings = {"USER_PAUSED", "AUTHORING_RECEIPT_UNRESOLVED", "AUTHORING_REAUTHENTICATION_REQUIRED",
+        "WORKFLOW_NO_PROGRESS", "QUESTION", "TERMINAL", "NOT_RESUMABLE", "REVOKED_BEFORE_DELIVERY"})
+    void automaticRecoveryNeverOverridesAStopOrExpiredPermission(String boundary) {
+        var goal = startGoal(); String id = goal.path("id").asText();
+        var paused = mapper.createObjectNode().put("workId", goal.path("workId").asText());
+        var view = paused.putObject("goal").put("state", "PAUSED").put("segment", 1)
+            .put("terminal", boundary.equals("TERMINAL")).put("canResume", !boundary.equals("NOT_RESUMABLE"))
+            .put("reasonCode", "WORKFLOW_AUTHORITY_EXPIRED");
+        if (boundary.equals("QUESTION")) view.putArray("questions").add("Which system?");
+        else if (!Set.of("TERMINAL", "NOT_RESUMABLE", "REVOKED_BEFORE_DELIVERY").contains(boundary)) view.put("reasonCode", boundary);
+        when(runtime.work(any(), anyString(), anyString(), anyString())).thenReturn(paused);
+        pollNow(id);
+        if (boundary.equals("REVOKED_BEFORE_DELIVERY")) {
+            assertThat(goalRecords.findById(id).orElseThrow().pendingControl).isEqualTo("RESUME");
+            doThrow(new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.UNAUTHORIZED))
+                .when(logins).requireCurrent(any(), any());
+            pollNow(id);
+        }
+        assertThat(goalRecords.findById(id).orElseThrow().state).isEqualTo("PAUSED");
+        verify(runtime, never()).controlWork(any(), anyString(), anyString(), anyString(), any());
+    }
     @Test void foreignAndMissingGoalControlsHaveTheSameDenialWithoutReceiverEffects() {
         var goal = startGoal();
         String goalId = goal.path("id").asText();
@@ -194,6 +259,51 @@ class ConfigurationAssistantIntegrationTest {
     AuthoringDraftOperations.Caller goalCaller(JsonNode goal) {
         return new AuthoringDraftOperations.Caller(sessionId, goal.path("turnId").asText(), "assistant-brain", "release", null, true,
             goal.path("id").asText(), goal.path("requestRevision").asLong(), goal.path("cancellationEpoch").asLong(), goal.path("segment").asInt());
+    }
+    @Test void sessionReadChecksLiveOwnershipWithoutLoadingTheCatalogueForOrdinaryTurns() {
+        var goal = startGoal();
+        var permission = new AuthoringResourceService.Permission(snapshot("BEHAVIOUR"));
+        doReturn(permission).when(resources).permission("DEPLOYMENT_DRAFT", resourceId, "BEHAVIOUR");
+        clearInvocations(resources);
+        var view = assistant.get(sessionId);
+        assertThat(view.path("displayName").asText()).isEqualTo("Fixture");
+        assertThat(view.path("goal")).isEqualTo(goal);
+        verify(resources).permission("DEPLOYMENT_DRAFT", resourceId, "BEHAVIOUR");
+        verify(resources, never()).load(anyString(), anyString(), anyString());
+        doReturn(new AuthoringResourceService.Permission("different", List.of(), "draft", true, "Other", ""))
+            .when(resources).permission("DEPLOYMENT_DRAFT", resourceId, "BEHAVIOUR");
+        assertThatThrownBy(() -> assistant.get(sessionId)).isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+            .hasMessageContaining("404");
+    }
+    @Test void coverageReadWakesOnlyNativeStatusAndDoesNotDeclareCompletionOrReplayAWrite() throws Exception {
+        var goal = startGoal();
+        var caller = new AuthoringDraftOperations.Caller(sessionId, goal.path("turnId").asText(), "assistant-brain",
+            "release", "authoring_get_work_status", true, goal.path("id").asText(), 1, 0, 1);
+        operations.save(goalCaller(goal), goal.path("workId").asText() + ":step:1", change("Once"));
+        operations.status(caller, new AuthoringDraftOperations.ReceiptRead(null, null, 1));
+        verify(runtime, timeout(5000)).work(any(), eq(sessionId), anyString(), eq(goal.path("workId").asText()));
+        assertThat(assistant.get(sessionId).at("/goal/state").asText()).isEqualTo("RUNNING");
+        var terminal = mapper.createObjectNode().put("workId", goal.path("workId").asText());
+        terminal.putObject("goal").put("state", "COMPLETE").put("terminal", true);
+        when(runtime.work(any(), anyString(), anyString(), anyString())).thenReturn(terminal);
+        operations.status(caller, new AuthoringDraftOperations.ReceiptRead(null, null, 1));
+        var view = await();
+        assertThat(view.at("/goal/state").asText()).isEqualTo("COMPLETE");
+        assertThat(view.at("/goal/operationCount").asInt()).isOne();
+        verify(resources).save(anyString(), anyString(), anyString(), any());
+        verify(runtime).startGoal(any(), anyString(), anyString(), anyString(), anyString(), anyString(), any());
+        verify(runtime, never()).controlWork(any(), anyString(), anyString(), anyString(), any());
+    }
+    @Test void lateCoverageReadDoesNotBypassDeliveryLeaseOrBackoff() {
+        var goal = startGoal();
+        var record = goalRecords.findById(goal.path("id").asText()).orElseThrow();
+        record.nextPollAt = Instant.now().plusSeconds(10);
+        goalRecords.saveAndFlush(record);
+        var caller = new AuthoringDraftOperations.Caller(sessionId, goal.path("turnId").asText(), "assistant-brain",
+            "release", "authoring_get_work_status", true, record.id, 1, 0, 1);
+        operations.status(caller, new AuthoringDraftOperations.ReceiptRead(null, null, 1));
+        verify(runtime, after(600).never()).work(any(), anyString(), anyString(), anyString());
+        assertThat(assistant.get(sessionId).at("/goal/state").asText()).isEqualTo("RUNNING");
     }
     @Test void goalAdmissionUsesOneCanonicalAcknowledgementAndPollsWithoutNewUserTurns() {
         var goal = startGoal();

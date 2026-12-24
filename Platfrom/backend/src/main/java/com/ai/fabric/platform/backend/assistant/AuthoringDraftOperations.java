@@ -381,7 +381,40 @@ public class AuthoringDraftOperations {
                 result.put("total", count).put("offset", offset).put("truncated", count > offset + items.size());
                 if (count > offset + items.size()) result.put("nextOffset", offset + items.size());
             }
+            if (limit == 1 && offset == 0 && request.operationId() == null && "authoring_get_work_status".equals(caller.action()))
+                goals.afterCoverageRead(work.goal(), caller);
             return changes.project(result);
+        });
+    }
+
+    /** A missing status entry alone is not proof that a delayed write cannot commit.
+     * Close that operation ID under the same session and goal locks as mutate(). */
+    @Transactional
+    public JsonNode resolveWrite(Caller caller, String action, String operationId) {
+        if (!"authoring_get_work_status".equals(caller.action()) || caller.goalId() == null
+            || !("authoring_update_draft".equals(action) || "authoring_undo_request".equals(action))
+            || operationId == null || operationId.length() > 200) throw denied();
+        return authorized(caller, false, work -> {
+            if (work.goal() == null || work.goal().workId == null || !work.snapshot().editable()
+                || work.turn().path("previewOnly").asBoolean() || work.work().at("/binding/previewOnly").asBoolean()
+                || !contains(work.work().at("/binding/allowedActions"), action)) throw denied();
+            String prefix = work.goal().workId + ":step:";
+            if (!operationId.startsWith(prefix) || !operationId.substring(prefix.length()).matches("[1-9][0-9]{0,9}"))
+                throw denied();
+            var saved = durableOperations.findByGoalIdAndOperationId(work.goal().id, operationId);
+            if (saved.isPresent()) {
+                var original = receipt(saved.get());
+                if (!action.equals(original.path("action").textValue())) throw denied();
+                return changes.project(original, work.snapshot().catalogue().path("secretReferences"));
+            }
+            var closed = work.work().withObject("/closedWrites");
+            if (closed.has(operationId) && !action.equals(closed.path(operationId).textValue())) throw denied();
+            if (!closed.has(operationId)) {
+                closed.put(operationId, action);
+                store(work.session(), work.content());
+            }
+            return mapper.createObjectNode().put("operationId", operationId).put("action", action)
+                .put("status", "NOT_COMMITTED").put("closed", true).put("goalId", work.goal().id);
         });
     }
 
@@ -391,6 +424,8 @@ public class AuthoringDraftOperations {
         return authorized(caller, false, work -> {
             String namespace = work.goal() == null ? caller.turnId() : work.goal().workId;
             if (namespace == null || !operationId.startsWith(namespace + ":step:")) throw denied();
+            if (work.work().path("closedWrites").has(operationId))
+                throw new ResponseStatusException(CONFLICT, "AUTHORING_OPERATION_CLOSED");
             var operations = receipts(work, 0, 100);
             var durable = work.goal() == null ? java.util.Optional.<AuthoringOperationEntity>empty()
                 : durableOperations.findByGoalIdAndOperationId(work.goal().id, operationId);

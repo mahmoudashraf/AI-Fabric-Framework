@@ -1,7 +1,7 @@
-name: Reviewed private runtime verification
+name: Reviewed assistant delivery and release reads
 on:
   push:
-    branches: [codex/loomai-pinned-review-20261220]
+    branches: [codex/loomai-delivery-20261224]
 permissions:
   contents: read
   packages: write

@@ -65,12 +65,14 @@ class AuthoringAuthoritySecurityIntegrationTest {
     @Autowired AuthoringProperties properties;
     @Autowired ConfigurationAssistantService assistant;
     @Autowired AuthoringGoalRepository goalRecords;
+    @Autowired AuthoringDraftOperations operations;
     @Autowired AuthoringSessionRepository sessions;
     @Autowired PlatformUserRepository users;
     @Autowired PlatformCustomerRepository customers;
     @SpyBean AuthoringGoalService goals;
     @MockBean AuthoringBrainBindingService bindings;
     @MockBean AuthoringResourceService resources;
+    @MockBean AuthoringDraftLock draftLock;
     @MockBean ConfiguredAuthoringRuntimeClient runtime;
     @MockBean AuthoringGoalLoginAuthority logins;
     @MockBean PlatformSecretService secrets;
@@ -95,7 +97,8 @@ class AuthoringAuthoritySecurityIntegrationTest {
         when(identities.authenticateSessionToken("valid-console-cookie")).thenReturn(originalActor);
         binding = new AuthoringBrainBindingService.Binding(properties.getDeploymentId(), RELEASE, "https://runtime.example.test",
             "responses", "responses@1", "sha256:authority-test", 3, 2,
-            List.of("configuration:author", "action:authoring_get_context", "action:authoring_update_draft"), true);
+            List.of("configuration:author", "action:authoring_get_context", "action:authoring_update_draft",
+                "action:authoring_get_work_status"), true);
         when(bindings.resolve(anyString())).thenReturn(binding);
         when(bindings.conversationBinding()).thenReturn(binding);
         when(bindings.identity(anyString())).thenAnswer(call -> {
@@ -103,10 +106,14 @@ class AuthoringAuthoritySecurityIntegrationTest {
             return new RuntimeAuthorityBinding(properties.getCustomerId(), properties.getTenantId(), properties.getDeploymentId(),
                 "target", "version", "hash", 1, "issuer", "audience", "public-issuer", "public-audience", false, false, List.of(), Map.of());
         });
-        when(bindings.headers(eq(binding), anyString())).thenReturn(Map.of("X-Test-Fresh-Assertion", "renewed-authority"));
+        when(bindings.renewHeaders(eq(binding), eq("BEHAVIOUR"), anyString())).thenReturn(Map.of("X-Test-Fresh-Assertion", "renewed-authority"));
         when(logins.capture(any())).thenReturn(mapper.createObjectNode().put("loginSessionId", "original-login")
             .put("validUntil", Instant.now().plusSeconds(3600).toString()));
         when(resources.load(eq("DEPLOYMENT_DRAFT"), eq(resourceId), anyString())).thenAnswer(call -> snapshot(customerId, List.of("/promptConfig")));
+        when(resources.permission(anyString(), anyString(), anyString())).thenAnswer(call -> {
+            var current = resources.load(call.getArgument(0), call.getArgument(1), call.getArgument(2));
+            return new AuthoringResourceService.Permission(current);
+        });
         when(resources.check(anyString(), anyString(), any(), any())).thenReturn(mapper.createObjectNode().put("valid", true));
         var response = mapper.createObjectNode().put("workId", WORK);
         response.putObject("goal").put("state", "RUNNING");
@@ -150,6 +157,38 @@ class AuthoringAuthoritySecurityIntegrationTest {
         return post(path()).headers(headers).contentType(MediaType.APPLICATION_JSON).content(body.toString());
     }
 
+    @Test void closedWriteCannotArriveLateAndNewStepsStillReturnTheirActualReceipt() throws Exception {
+        mvc.perform(renewal(proof(), request())).andExpect(status().isOk());
+        var statusCaller = new AuthoringDraftOperations.Caller(sessionId, turnId, properties.getDeploymentId(),
+            RELEASE, "authoring_get_work_status", false, goalId, 1, 0, 2);
+        String save = "authoring_update_draft";
+        var writer = new AuthoringDraftOperations.Caller(sessionId, turnId, properties.getDeploymentId(),
+            RELEASE, save, false, goalId, 1, 0, 2);
+        var stale = new AuthoringDraftOperations.Caller(sessionId, turnId, properties.getDeploymentId(),
+            RELEASE, "authoring_get_work_status", false, goalId, 1, 0, 1);
+        String delayed = WORK + ":step:2", next = WORK + ":step:3";
+        assertThatThrownBy(() -> operations.resolveWrite(stale, save, delayed)).hasMessageContaining("FENCED");
+        assertThatThrownBy(() -> operations.resolveWrite(statusCaller, save, "different:step:2")).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> operations.resolveWrite(statusCaller, "authoring_undo_request", delayed))
+            .isInstanceOf(ResponseStatusException.class);
+        clearInvocations(draftLock);
+        var closed = operations.resolveWrite(statusCaller, save, delayed);
+        verify(draftLock).lock("DEPLOYMENT_DRAFT", resourceId, "draft");
+        assertThat(closed.path("status").textValue()).isEqualTo("NOT_COMMITTED");
+        assertThat(closed.path("closed").booleanValue()).isTrue();
+        assertThat(operations.resolveWrite(statusCaller, save, delayed)).isEqualTo(closed);
+        var patch = mapper.createArrayNode();
+        assertThatThrownBy(() -> operations.save(writer, delayed, patch)).hasMessageContaining("OPERATION_CLOSED");
+        verify(resources, never()).save(any(), any(), any(), any());
+        assertThat(operations.status(statusCaller, new AuthoringDraftOperations.ReceiptRead(next, null, null))
+            .path("operations")).isEmpty();
+        when(resources.save(any(), any(), any(), any())).thenReturn(new AuthoringResourceService.Saved(patch,
+            mapper.createObjectNode(), mapper.createObjectNode(), mapper.createObjectNode()));
+        var committed = operations.save(writer, next, patch);
+        assertThat(operations.resolveWrite(statusCaller, save, next)).isEqualTo(committed);
+        verify(resources, times(1)).save(any(), any(), any(), any());
+    }
+
     @Test void dedicatedServiceProofAloneReachesRealGoalRenewalAndReturnsOnlyThatRootAuthority() throws Exception {
         mvc.perform(renewal(proof(), request()))
             .andExpect(status().isOk()).andExpect(header().string("Cache-Control", "no-store"))
@@ -159,6 +198,7 @@ class AuthoringAuthoritySecurityIntegrationTest {
         verify(goals).renew(new AuthoringDraftOperations.Caller(sessionId, turnId, properties.getDeploymentId(), RELEASE),
             new AuthoringGoalService.Renewal(goalId, 1, 0, 2, WORK));
         verify(logins).requireCurrent(any(), eq(originalActor));
+        verify(bindings).renewHeaders(binding, "BEHAVIOUR", sessionId);
         assertThat(goalRecords.findById(goalId).orElseThrow().segment).isEqualTo(2);
         verify(identities).authenticateSessionToken(null);
     }
@@ -221,7 +261,7 @@ class AuthoringAuthoritySecurityIntegrationTest {
         mvc.perform(post(callbackPath).headers(proof()).contentType(MediaType.APPLICATION_JSON).content(body.toString()))
             .andExpect(status().is(expectedStatus));
         verify(goals).renew(any(), any());
-        verify(bindings, never()).headers(any(), anyString());
+        verify(bindings, never()).renewHeaders(any(), anyString(), anyString());
         assertThat(goalRecords.findById(goalId).orElseThrow().segment).isEqualTo(1);
     }
 
@@ -235,7 +275,7 @@ class AuthoringAuthoritySecurityIntegrationTest {
                     .contentType(MediaType.APPLICATION_JSON).content(request().toString()))
                 .andExpect(status().isConflict());
             verify(goals).renew(any(), any());
-            verify(bindings, never()).headers(any(), anyString());
+            verify(bindings, never()).renewHeaders(any(), anyString(), anyString());
         } finally { sessions.deleteById(otherSession); }
     }
 

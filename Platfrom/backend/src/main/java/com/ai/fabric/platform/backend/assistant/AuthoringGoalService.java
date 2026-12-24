@@ -11,6 +11,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.function.Supplier;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -18,6 +19,8 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 import static org.springframework.http.HttpStatus.*;
@@ -36,6 +39,18 @@ public class AuthoringGoalService {
     private final AuthoringCrypto crypto;
     private final AuthoringChanges changes;
     private final AuthoringResourceService resources;
+    @jakarta.persistence.PersistenceContext private jakarta.persistence.EntityManager entityManager;
+
+    // Per-renewal, numeric only; no statement text, query parameters, credentials or user identifiers.
+    private static final class SqlTiming extends org.hibernate.BaseSessionEventListener {
+        long started, total, longest;
+        int count;
+        @Override public void jdbcExecuteStatementStart() { started = System.nanoTime(); }
+        @Override public void jdbcExecuteStatementEnd() {
+            long nanos = System.nanoTime() - started;
+            total += nanos; longest = Math.max(longest, nanos); count++;
+        }
+    }
     private final AuthoringGoalLoginAuthority logins;
     private final PlatformUserRepository users;
     private final AuthoringBrainBindingService bindings;
@@ -43,6 +58,8 @@ public class AuthoringGoalService {
     private final ObjectMapper mapper;
     private final TransactionTemplate tx;
     private final PlatformAuditService audit;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private TaskScheduler scheduler;
 
     public AuthoringGoalService(AuthoringGoalRepository goals, AuthoringGoalDirectiveRepository directives,
         AuthoringOperationRepository operations, AuthoringSessionRepository sessions, AuthoringCrypto crypto,
@@ -113,13 +130,16 @@ public class AuthoringGoalService {
 
     @Transactional
     public JsonNode renew(AuthoringDraftOperations.Caller caller, Renewal request) {
+        long started = System.nanoTime();
+        var sql = new SqlTiming();
+        if (entityManager != null) entityManager.unwrap(org.hibernate.Session.class).addEventListeners(sql);
         var session = sessions.lock(caller.sessionId()).orElseThrow(AuthoringGoalService::denied);
         var goal = goals.lock(request.goalId()).orElseThrow(AuthoringGoalService::denied);
         if (!session.id.equals(goal.sessionId) || !caller.turnId().equals(goal.turnId) || !ACTIVE.contains(goal.state)
             || Set.of("PAUSE", "CANCEL").contains(goal.pendingControl == null ? "" : goal.pendingControl) || request.requestRevision() != goal.requestRevision
             || request.cancellationEpoch() != goal.cancellationEpoch || request.segment() < goal.segment
             || request.segment() > goal.segment + 1) throw new ResponseStatusException(CONFLICT, "AUTHORING_GOAL_FENCED");
-        var authority = validate(goal, session, true);
+        var authority = validateResource(goal, session, true);
         var binding = binding(authority);
         if (!caller.releaseId().equals(binding.releaseId()) || !caller.deploymentId().equals(binding.deploymentId())) throw denied();
         if (request.workId() != null) {
@@ -139,7 +159,11 @@ public class AuthoringGoalService {
             var effective = directiveContext(goal); result.set("directive", effective);
             for (String field : List.of("sourceIds", "operationIds")) if (effective.hasNonNull(field)) result.set(field, effective.get(field));
         }
-        result.set("runtimeHeaders", mapper.valueToTree(bindings.headers(binding, session.id)));
+        long checked = System.nanoTime();
+        result.set("runtimeHeaders", mapper.valueToTree(bindings.renewHeaders(binding, session.task, session.id)));
+        result.putObject("timing").put("validateMs", (checked - started) / 1_000_000)
+            .put("issueMs", (System.nanoTime() - checked) / 1_000_000)
+            .put("jdbcCount", sql.count).put("jdbcMs", sql.total / 1_000_000).put("maxJdbcMs", sql.longest / 1_000_000);
         return result;
     }
 
@@ -227,6 +251,11 @@ public class AuthoringGoalService {
     public JsonNode view(String sessionId) {
         return goals.findTopBySessionIdOrderByCreatedAtDesc(sessionId).<JsonNode>map(this::projection).orElse(mapper.nullNode());
     }
+    // Same transaction only: the caller has just checked this session and its current resource.
+    JsonNode view(AuthoringSessionEntity session, ObjectNode content, AuthoringResourceService.Presentation resource) {
+        return goals.findTopBySessionIdOrderByCreatedAtDesc(session.id)
+            .<JsonNode>map(goal -> projection(goal, session, content, resource)).orElse(mapper.nullNode());
+    }
     @Transactional
     public JsonNode operationPage(String sessionId, String goalId, int offset, int limit) {
         var pair = owned(sessionId, goalId);
@@ -279,6 +308,10 @@ public class AuthoringGoalService {
         return result;
     }
     private ObjectNode projection(AuthoringGoalEntity goal) {
+        return projection(goal, null, null, null);
+    }
+    private ObjectNode projection(AuthoringGoalEntity goal, AuthoringSessionEntity current, ObjectNode currentContent,
+                                  AuthoringResourceService.Presentation resource) {
         var authority = decrypt(goal.id, goal.encryptedAuthority); var result = workIdentity(goal);
         result.put("id", goal.id).put("executionMode", "AUTONOMOUS").put("state", goal.state).put("reasonCode", goal.reasonCode)
             .put("workId", goal.workId).put("updatedAt", goal.updatedAt.toString());
@@ -306,21 +339,29 @@ public class AuthoringGoalService {
         var receipts = result.putArray("operations");
         for (var operation : operations.findByGoalIdOrderByCreatedAtAscIdAsc(goal.id, PageRequest.of(0, 100)))
             receipts.add(changes.project(decrypt(operation.id, operation.encryptedReceipt)));
-        result.put("operationCount", operations.countByGoalId(goal.id));
+        result.put("operationCount", receipts.size() < 100 ? receipts.size() : operations.countByGoalId(goal.id));
         var progress = mapper.createObjectNode(); var workItems = progress.putArray("workItems"); var remaining = progress.putArray("remaining");
         if (goal.erasedAt == null) {
             if (nativeView.at("/progress/summary").isTextual()) progress.set("summary", nativeView.at("/progress/summary"));
             var principal = PlatformSecurityContext.currentPrincipal();
             if (principal == null || !goal.actorId.equals(principal.actorId())) throw denied();
-            var session = sessions.findById(goal.sessionId).orElseThrow(AuthoringGoalService::denied);
-            var snapshot = resources.load(session.resourceKind, session.resourceId, session.task);
-            if (!session.customerId.equals(snapshot.customerId())) throw denied();
-            var content = content(session); ObjectNode turn = null;
+            var session = current != null ? current : sessions.findById(goal.sessionId).orElseThrow(AuthoringGoalService::denied);
+            if (!goal.sessionId.equals(session.id) || !goal.actorId.equals(session.actorId)) throw denied();
+            if (resource == null) resource = resources.load(session.resourceKind, session.resourceId, session.task);
+            if (!session.customerId.equals(resource.customerId())) throw denied();
+            var content = currentContent != null ? currentContent : content(session); ObjectNode turn = null;
             for (var item : content.path("turns")) if (goal.turnId.equals(item.path("id").asText())) turn = item.deepCopy();
             if (turn != null) {
                 var directive = currentDirective(goal);
                 for (String field : List.of("sourceIds", "operationIds")) if (directive.hasNonNull(field)) turn.set(field, directive.get(field));
-                var coverage = AuthoringSourceCoverage.inspect(mapper, content, turn, snapshot.configuration(), session.task, snapshot.catalogue().path("secretReferences"));
+                var coverage = mapper.createObjectNode();
+                if (!turn.path("sourceIds").isEmpty()) {
+                    var snapshot = resource instanceof AuthoringResourceService.Snapshot full ? full
+                        : resources.load(session.resourceKind, session.resourceId, session.task);
+                    if (!session.customerId.equals(snapshot.customerId())) throw denied();
+                    coverage = AuthoringSourceCoverage.inspect(mapper, content, turn, snapshot.configuration(), session.task,
+                        snapshot.catalogue().path("secretReferences"));
+                }
                 if (coverage.path("required").asBoolean()) {
                     progress.putObject("coverage").put("completed", coverage.path("completed").asInt()).put("total", coverage.path("total").asInt());
                     for (var item : coverage.path("items")) {
@@ -341,15 +382,41 @@ public class AuthoringGoalService {
     @Scheduled(fixedDelay = 2000)
     public void refresh() {
         if (!crypto.configured()) return;
-        for (var selected : goals.findTop20ByNextPollAtBeforeOrderByNextPollAtAsc(Instant.now())) refresh(selected.id);
+        for (var selected : goals.findTop20ByNextPollAtBeforeOrderByNextPollAtAsc(Instant.now()))
+            reconcile(selected.id, selected.sessionId, null);
     }
     public void refresh(String goalId) {
+        goals.findById(goalId).ifPresent(goal -> reconcile(goalId, goal.sessionId, null));
+    }
+
+    // The worker checks coverage just before it finishes. This is a wake-up, never proof of completion.
+    void afterCoverageRead(AuthoringGoalEntity goal, AuthoringDraftOperations.Caller caller) {
+        if (scheduler == null || goal == null || !currentWorker(goal, caller)
+            || !TransactionSynchronizationManager.isSynchronizationActive()) return;
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() {
+                try {
+                    scheduler.schedule(() -> reconcile(caller.goalId(), caller.sessionId(), caller), Instant.now().plusMillis(200));
+                } catch (java.util.concurrent.RejectedExecutionException unavailable) {
+                    // The normal sweep still owns delivery, including after process restart.
+                }
+            }
+        });
+    }
+    private boolean currentWorker(AuthoringGoalEntity goal, AuthoringDraftOperations.Caller caller) {
+        return goal.workId != null && goal.erasedAt == null && goal.pendingControl == null && ACTIVE.contains(goal.state)
+            && goal.id.equals(caller.goalId()) && goal.sessionId.equals(caller.sessionId()) && goal.turnId.equals(caller.turnId())
+            && goal.requestRevision == caller.requestRevision() && goal.cancellationEpoch == caller.cancellationEpoch()
+            && goal.segment == caller.segment();
+    }
+    private void reconcile(String goalId, String sessionId, AuthoringDraftOperations.Caller hint) {
         Delivery delivery;
         try {
             delivery = tx.execute(ignored -> {
-                var peek = goals.findById(goalId).orElse(null); if (peek == null) return null;
-                var session = sessions.lock(peek.sessionId).orElse(null); if (session == null) return null;
+                // Load the goal only after the session lock, so competing polls cannot reuse a stale lease.
+                var session = sessions.lock(sessionId).orElse(null); if (session == null) return null;
                 var goal = goals.lock(goalId).orElseThrow();
+                if (!session.id.equals(goal.sessionId) || hint != null && !currentWorker(goal, hint)) return null;
                 if (goal.nextPollAt == null || goal.nextPollAt.isAfter(Instant.now())) return null;
                 var authority = decrypt(goal.id, goal.encryptedAuthority); var binding = binding(authority);
                 if (goal.pendingControl == null && !ACTIVE.contains(goal.state)) { goal.nextPollAt = null; return null; }
@@ -395,7 +462,8 @@ public class AuthoringGoalService {
                 }
                 JsonNode nativeView = response.has("goal") ? response.path("goal") : response;
                 String state = normalizeState(nativeView.path("state").asText("QUEUED"));
-                if (!"CANCELLED".equals(goal.state) && !("PAUSED".equals(goal.state) && !"RESUME".equals(delivery.command()))) {
+                boolean recovering = scheduleCheckpointResume(session, goal, delivery, nativeView);
+                if (!recovering && !"CANCELLED".equals(goal.state) && !("PAUSED".equals(goal.state) && !"RESUME".equals(delivery.command()))) {
                     goal.state = state;
                     goal.reasonCode = nativeView.path("reasonCode").asText(switch (nativeView.path("state").asText()) {
                         case "EXPIRED" -> "GOAL_LIFETIME_EXPIRED"; case "REJECTED" -> "NATIVE_EXECUTION_REJECTED";
@@ -407,9 +475,13 @@ public class AuthoringGoalService {
                 for (String field : List.of("progress", "usage", "nextEligibleAt", "reasonMessage", "nextAction", "answer", "questions", "terminal", "canResume"))
                     if (nativeView.has(field)) safe.set(field, changes.project(nativeView.get(field)));
                 if (nativeView.hasNonNull("providerDiagnostics")) safe.set("providerDiagnostics", AuthoringProviderDiagnostics.project(mapper, nativeView.get("providerDiagnostics")));
+                if (recovering) safe.remove(List.of("nextAction", "reasonMessage"));
                 if (safe.toString().length() > 64000) throw new ResponseStatusException(BAD_GATEWAY, "AUTHORING_NATIVE_PROJECTION_TOO_LARGE");
                 goal.encryptedProjection = encrypt(goal.id, safe); goal.updatedAt = Instant.now();
-                goal.nextPollAt = ACTIVE.contains(goal.state) ? Instant.now().plusSeconds(2) : null;
+                // The periodic sweep supplies the 2 s cadence. A verified hint can read sooner,
+                // but never while a delivery lease, control operation or transport backoff is pending.
+                goal.nextPollAt = ACTIVE.contains(goal.state)
+                    ? goal.updatedAt.plusMillis(goal.pendingControl == null ? 150 : 2000) : null;
                 updateTurn(session, goal);
             });
         } catch (RuntimeException transport) {
@@ -420,6 +492,32 @@ public class AuthoringGoalService {
                 goal.reasonCode = "NATIVE_STATUS_UNAVAILABLE"; goal.nextPollAt = Instant.now().plusSeconds(10); goal.updatedAt = Instant.now();
             }));
         }
+    }
+
+    // Recover a private worker checkpoint, never submit a new goal or replay a tool.
+    // The next delivery revalidates the original login, draft and permissions before sending RESUME.
+    private boolean scheduleCheckpointResume(AuthoringSessionEntity session, AuthoringGoalEntity goal,
+                                             Delivery delivery, JsonNode view) {
+        if (delivery.command() != null || delivery.workId() == null || !ACTIVE.contains(goal.state)
+            || !goal.turnId.equals(session.activeTurnId) || !"RUNNING".equals(session.status)
+            || !"PAUSED".equals(view.path("state").asText()) || !view.path("canResume").booleanValue()
+            || !view.path("terminal").isBoolean() || view.path("terminal").booleanValue()
+            || !view.path("questions").isEmpty()
+            || !Set.of("WORKFLOW_AUTHORITY_EXPIRED", "WORKFLOW_DISPATCH_INTERRUPTED",
+                       "AUTHORING_TOOL_OUTCOME_UNAVAILABLE").contains(view.path("reasonCode").asText())) return false;
+        var now = Instant.now();
+        if (!session.expiresAt.isAfter(now) || !goal.validUntil.isAfter(now)) return false;
+        int segment = view.path("segment").asInt(0);
+        var authority = decrypt(goal.id, goal.encryptedAuthority);
+        int attempts = authority.path("checkpointResumes").asInt(0);
+        if (attempts >= 3 || segment < goal.segment || segment <= authority.path("lastResumedSegment").asInt(0)) return false;
+        authority.put("checkpointResumes", attempts + 1).put("lastResumedSegment", segment);
+        goal.encryptedAuthority = encrypt(goal.id, authority);
+        goal.cancellationEpoch++;
+        goal.pendingControl = "RESUME";
+        goal.state = "QUEUED";
+        goal.reasonCode = "GOAL_RESUME_REQUESTED";
+        return true;
     }
 
     @Transactional
@@ -482,6 +580,15 @@ public class AuthoringGoalService {
     }
 
     private ObjectNode validate(AuthoringGoalEntity goal, AuthoringSessionEntity session, boolean live) {
+        var authority = validateResource(goal, session, live);
+        if (live) {
+            var pinned = binding(authority); var current = bindings.resolve(session.task);
+            if (!pinned.equals(current)) throw new ResponseStatusException(CONFLICT, "AUTHORING_PINNED_DEFINITION_UNAVAILABLE");
+        }
+        return authority;
+    }
+
+    private ObjectNode validateResource(AuthoringGoalEntity goal, AuthoringSessionEntity session, boolean live) {
         var authority = decrypt(goal.id, goal.encryptedAuthority);
         PlatformPrincipal principal;
         try { principal = mapper.treeToValue(authority.path("principal"), PlatformPrincipal.class); }
@@ -494,7 +601,7 @@ public class AuthoringGoalService {
             logins.requireCurrent(authority.path("login"), principal);
         }
         as(principal, () -> {
-            var current = resources.load(session.resourceKind, session.resourceId, session.task);
+            var current = resources.permission(session.resourceKind, session.resourceId, session.task);
             if (!session.customerId.equals(current.customerId()) || !authority.path("customerId").asText().equals(current.customerId())
                 || !authority.path("resourceKind").asText().equals(session.resourceKind) || !authority.path("resourceId").asText().equals(session.resourceId)
                 || !authority.path("task").asText().equals(session.task)) throw denied();
@@ -507,10 +614,6 @@ public class AuthoringGoalService {
                 throw new ResponseStatusException(CONFLICT, "AUTHORING_RESOURCE_LIFECYCLE_CHANGED");
             return null;
         });
-        if (live) {
-            var pinned = binding(authority); var current = bindings.resolve(session.task);
-            if (!pinned.equals(current)) throw new ResponseStatusException(CONFLICT, "AUTHORING_PINNED_DEFINITION_UNAVAILABLE");
-        }
         return authority;
     }
     private Pair owned(String sessionId, String goalId) {

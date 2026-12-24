@@ -58,6 +58,19 @@ class AuthoringDraftLockIntegrationTest {
             brain.setActiveDraftId(draftId);
         });
     }
+    @Test void permissionProjectionChecksTheExactLiveDraftAndBrainPair() {
+        var brain = tx.execute(status -> entities.find(DeploymentEntity.class, brainId));
+        assertThat(lock.currentId(brain)).isEqualTo(draftId);
+        var other = new DeploymentEntity();
+        other.setId("dep-" + UUID.randomUUID());
+        other.setActiveDraftId(draftId);
+        assertThatThrownBy(() -> lock.currentId(other)).hasMessageContaining("editable draft changed");
+        brain.setStatus("ARCHIVED");
+        assertThatThrownBy(() -> lock.currentId(brain)).hasMessageContaining("editable draft changed");
+        brain.setStatus("DRAFT");
+        brain.setActiveDraftId(null);
+        assertThatThrownBy(() -> lock.currentId(brain)).hasMessageContaining("editable draft changed");
+    }
     @Test void waitingAssistantRefreshesTheLockedDraftAndPreservesCommittedManualEdits() throws Exception {
         var staleRead = new CountDownLatch(1); var manualLocked = new CountDownLatch(1);
         var assistantWaiting = new CountDownLatch(1); var releaseManual = new CountDownLatch(1);
