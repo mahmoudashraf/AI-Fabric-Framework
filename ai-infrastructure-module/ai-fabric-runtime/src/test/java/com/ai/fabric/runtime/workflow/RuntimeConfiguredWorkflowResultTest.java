@@ -38,6 +38,35 @@ class RuntimeConfiguredWorkflowResultTest {
         assertThat(result.path("stopCode").asText()).isEqualTo("NATIVE_EXECUTION_FAILED");
         assertThat(result.toString()).doesNotContain("private-secret-canary");
     }
+    @Test void interruptedManagerReportsOnlyExecutedWritesAndKeepsProtectedCheckpointIntact() {
+        var journal = mapper.createObjectNode().put("reviewedByManager", false)
+            .put("state", "STOPPED").put("message", "internal-review-instruction");
+        var steps = journal.putArray("steps");
+        steps.addObject().put("write", false).put("effect", "EXECUTED");
+        steps.addObject().put("write", true).put("effect", "REJECTED");
+        var projection = RuntimeConfiguredWorkflowDispatcher.workflowResult(failure("WORKFLOW_CORRECTION_LIMIT",
+            Map.of("workflow", journal)), mapper);
+        assertThat(RuntimeConfiguredWorkflowDispatcher.projectReviewStatus(projection)).isTrue();
+        assertThat(projection.toString()).doesNotContain("internal-review-instruction", "was saved");
+        assertThat(projection.path("stopCode").asText()).isEqualTo("WORKFLOW_CORRECTION_LIMIT");
+        assertThat(journal.path("message").asText()).isEqualTo("internal-review-instruction");
+        steps.addObject().put("write", true).put("effect", "EXECUTED");
+        var paused = journal.deepCopy().put("state", "PAUSED");
+        assertThat(RuntimeConfiguredWorkflowDispatcher.projectReviewStatus(paused)).isTrue();
+        assertThat(paused.path("message").asText()).contains("was saved", "incomplete");
+        assertThat(paused.path("steps")).isEqualTo(steps);
+    }
+
+    @Test void statusProjectionDoesNotReplaceManagerAnswersClarificationsOrLegacyMessages() {
+        var result = mapper.createObjectNode().put("message", "original").put("state", "STOPPED");
+        assertThat(RuntimeConfiguredWorkflowDispatcher.projectReviewStatus(result)).isFalse();
+        for (String state : List.of("COMPLETE","NEEDS_INPUT","CONFIRMATION_REQUIRED","UNSUPPORTED")) {
+            result.put("state", state).put("reviewedByManager", "COMPLETE".equals(state));
+            assertThat(RuntimeConfiguredWorkflowDispatcher.projectReviewStatus(result)).isFalse();
+            assertThat(result.path("message").asText()).isEqualTo("original");
+        }
+    }
+
     @Test void typedClarificationUsesTheModelsOwnQuestionsWhenItsMessageIsAbsent() {
         var workflow = mapper.createObjectNode().put("state", "NEEDS_INPUT");
         workflow.putArray("questions").add("What is the API base URL?");

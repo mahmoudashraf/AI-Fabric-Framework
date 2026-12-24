@@ -136,7 +136,8 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
                 case "CONFIRMATION_REQUIRED" -> OrchestrationResultType.CONFIRMATION_REQUIRED;
                 default -> OrchestrationResultType.ERROR;
             };
-            String message = workflowMessage(result, workflow);
+            String message = projectReviewStatus(workflow) ? workflow.path("message").asText()
+                : workflowMessage(result, workflow);
             var diagnostics = new java.util.LinkedHashMap<String, Object>(result.diagnostics());
             if (budgetScopes != null) budgetScopes.currentProviderDiagnostics().ifPresent(value -> diagnostics.put("providerDiagnostics", value));
             diagnostics.put("workflow", mapper.convertValue(workflow, new TypeReference<Map<String, Object>>() {}));
@@ -521,6 +522,29 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
 
     static Instant persistedDeadline(Instant requested, Instant persisted) {
         return requested.isBefore(persisted) ? requested : persisted;
+    }
+
+    // A stopped manager may leave a correction for the next planner in the protected
+    // checkpoint. Neither that instruction nor a child report is a customer answer.
+    static boolean projectReviewStatus(JsonNode projection) {
+        if (!(projection instanceof com.fasterxml.jackson.databind.node.ObjectNode workflow)
+            || !workflow.path("reviewedByManager").isBoolean() || workflow.path("reviewedByManager").booleanValue()
+            || !workflow.path("message").isTextual()) return false;
+        switch (workflow.path("state").asText()) {
+            case "STOPPED", "FAILED", "PAUSED", "YIELDED", "RUNNING" -> { }
+            default -> { return false; }
+        }
+        boolean saved = false;
+        for (var step : workflow.path("steps")) {
+            if (step.path("write").asBoolean(false) && "EXECUTED".equals(step.path("effect").asText())) {
+                saved = true;
+                break;
+            }
+        }
+        workflow.put("message", saved
+            ? "A change was saved. Final review is incomplete. Check the saved changes before continuing."
+            : "Final review is incomplete. Check the operation status before continuing.");
+        return true;
     }
 
     static String workflowMessage(AIExecutionResult<JsonNode> result, JsonNode workflow) {

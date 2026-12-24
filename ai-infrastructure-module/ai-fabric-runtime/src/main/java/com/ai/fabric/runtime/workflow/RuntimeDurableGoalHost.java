@@ -733,6 +733,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
     private ChatQueryResponse projection(ExecutionSnapshot snapshot, DurableExecutionRecord record, String conversationId) {
         var goal = new LinkedHashMap<String, Object>(); var checkpoint = checkpoint(record);
         var workflow = workflow(snapshot);
+        boolean reviewPending = RuntimeConfiguredWorkflowDispatcher.projectReviewStatus(workflow);
         String state = lifecycle(snapshot.handle().status(), workflow);
         String code = snapshot.handle().status() == ExecutionHandleStatus.EXPIRED ? "GOAL_DEADLINE_EXCEEDED"
             : snapshot.handle().failureReason() == null ? workflow.path("stopCode").asText(null) : snapshot.handle().failureReason();
@@ -770,11 +771,11 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
                 ? current.path("requestRevision").asLong() : root.work().requestRevision());
         } else goal.put("progress", workflow.path("progress"));
         if (snapshot.result() != null) {
-            String answer = output.path("answer").asText(null);
+            String answer = reviewPending ? null : output.path("answer").asText(null);
             if ((answer == null || answer.isBlank()) && "WAITING_FOR_INPUT".equals(state)) answer = message;
             goal.put("answer", answer);
             if (!bundle.applicationTask()) {
-                goal.put("workflow", snapshot.result().diagnostics().get("workflow"));
+                goal.put("workflow", reviewPending ? workflow : snapshot.result().diagnostics().get("workflow"));
                 goal.put("providerDiagnostics", snapshot.result().diagnostics().get("providerDiagnostics"));
             }
         }
