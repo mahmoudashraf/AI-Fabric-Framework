@@ -489,6 +489,8 @@ public class AuthoringDraftOperations {
                     var scoped = changes.apply(snapshot.configuration(), payload,
                         AuthoringTeam.paths(caller.profile(), work.session().resourceKind, snapshot.allowedPaths()), snapshot.catalogue().path("secretReferences"));
                     AuthoringTeam.verifyChanges(caller.profile(), snapshot.configuration(), scoped.candidate());
+                    AuthoringTeam.checkRepeatedSave(caller.profile(), operations, parameterHash,
+                        snapshot.configuration(), scoped.candidate());
                 }
                 saved = resources.save(work.session().resourceKind, work.session().resourceId, work.session().task, payload);
             } else {

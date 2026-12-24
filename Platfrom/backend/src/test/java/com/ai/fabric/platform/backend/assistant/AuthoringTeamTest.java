@@ -225,6 +225,37 @@ class AuthoringTeamTest {
         }
     }
 
+    @Test void onlyARepeatedEffectiveNoOpWithinThisSpecialistIsRefused() throws Exception {
+        var receipts = mapper.readTree("""
+            [{"profile":"models-search","action":"authoring_update_draft","status":"EXECUTED","parameterFingerprint":"same"}]
+            """);
+        var saved = mapper.createObjectNode().put("maxResults", 4);
+        assertThatThrownBy(() -> AuthoringTeam.checkRepeatedSave("models-search", receipts, "same", saved, saved.deepCopy()))
+            .isInstanceOf(AuthoringContractException.class).hasMessageContaining("already saved");
+        AuthoringTeam.checkRepeatedSave("models-search", receipts, "same", saved.deepCopy().put("maxResults", 6), saved);
+        AuthoringTeam.checkRepeatedSave("models-search", receipts, "other", saved, saved);
+        AuthoringTeam.checkRepeatedSave("responses", receipts, "same", saved, saved);
+        AuthoringTeam.checkRepeatedSave("models-search", mapper.createArrayNode(), "same", saved, saved);
+    }
+
+    @Test void managerCanVerifySearchValuesWithoutProviderSecretsOrModelSettings() throws Exception {
+        var draft = mapper.readTree("""
+            {"providerConfig":{"openaiMaxTokens":1234,"knowledgeRetrieval":{
+              "maxResults":4,"maxCandidates":12,"vectorCandidates":12,"mode":"DENSE",
+              "lexicalCandidates":"PRIVATE","reranking":{"enabled":false,"other":"PRIVATE"}}}}
+            """);
+        var diff = mapper.readTree("[{\"path\":\"/providerConfig/knowledgeRetrieval/maxResults\"}]");
+        var receipt = AuthoringTeam.outcome(mapper, "models-search", "SAVED_DRAFT", draft, diff);
+        assertThat(receipt.path("savedSearchSettings")).isEqualTo(mapper.readTree("""
+            {"maxResults":4,"maxCandidates":12,"vectorCandidates":12,"mode":"DENSE","rerankingEnabled":false}
+            """));
+        assertThat(receipt.toString()).doesNotContain("PRIVATE", "1234");
+        assertThat(AuthoringTeam.outcome(mapper, "responses", "SAVED_DRAFT", draft, diff)
+            .has("savedSearchSettings")).isFalse();
+        assertThat(AuthoringTeam.outcome(mapper, "models-search", "CHECKED_NOT_SAVED", draft, diff)
+            .has("savedSearchSettings")).isFalse();
+    }
+
     @Test void compactStateSurvivesWithoutUnrelatedContent() throws Exception {
         var compact = view("responses",null,null);
         assertThat(compact.at("/outcomeView/currentState/answerLength/presetId").asText()).isEqualTo("brief");

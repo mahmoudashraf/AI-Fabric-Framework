@@ -237,6 +237,9 @@ final class AuthoringTeam {
         }
         if ("models-search".equals(profile) && paths.contains("/providerConfig")) {
             String key = generationLimitField(view.path("providerConfig"));
+            evidence.put("searchEdit", "Evidence items for AI is /providerConfig/knowledgeRetrieval/maxResults. "
+                + "Candidate allowances are separate. Set only requested changes. Return after saving; "
+                + "if the current settings already match, report them without writing again.");
             evidence.put("generationLimit", "For the overall generation output token limit SET /providerConfig/"
                 + key + " to the requested positive integer. Omit all settings to preserve. "
                 + "For a requested save use authoring_update_draft directly with returnAfterSuccess:true.");
@@ -326,6 +329,38 @@ final class AuthoringTeam {
         evidence.put("otherPromptsUnchanged", original.equals(persisted));
     }
 
+    // A retry with the same operation ID is handled by the receipt lookup first.
+    // A new step cannot claim a second effect for an already satisfied mutation.
+    static void checkRepeatedSave(String profile, JsonNode receipts, String parameterHash,
+                                  JsonNode current, JsonNode candidate) {
+        if (profile == null || !current.equals(candidate)) return;
+        for (var item : receipts) {
+            if (profile.equals(item.path("profile").textValue())
+                && "EXECUTED".equals(item.path("status").textValue())
+                && "authoring_update_draft".equals(item.path("action").textValue())
+                && parameterHash.equals(item.path("parameterFingerprint").textValue()))
+                throw new AuthoringContractException("DRAFT_ALREADY_SAVED",
+                    "These changes were already saved in this request and still match. No new write was made. "
+                    + "Return to the manager with the existing receipt. Do not repeat the save.");
+        }
+    }
+
+    private static void searchEvidence(ObjectNode result, JsonNode provider) {
+        var search = provider.path("knowledgeRetrieval");
+        if (!search.isObject()) return;
+        var state = result.putObject("savedSearchSettings");
+        for (String name : List.of("maxResults", "maxCandidates", "vectorCandidates", "lexicalCandidates",
+            "maxContextCharacters", "rankConstant"))
+            if (search.path(name).isIntegralNumber()) state.set(name, search.path(name));
+        if (search.path("enabled").isBoolean()) state.set("enabled", search.path("enabled"));
+        if (Set.of("DENSE", "HYBRID", "KEYWORD").contains(search.path("mode").asText("")))
+            state.set("mode", search.path("mode"));
+        if (search.at("/reranking/enabled").isBoolean()) state.set("rerankingEnabled", search.at("/reranking/enabled"));
+        if (state.isEmpty()) result.remove("savedSearchSettings");
+        else result.put("searchCoverage", "Verified settings after save: maxResults is Evidence items for AI, "
+            + "not the candidate limits. Do not reassign or repeat saved settings.");
+    }
+
     private static String generationLimitField(JsonNode provider) {
         return provider.has("generationMaxTokens") || !provider.has("openaiMaxTokens")
             ? "generationMaxTokens" : "openaiMaxTokens";
@@ -343,8 +378,13 @@ final class AuthoringTeam {
             if ("models-search".equals(profile)) {
                 var provider = configuration.path("providerConfig");
                 var field = generationLimitField(provider);
-                for (var change : diff) if (("/providerConfig/" + field).equals(change.path("path").asText())
-                    && provider.path(field).isIntegralNumber()) result.set("generationOutputLimit", provider.path(field));
+                for (var change : diff) {
+                    String path = change.path("path").asText();
+                    if (("/providerConfig/" + field).equals(path) && provider.path(field).isIntegralNumber())
+                        result.set("generationOutputLimit", provider.path(field));
+                    if (path.equals("/providerConfig/knowledgeRetrieval") || path.startsWith("/providerConfig/knowledgeRetrieval/"))
+                        searchEvidence(result, provider);
+                }
             }
         }
         if (diff != null) {
