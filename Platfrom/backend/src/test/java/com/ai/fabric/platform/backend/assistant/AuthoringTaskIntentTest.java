@@ -63,6 +63,17 @@ class AuthoringTaskIntentTest {
         assertThat(AuthoringTaskIntent.resolve("BRAIN_SETUP", request, null, page).query()).isEqualTo(request);
     }
 
+    @Test void responsesUsesTheSummaryAndReceiptWithoutMakingAPreviewOrAReadbackMandatory() {
+        var profiles = new ConfigurationAssistantTemplate(new com.fasterxml.jackson.databind.ObjectMapper())
+            .behavior().at("/workflowAssistance/profiles");
+        var responses = java.util.stream.StreamSupport.stream(profiles.spliterator(), false)
+            .filter(p -> "responses".equals(p.path("id").asText())).findFirst().orElseThrow();
+        assertThat(responses.path("instructions").asText())
+            .contains("/promptConfig/aiBehaviour/{group}/presetId", "returnAfterSuccess:true beside parameters",
+                "authoring_check_candidate instead for preview", "explicitly separate saves", "read detail FULL")
+            .doesNotContain("Before finishing, use authoring_get_work_status");
+    }
+
     @Test void apiGuidanceSeparatesVisitorIdentityFromServiceCredentialsWithoutChangingToolAuthority() {
         var workflow = new ConfigurationAssistantTemplate(new com.fasterxml.jackson.databind.ObjectMapper())
             .behavior().path("workflowAssistance");
