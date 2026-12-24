@@ -210,18 +210,25 @@ final class AuthoringTeam {
             + "To preserve a setting omit it from changes; NEVER set it to a historical selection.");
     }
 
-    static void responseTransitions(ObjectNode evidence, JsonNode before) {
+    static void responseTransitions(ObjectNode evidence, JsonNode before, JsonNode saved) {
         if (!"responses".equals(evidence.path("profile").textValue()) || !evidence.has("currentState")) return;
         var changed = evidence.putObject("changedPresets");
+        var retained = evidence.putObject("preservedPresets");
+        var original = before.path("promptConfig").deepCopy();
+        var persisted = saved.path("promptConfig").deepCopy();
         for (String group : PRESETS) {
-            var from = before.at("/promptConfig/aiBehaviour/" + group + "/presetId");
-            var to = evidence.at("/currentState/" + group + "/presetId");
-            if (!from.equals(to) && (from.isTextual() || to.isTextual()))
-                changed.putObject(group).put("from", from.textValue()).put("to", to.textValue());
+            var from = original.path("aiBehaviour").path(group);
+            var to = persisted.path("aiBehaviour").path(group);
+            if (!from.equals(to)) {
+                changed.putObject(group).put("from", from.path("presetId").textValue())
+                    .put("to", to.path("presetId").textValue());
+            } else if (to.path("presetId").isTextual()) {
+                retained.put(group, to.path("presetId").textValue());
+            }
         }
-        if (!changed.isEmpty()) evidence.put("review", "Each listed preset actually changed. "
-            + "Compare each to the current request, not prior answers. If an unrequested choice changed, "
-            + "delegate its correction using the original from value before claiming completion.");
+        if (original.path("aiBehaviour") instanceof ObjectNode groups) groups.remove(PRESETS);
+        if (persisted.path("aiBehaviour") instanceof ObjectNode groups) groups.remove(PRESETS);
+        evidence.put("otherPromptsUnchanged", original.equals(persisted));
     }
 
     static ObjectNode outcome(ObjectMapper mapper, String profile, String state, JsonNode configuration, JsonNode diff) {

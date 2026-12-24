@@ -519,7 +519,8 @@ public class AuthoringDraftOperations {
                 operation.put("profile", caller.profile()).put("assignment", caller.assignment());
                 var evidence = AuthoringTeam.outcome(mapper, caller.profile(), undoId == null ? "SAVED_DRAFT" : "UNDONE",
                     saved.configuration(), saved.diff());
-                AuthoringTeam.responseTransitions(evidence, work.snapshot().configuration());
+                if ("responses".equals(caller.profile()))
+                    AuthoringTeam.responseTransitions(evidence, changes.project(work.snapshot().configuration()), saved.configuration());
                 operation.set("outcomeView", evidence);
             }
             // The session lock, normal save and encrypted receipt share this transaction.

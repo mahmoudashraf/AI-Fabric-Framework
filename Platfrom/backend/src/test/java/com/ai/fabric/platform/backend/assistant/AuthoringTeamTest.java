@@ -105,13 +105,22 @@ class AuthoringTeamTest {
         var before = snapshot.deepCopy();
         ((ObjectNode) before).withObject("/promptConfig/aiBehaviour/answerBreadth").put("presetId", "grounded");
         var evidence = AuthoringTeam.outcome(mapper, "responses", "SAVED_DRAFT", saved, null);
-        AuthoringTeam.responseTransitions(evidence, before);
+        AuthoringTeam.responseTransitions(evidence, before, saved);
+        assertThat(evidence.at("/preservedPresets/answerLength").asText()).isEqualTo("brief");
+        assertThat(evidence.path("otherPromptsUnchanged").asBoolean()).isTrue();
+        assertThat(evidence.has("review")).isFalse();
         assertThat(evidence.path("changedPresets")).isEqualTo(mapper.readTree("""
             {"answerBreadth":{"from":"grounded","to":"advisory"}}
             """));
         assertThat(evidence.toString()).doesNotContain("NOT_IN_SUMMARY", "NOT_FOR_API");
         var api = AuthoringTeam.outcome(mapper, "api", "SAVED_DRAFT", saved, null);
-        AuthoringTeam.responseTransitions(api, before);
+        saved.withObject("/promptConfig").put("privatePrompt", "Different text");
+        saved.withObject("/promptConfig/aiBehaviour/answerLength").put("instructions", "Different wording");
+        AuthoringTeam.responseTransitions(evidence, before, saved);
+        assertThat(evidence.path("otherPromptsUnchanged").asBoolean()).isFalse();
+        assertThat(evidence.path("preservedPresets").has("answerLength")).isFalse();
+        assertThat(evidence.toString()).doesNotContain("Different text", "Different wording");
+        AuthoringTeam.responseTransitions(api, before, saved);
         assertThat(api.has("changedPresets")).isFalse();
     }
 
