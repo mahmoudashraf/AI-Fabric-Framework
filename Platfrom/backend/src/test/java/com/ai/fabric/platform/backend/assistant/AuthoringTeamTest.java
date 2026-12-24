@@ -126,6 +126,16 @@ class AuthoringTeamTest {
         assertThat(limited.at("/outcomeView/currentState").isMissingNode()).isTrue();
     }
 
+    @Test void managerReceiptsNameTheirLimitedScopeWithoutReadingSiblingConfiguration() throws Exception {
+        var diff = mapper.readTree("[{\"path\":\"/actionsConfig/actions\",\"after\":\"HIDDEN\"}]");
+        var api = AuthoringTeam.outcome(mapper, "api", "SAVED_DRAFT", view("responses", null, "FULL"), diff);
+        assertThat(api.path("receiptScope").asText()).contains("API definitions", "No response");
+        assertThat(api.path("requestCoverage").asText()).contains("Other requested areas");
+        assertThat(api.toString()).doesNotContain("NOT_IN_SUMMARY", "HIDDEN", "presetId");
+        assertThat(api.at("/fields/0").asText()).isEqualTo("/actionsConfig/actions");
+        assertThat(AuthoringTeam.outcome(mapper, "api", "OBSERVED", api, null).has("receiptScope")).isFalse();
+    }
+
     @Test void managerSeesActualPresetChangesNotInstructionsOrUnchangedValues() throws Exception {
         var snapshot = view("responses", null, "FULL").path("configuration");
         ObjectNode saved = snapshot.deepCopy();

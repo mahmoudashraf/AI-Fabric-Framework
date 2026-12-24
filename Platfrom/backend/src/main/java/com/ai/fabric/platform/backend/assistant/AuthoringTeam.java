@@ -274,6 +274,21 @@ final class AuthoringTeam {
         var result = mapper.createObjectNode().put("profile", profile).put("state", state);
         if ("responses".equals(profile) && !"CHECKED_NOT_SAVED".equals(state) && configuration.has("promptConfig"))
             result.set("currentState", presetIds(configuration.at("/promptConfig/aiBehaviour"), mapper));
+        if (diff != null && ("SAVED_DRAFT".equals(state) || "UNDONE".equals(state))) {
+            // The manager sees only the approved outcome view, not the full draft or child observations.
+            result.put("receiptScope", switch (profile) {
+                case "api" -> "API definitions and connections only. No response tone, length, breadth or next-step settings verified here.";
+                case "responses" -> "Response settings only. No APIs, knowledge sources, model or team settings verified here.";
+                case "models-search" -> "Model and search settings only.";
+                case "teams" -> "Specialist and manager settings only.";
+                case "data" -> "Knowledge and data-source settings only.";
+                case "workspace" -> "Workspace and human support settings only.";
+                case "documents" -> "Document preparation only.";
+                default -> "This assignment only.";
+            });
+            result.put("requestCoverage", "Only the listed fields are evidenced by this effect. "
+                + "Other requested areas need their own observations or receipts, even if this assignment is COMPLETE.");
+        }
         if (diff != null) {
             var fields = result.putArray("fields");
             for (var change : diff) if (change.path("path").isTextual() && fields.size() < 30) fields.add(change.path("path").asText());

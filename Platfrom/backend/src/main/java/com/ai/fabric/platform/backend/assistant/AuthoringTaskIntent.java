@@ -68,7 +68,10 @@ final class AuthoringTaskIntent {
         if (sources == 0) return query;
         String selection = "\n\nSelected documentation: " + sources + " source(s), already attached to this turn. "
             + "Delegate documented operations, lookups and endpoints to the API specialist. "
-            + "Delegate other requested changes to their own specialists. "
+            + "For multiple requested areas DELEGATE one at a time. A completed assignment is not the whole request. "
+            + "For example, if both an API and response style are requested, the API receipt alone is partial: "
+            + "delegate outstanding tone, length or response preferences to responses before completing. "
+            + "Never add a task that was not requested or replay a completed edit. "
             + "Use sourceReferences:[] and workReferences:[] for the current selection. "
             + "The assigned specialist gets sourceIds from authoring_get_context, then reads selected content "
             + "with authoring_read_selected_sources. Never ask the user for internal references. "
