@@ -16,11 +16,13 @@ class DeploymentBehaviorCatalogServiceTest {
     void publishedGoalsRequireNativeContinuationAndDelegationCapabilities() {
         var behavior = new com.ai.fabric.platform.backend.assistant.ConfigurationAssistantTemplate(mapper).behavior();
         var requirements = service.releaseRequirements(behavior);
-        assertThat(requirements.capabilities()).contains("configured-workflow-assistance",
+        assertThat(requirements.capabilities()).contains("managed-workflow-team-v1", "configured-workflow-assistance",
             "goal-driven-workflow-assistance", "workflow-goal-profile-delegation-v1");
         assertThat(requirements.endpointClasses()).contains("canonical-goal-work-control");
         assertThat(requirements.migrationIds()).contains("workflow-goal-continuation-v29");
 
+        ((ObjectNode) behavior.at("/workflowAssistance")).remove("managedTeam");
+        assertThat(service.releaseRequirements(behavior).capabilities()).doesNotContain("managed-workflow-team-v1");
         ((ObjectNode) behavior.at("/workflowAssistance/goal")).put("enabled", false);
         var bounded = service.releaseRequirements(behavior);
         assertThat(bounded.capabilities()).contains("configured-workflow-assistance")

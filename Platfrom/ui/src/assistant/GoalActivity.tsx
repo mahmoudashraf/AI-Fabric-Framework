@@ -8,6 +8,7 @@ import { stringifyExactJson } from '../lib/losslessJson'
 import { assistantApi } from './api'
 import { operationPageSize, readOperationPage, uniqueOperations, type OperationPage } from './operationPage'
 import { ProviderDiagnosticsDetails } from './ProviderDiagnosticsDetails'
+import { specialistName } from './TurnDetails'
 import type { AssistantGoal, AssistantOperation } from './types'
 
 export function GoalActivity({ sessionId, goal, initialOperations }: { sessionId: string; goal: AssistantGoal; initialOperations: AssistantOperation[] }) {
@@ -57,7 +58,7 @@ function GoalReceipts({ sessionId, goal, initialOperations, open }: { sessionId:
     {query.isError && <Alert severity="error" sx={{ py: 0, mb: .5, maxHeight: 90, overflowY: 'auto' }}>{query.error instanceof Error ? query.error.message : 'The receipt page could not be loaded.'}</Alert>}
     <Box data-goal-receipts sx={{ height: paginated ? 152 : undefined, maxHeight: 152, overflowY: 'auto', minWidth: 0 }}>
       {operations.map(operation => <Box component="details" data-operation-id={operation.operationId} key={operation.operationId} sx={{ my: .75 }}>
-        <summary>{operation.operationId} &middot; {operation.action === 'authoring_undo_request' ? 'Undone' : 'Saved to draft'}</summary>
+        <summary>{operation.profile && <>{specialistName(operation.profile)} &middot; </>}{operation.operationId} &middot; {operation.action === 'authoring_undo_request' ? 'Undone' : 'Saved to draft'}</summary>
         {operation.protectedBodyErased ? <Typography variant="caption" display="block">Receipt details removed.</Typography> : <Box component="pre" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', m: 0, fontSize: 11 }}>{stringifyExactJson({ receipt: operation.receipt, diff: operation.diff, findings: operation.findings }, 2)}</Box>}
       </Box>)}
     </Box>

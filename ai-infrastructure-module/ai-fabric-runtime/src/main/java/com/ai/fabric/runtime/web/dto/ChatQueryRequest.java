@@ -33,7 +33,15 @@ public class ChatQueryRequest {
     public record ConfigurationWork(String sessionId, String turnId, String task, String profileId,
                                     String releaseId, String bundleHash, boolean previewOnly, int maxCorrections,
                                     boolean goalMode, String authorityReference, String goalId, java.time.Instant authorityDeadline,
-                                    long requestRevision, long cancellationEpoch, int segment) {
+                                    long requestRevision, long cancellationEpoch, int segment,
+                                    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL) String editorHint) {
+        public ConfigurationWork(String sessionId, String turnId, String task, String profileId,
+            String releaseId, String bundleHash, boolean previewOnly, int maxCorrections, boolean goalMode,
+            String authorityReference, String goalId, java.time.Instant authorityDeadline, long requestRevision,
+            long cancellationEpoch, int segment) {
+            this(sessionId, turnId, task, profileId, releaseId, bundleHash, previewOnly, maxCorrections,
+                goalMode, authorityReference, goalId, authorityDeadline, requestRevision, cancellationEpoch, segment, null);
+        }
         public ConfigurationWork(String sessionId, String turnId, String task, String profileId,
             String releaseId, String bundleHash, boolean previewOnly, int maxCorrections) {
             this(sessionId, turnId, task, profileId, releaseId, bundleHash, previewOnly, maxCorrections,
@@ -41,7 +49,7 @@ public class ChatQueryRequest {
         }
         public ConfigurationWork renewed(long revision, long epoch, int nextSegment, java.time.Instant deadline) {
             return new ConfigurationWork(sessionId, turnId, task, profileId, releaseId, bundleHash, previewOnly,
-                maxCorrections, goalMode, authorityReference, goalId, deadline, revision, epoch, nextSegment);
+                maxCorrections, goalMode, authorityReference, goalId, deadline, revision, epoch, nextSegment, editorHint);
         }
     }
 

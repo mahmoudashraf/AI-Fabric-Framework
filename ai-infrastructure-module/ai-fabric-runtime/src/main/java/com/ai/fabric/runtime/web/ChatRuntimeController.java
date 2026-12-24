@@ -301,8 +301,7 @@ public class ChatRuntimeController {
             persistenceMode
         );
         if (controlledTurn != null) {
-            context.setOrchestrationTurnGuard(controlledTurn.guard());
-            context.setApprovedConversationSnapshot(controlledTurn.conversationSnapshot());
+            requiredConversationHandoverService().installGuard(context, controlledTurn);
         }
         long contextBuildDurationMs = System.currentTimeMillis() - contextBuildStartTime;
         TurnPermit retirementPermit = targetRetirementService == null ? null : targetRetirementService.beginTurn(

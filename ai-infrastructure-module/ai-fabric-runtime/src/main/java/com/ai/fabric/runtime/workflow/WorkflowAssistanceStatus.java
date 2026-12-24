@@ -93,6 +93,13 @@ public class WorkflowAssistanceStatus implements HealthIndicator {
             return java.util.Collections.unmodifiableMap(result);
         }
         boolean ready = registry != null && platform.enabled();
+        if (bundle.managed()) {
+            result.put("managedTeam", content.path("managedTeam"));
+            try {
+                if (ready) for (var binding : content.path("taskBindings"))
+                    bundle.authoringTeam(binding.path("task").asText(), registry);
+            } catch (RuntimeException incompatible) { ready = false; }
+        }
         boolean publishedGoal = false;
         for (var profile : bundle.profiles().values()) {
             var definition = registry == null ? null : registry.find(profile.specialist()).orElse(null);

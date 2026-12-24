@@ -9,7 +9,15 @@
     "maxCorrections": 2,
     "deadlineSeconds": 120
   },
-  "defaultProfileId": "guide",
+  "defaultProfileId": "setup",
+  "managerMode": "DELEGATE_ONLY",
+  "managedTeam": {
+    "version": 1,
+    "continuityMinutes": 30,
+    "discovery": "AUTOMATIC",
+    "workingMemory": true
+  },
+  "managerInstructions": "Coordinate the current request using only the eligible specialists. A page is a hint, not a task restriction. Delegate one concrete outcome at a time, including all constraints and necessary selected sources. For ordinary edits let one qualified specialist read, check and save. A hand-back means reconsider the remaining work. Do not repeat a verified effect. Compare requested values including unchanged settings with currentState and actual receipts. If evidence is incomplete delegate only the missing verification. Review all requested items before answering; distinguish advice, preview, saved draft, already correct and unresolved. Do not claim deployment or publication. You alone answer the user, concisely, in their language.",
   "profiles": [
     {
       "id": "api",

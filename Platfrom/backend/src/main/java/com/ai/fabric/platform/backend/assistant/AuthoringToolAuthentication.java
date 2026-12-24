@@ -44,11 +44,15 @@ public class AuthoringToolAuthentication {
         try { if (!Instant.parse(single(headers, "X-AIFABRIC-AUTH-EXPIRES-AT")).isAfter(Instant.now())) throw denied(); }
         catch (java.time.format.DateTimeParseException invalid) { throw denied(); }
         String goalId = headers.containsKey("X-LOOMAI-AUTHORING-GOAL-ID") ? single(headers, "X-LOOMAI-AUTHORING-GOAL-ID") : null;
+        String profile = headers.containsKey("X-LOOMAI-AUTHORING-PROFILE") ? single(headers, "X-LOOMAI-AUTHORING-PROFILE") : null;
+        if (profile != null && (!profile.matches("[a-z][a-z0-9-]{0,47}") || !member(headers, "X-AIFABRIC-AUTH-SCOPES", "specialist:workflow-" + profile + "@1"))) throw denied();
         return new AuthoringDraftOperations.Caller(sessionId, turnId, properties.getDeploymentId(), single(headers, RELEASE_HEADER), action,
             member(headers, "X-AIFABRIC-AUTH-SCOPES", "action:authoring_read_selected_sources"), goalId,
             goalId == null ? 0 : number(headers, "X-LOOMAI-AUTHORING-REQUEST-REVISION"),
             goalId == null ? 0 : number(headers, "X-LOOMAI-AUTHORING-CANCELLATION-EPOCH"),
-            goalId == null ? 0 : Math.toIntExact(number(headers, "X-LOOMAI-AUTHORING-SEGMENT")));
+            goalId == null ? 0 : Math.toIntExact(number(headers, "X-LOOMAI-AUTHORING-SEGMENT")), profile,
+            profile == null ? null : single(headers, "X-LOOMAI-AUTHORING-ASSIGNMENT"),
+            profile == null ? null : single(headers, "X-LOOMAI-AUTHORING-OPERATION"));
     }
     // Only the trusted recovery client sets this header; never use a planner argument.
     String recoveryAction(HttpHeaders headers) {

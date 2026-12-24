@@ -132,6 +132,15 @@ public final class AuthoringPlatformClient {
                 .timeout(remaining).header("Content-Type", "application/json").header("Accept", "application/json")
                 .header("X-LOOMAI-AUTHORING-SERVICE-KEY", key).header("X-LOOMAI-AUTHORING-RELEASE-ID", releaseId);
             if (recoveryAction != null) request.header("X-LOOMAI-AUTHORING-RESOLVE-WRITE", recoveryAction);
+            var child = context.orchestrationContext() == null ? null : context.orchestrationContext().getWorkflowAssignment();
+            if (child != null) {
+                var operation = context.orchestrationContext().getWorkflowOperationId();
+                if (operation == null || WRITES.contains(action) && !operation.equals(parameters.get("operationId")))
+                    throw new SecurityException("AUTHORING_ASSIGNMENT_OPERATION_DENIED");
+                request.header("X-LOOMAI-AUTHORING-PROFILE", child.task().profileId())
+                    .header("X-LOOMAI-AUTHORING-ASSIGNMENT", child.operationId())
+                    .header("X-LOOMAI-AUTHORING-OPERATION", operation);
+            }
             Map<String, String> headers = new java.util.LinkedHashMap<>();
             headers.put("SUBJECT-ID", auth.getSubjectId()); headers.put("SUBJECT-TYPE", auth.getSubjectType());
             headers.put("MODE", auth.getAuthMode()); headers.put("CALLER-TYPE", auth.getCallerType());

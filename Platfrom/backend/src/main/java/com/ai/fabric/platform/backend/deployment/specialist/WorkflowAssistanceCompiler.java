@@ -41,19 +41,33 @@ public final class WorkflowAssistanceCompiler {
         if (config.isMissingNode() || config.isNull()) return;
         require(config.isObject() && config.path("enabled").isBoolean(), "Workflow assistance needs an explicit enabled flag.");
         only(config, "enabled", "profiles", "taskBindings", "defaultProfileId", "policy", "goal", "compiled", "contentHash",
-            "entryPoint", "managerMode", "worker");
+            "entryPoint", "managerMode", "worker", "managedTeam");
         if (ExternalWorkerBinding.ENTRY_POINT.equals(config.path("entryPoint").textValue())) {
             ExternalWorkerBinding.validate(config);
         } else {
             require(!config.has("worker"), "A worker binding requires the external worker entry point.");
         }
         if (!enabled(behavior)) return;
+        boolean managed = config.has("managedTeam");
+        if (managed) {
+            var options = config.path("managedTeam");
+            only(options, "version", "continuityMinutes", "discovery", "workingMemory");
+            number(options, "version", 1, 1);
+            number(options, "continuityMinutes", 0, 60);
+            require(goalEnabled(behavior) && !ExternalWorkerBinding.enabled(behavior)
+                && "DELEGATE_ONLY".equals(config.path("managerMode").asText())
+                && options.path("workingMemory").isBoolean()
+                && List.of("AUTOMATIC", "FULL").contains(options.path("discovery").asText()),
+                "Managed teams require a delegation-only manager, a supported discovery mode and a goal policy.");
+            require(config.at("/policy/maxModelCalls").asInt() >= 3,
+                "Allow calls for manager selection, specialist work and manager review.");
+        }
         if (businessChat(behavior)) {
             require("DELEGATE_ONLY".equals(config.path("managerMode").asText()) && config.path("taskBindings").isArray()
                 && config.path("taskBindings").isEmpty(), "A conversation manager delegates only and cannot bind authoring tasks.");
             require(goalEnabled(behavior), "A conversation team requires autonomous execution.");
         } else if (!ExternalWorkerBinding.enabled(behavior)) {
-            require(!config.has("managerMode") && !config.has("entryPoint"), "Unknown workflow entry point.");
+            require((managed || !config.has("managerMode")) && !config.has("entryPoint"), "Unknown workflow entry point.");
         }
         require("CONVERSATIONAL".equals(behavior.path("type").asText()), "Interactive workflow assistance requires Conversational behavior.");
         var policy = config.path("policy");
@@ -94,7 +108,7 @@ public final class WorkflowAssistanceCompiler {
             var delegates = profile.has("delegatedProfiles") ? strings(profile.path("delegatedProfiles")) : List.<String>of();
             if (!autonomous) continue;
             var rootReads = strings(profile.path("readActions")); var rootWrites = strings(profile.path("writeActions"));
-            if (businessChat(behavior)) {
+            if (businessChat(behavior) || managed) {
                 boolean manager = profile.path("id").equals(config.path("defaultProfileId"));
                 require(manager ? delegates.size() == ids.size() - 1 && !delegates.isEmpty()
                     && rootReads.isEmpty() && rootWrites.isEmpty()
@@ -104,7 +118,7 @@ public final class WorkflowAssistanceCompiler {
             for (var target : delegates) {
                 require(ids.contains(target) && !target.equals(profile.path("id").asText()), "Select an existing different delegated profile.");
                 var child = findProfile(profiles, target);
-                require(businessChat(behavior) || rootReads.containsAll(strings(child.path("readActions"))) && rootWrites.containsAll(strings(child.path("writeActions"))),
+                require(managed || businessChat(behavior) || rootReads.containsAll(strings(child.path("readActions"))) && rootWrites.containsAll(strings(child.path("writeActions"))),
                     "A delegated profile cannot widen its goal owner's action authority.");
             }
         }
@@ -138,6 +152,10 @@ public final class WorkflowAssistanceCompiler {
         var config = result.path(FIELD);
         var bundle = mapper.createObjectNode().put("contractVersion", CONTRACT);
         boolean external = ExternalWorkerBinding.enabled(behavior);
+        if (config.has("managedTeam")) {
+            bundle.put("managerMode", "DELEGATE_ONLY");
+            bundle.set("managedTeam", config.path("managedTeam").deepCopy());
+        }
         if (external) {
             bundle.put("entryPoint", ExternalWorkerBinding.ENTRY_POINT);
             bundle.set("worker", config.path("worker").deepCopy());
@@ -179,7 +197,7 @@ public final class WorkflowAssistanceCompiler {
         for (var profile : config.path("profiles")) {
             String id = profile.path("id").asText(); String name = "workflow-" + id;
             var reads = strings(profile.path("readActions")); var writes = strings(profile.path("writeActions"));
-            if (businessChat(behavior) && id.equals(config.path("defaultProfileId").asText())) {
+            if ((businessChat(behavior) || config.has("managedTeam")) && id.equals(config.path("defaultProfileId").asText())) {
                 var readCeiling = new LinkedHashSet<String>(); var writeCeiling = new LinkedHashSet<String>();
                 for (var child : config.path("profiles")) {
                     readCeiling.addAll(strings(child.path("readActions")));
@@ -239,7 +257,7 @@ public final class WorkflowAssistanceCompiler {
             resources.add(specialist);
             var entry = catalogue.addObject().put("id", id).put("name", profile.path("name").asText())
                 .put("specialistRef", name + "@1");
-            if (businessChat(behavior)) entry.put("purpose", profile.path("purpose").asText());
+            if (businessChat(behavior) || config.has("managedTeam")) entry.put("purpose", profile.path("purpose").asText());
             entry.set("allowedActions", mapper.valueToTree(visible));
             entry.set("delegatedProfiles", mapper.valueToTree(delegates));
             var scopes = new LinkedHashSet<String>(); scopes.add("specialist:" + name + "@1");

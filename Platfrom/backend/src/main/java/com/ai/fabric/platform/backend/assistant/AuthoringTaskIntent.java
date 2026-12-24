@@ -46,7 +46,9 @@ final class AuthoringTaskIntent {
         try { section = Section.valueOf(context == null ? task : context.section()); }
         catch (IllegalArgumentException | NullPointerException invalid) { throw bad("Unsupported assistant editor section."); }
         // This is an execution identity check, not validation of the model's semantic decision.
-        if (!section.task.equals(task)) throw bad("The assistant editor section does not match this task.");
+        if (!section.task.equals(task) && !("BRAIN_SETUP".equals(task)
+            && List.of("ACTIONS", "CONNECTIONS", "KNOWLEDGE", "BEHAVIOUR", "MODELS", "SEARCH",
+                "HUMAN_SUPPORT", "SPECIALISTS").contains(section.task))) throw bad("The assistant editor section does not match this task.");
         var ids = context == null || context.selectedDefinitionIds() == null ? List.<String>of() : context.selectedDefinitionIds();
         if (ids.size() > 16 || ids.stream().anyMatch(id -> id == null || id.isBlank() || id.length() > 256))
             throw bad("Select at most sixteen editor definitions with bounded identifiers.");
@@ -55,6 +57,12 @@ final class AuthoringTaskIntent {
                 : query + "\n\nCurrent editor task:\n" + section.intent + " for this resource."
             : query;
         return new Resolved(resolved, command, new EditorContext(section.name(), List.copyOf(ids)));
+    }
+
+    static String hint(com.fasterxml.jackson.databind.JsonNode turn) {
+        var section = turn.at("/editorContext/section").textValue();
+        if (section == null) return null;
+        return ("PREPARE".equals(turn.path("command").textValue()) ? "PREPARE:" : "PAGE:") + Section.valueOf(section).task;
     }
 
     private static ResponseStatusException bad(String message) {

@@ -58,6 +58,10 @@ class WorkflowAssistanceCompilerTest {
         var config = published.path("workflowAssistance");
         compiler.verifyCompiled(config.path("compiled"), config.path("contentHash").asText());
         assertThat(config.path("compiled").path("profiles")).hasSize(9);
+        assertThat(config.at("/compiled/managedTeam/version").asInt()).isEqualTo(1);
+        assertThat(config.at("/compiled/defaultProfileId").asText()).isEqualTo("setup");
+        assertThat(config.at("/compiled/managerMode").asText()).isEqualTo("DELEGATE_ONLY");
+        for (var entry : config.at("/compiled/profiles")) assertThat(entry.path("purpose").asText()).isNotBlank();
         assertThat(config.path("compiled").path("taskBindings")).hasSize(13);
         for (var resource : config.path("compiled").path("resources")) {
             if (!"Specialist".equals(resource.path("kind").asText())) continue;
@@ -81,11 +85,16 @@ class WorkflowAssistanceCompilerTest {
     }
     @Test void everyWorkerTreatsAReceiptAsOneStepRatherThanTheWholeRequestedOutcome() {
         var config = template.behavior().path("workflowAssistance");
-        for (var profile : config.path("profiles"))
+        for (var profile : config.path("profiles")) {
+            if ("setup".equals(profile.path("id").asText())) {
+                assertThat(profile.path("instructions").asText()).contains("Do not repeat a verified effect", "Review all requested items");
+                continue;
+            }
             assertThat(profile.path("instructions").asText()).contains("Continue remaining authorized draft steps",
                 "A receipt completes its own step, not necessarily the whole request",
                 "Preserve user-requested intermediate saves and readbacks as separate tool operations",
                 "use authoring_get_work_status to inspect the actual operation receipts");
+        }
         var api = java.util.stream.StreamSupport.stream(config.path("profiles").spliterator(), false)
             .filter(profile -> "api".equals(profile.path("id").asText())).findFirst().orElseThrow();
         assertThat(api.path("instructions").asText()).contains("not a stopping rule for multi-step requests",
@@ -151,7 +160,7 @@ class WorkflowAssistanceCompilerTest {
         assertThat(WorkflowAssistanceCompiler.goalEnabled(behavior)).isFalse();
     }
     @Test void disablingGoalsPreservesConfiguredDelegationWithoutGrantingItToBoundedExecution() {
-        var behavior = template.behavior();
+        var behavior = legacyTeam();
         profile((ObjectNode) behavior.path("workflowAssistance"), "setup").put("instructions", "x".repeat(8000));
         ((ObjectNode) behavior.at("/workflowAssistance/goal")).put("enabled", false);
         ((ObjectNode) behavior.at("/workflowAssistance/policy")).put("maxActionSteps", 64).put("maxWriteSteps", 32)
@@ -203,8 +212,17 @@ class WorkflowAssistanceCompilerTest {
         assertThat(4 * ((WorkflowAssistanceCompiler.MAX_BYTES + 2) / 3)
             + "LOOMAI_WORKFLOW_ASSISTANCE_BUNDLE_BASE64=".length() + 1).isLessThan(131072);
     }
+    private ObjectNode legacyTeam() {
+        var result = template.behavior();
+        var config = (ObjectNode) result.path("workflowAssistance");
+        config.remove(java.util.List.of("managedTeam", "managerMode"));
+        config.put("defaultProfileId", "guide");
+        for (var key : java.util.List.of("readActions", "writeActions"))
+            profile(config, "setup").set(key, profile(config, "api").path(key).deepCopy());
+        return result;
+    }
     private ObjectNode boundedBehavior() {
-        var result = template.behavior(); var config = (ObjectNode) result.path("workflowAssistance");
+        var result = legacyTeam(); var config = (ObjectNode) result.path("workflowAssistance");
         config.remove("goal"); ((ObjectNode) config.path("policy")).put("maxCorrections", 2);
         config.path("profiles").forEach(p -> ((ObjectNode) p).remove("delegatedProfiles"));
         return result;

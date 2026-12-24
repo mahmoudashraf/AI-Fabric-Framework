@@ -67,6 +67,9 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
         return true;
     }
     private final ThreadLocal<Invocation> current = new ThreadLocal<>();
+    private ai.fabric.chat.control.ConversationControlGateway conversations;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void setConversations(ai.fabric.chat.control.ConversationControlGateway gateway) { conversations = gateway; }
     private com.ai.fabric.runtime.budget.RuntimeBudgetTurnScopes budgetScopes;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setBudgetScopes(com.ai.fabric.runtime.budget.RuntimeBudgetTurnScopes scopes) { budgetScopes = scopes; }
@@ -264,7 +267,27 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
             metadata.put("authoringCancellationEpoch", invocation.work().cancellationEpoch()); metadata.put("authoringSegment", invocation.work().segment());
         }
         context.setMetadata(metadata);
+        var team = bundle.managed() ? bundle.authoringTeam(invocation.work().task(), required(registries)) : null;
+        var continuity = team == null || conversations == null ? null : new ai.fabric.chat.control.ConversationWorkflowContinuity(
+            conversations, invocation.turn().lease(), clock, record.createdAt(),
+            security.canonicalHash(List.of(invocation.work().sessionId(), invocation.work().releaseId(),
+                invocation.work().task(), invocation.turn().scope(), invocation.work().previewOnly())), invocation.work().turnId());
         var authority = new WorkflowWriteBinding() {
+            public java.util.Optional<ConversationTeam> conversationTeam() { return java.util.Optional.ofNullable(team); }
+            public java.util.Optional<WorkflowContinuity> continuity() { return java.util.Optional.ofNullable(continuity); }
+            public String requestRevision() { return Long.toString(invocation.work().requestRevision()); }
+            public Map<String, Object> managerEvidence(WorkflowCheckpoint.Step step) {
+                return outcomeView(step);
+            }
+            public Map<String, Object> memoryEvidence(WorkflowCheckpoint.Step step) {
+                var outcome = outcomeView(step);
+                return outcome.isEmpty() ? Map.of() : outcome;
+            }
+            private Map<String, Object> outcomeView(WorkflowCheckpoint.Step step) {
+                if (step.observation().get("result") instanceof Map<?, ?> data && data.get("outcomeView") instanceof Map<?, ?> view)
+                    return mapper.convertValue(view, new TypeReference<Map<String, Object>>() {});
+                return Map.of();
+            }
             public boolean requiresWriteBinding() { return bundle.applicationTask(); }
 
             public Permit authorizeWrite(String action, String operation, String connectorUrl, boolean lookup, String parameters) {
@@ -294,15 +317,28 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
             }
 
             public boolean resumeGoal() { return invocation.goal() != null && invocation.goal().resumeRequested(); }
+            private String editorProfile() {
+                String id = bundle.editorProfile(invocation.work().editorHint());
+                return team != null && id != null && delegatedProfiles().stream().anyMatch(p -> p.profileId().equals(id)) ? id : null;
+            }
+            public java.util.Optional<WorkflowDelegation> initialDelegation() {
+                String id = editorProfile();
+                if (id == null || !invocation.work().editorHint().startsWith("PREPARE:")) return java.util.Optional.empty();
+                return java.util.Optional.of(new WorkflowDelegation(id, "Prepare the selected editor task using the current request and sources. Hand back other work.", List.of(), List.of()));
+            }
             public Map<String, Object> directiveContext() {
-                if (invocation.goal() == null) return Map.of();
+                var hint = editorProfile();
+                if (invocation.goal() == null) return hint == null ? Map.of() : Map.of("editorHintOnly", hint);
                 var last = platform.enabled() && !invocation.work().previewOnly()
                     ? store.find(workId).filter(c -> !c.steps().isEmpty()).map(c -> c.steps().getLast()).orElse(null)
                     : null;
-                return plannerDirective(invocation.work().requestRevision(),
-                    invocation.host().getMetadata().get("authoringGoalDirective"), last);
+                var data = new java.util.LinkedHashMap<>(plannerDirective(invocation.work().requestRevision(),
+                    invocation.host().getMetadata().get("authoringGoalDirective"), last));
+                if (hint != null) data.put("editorHintOnly", hint);
+                return data;
             }
             public List<WorkflowDelegationProfile> delegatedProfiles() {
+                if (team != null) return team.members().stream().map(ConversationTeam.Member::profile).toList();
                 return invocation.goal() == null ? List.of() : bundle.delegationProfiles(invocation.profile().id(), registryForDelegation());
             }
             private SpecialistRegistry registryForDelegation() { return required(registries); }
@@ -312,7 +348,8 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
                     throw new SecurityException("WORKFLOW_DELEGATION_PROFILE_DENIED");
                 var selected = bundle.byId(delegation.profileId());
                 if (!request.trustedExecutionContext().grantedScopes().containsAll(selected.requiredScopes())
-                    || !new java.util.HashSet<>(List.of(workId, invocation.work().turnId(), invocation.work().goalId())).containsAll(delegation.workReferences()))
+                    || !java.util.stream.Stream.of(workId, invocation.work().turnId(), invocation.work().goalId())
+                        .filter(Objects::nonNull).collect(java.util.stream.Collectors.toSet()).containsAll(delegation.workReferences()))
                     throw new SecurityException("WORKFLOW_DELEGATION_AUTHORITY_DENIED");
                 Object sources = invocation.host().getMetadata().get("authoringSourceVersions");
                 var pins = mapper.valueToTree(sources);
@@ -352,7 +389,7 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
             public BoundedWorkflowRunner.CompletionFinding validateCompletion(WorkflowCheckpoint checkpoint) {
                 if (bundle.applicationTask()) return null;
                 var save = AuthoringCompletionContract.validate(checkpoint, mapper);
-                if (save != null || invocation.goal() == null) return save;
+                if (save != null || invocation.goal() == null && team == null) return save;
                 verify(root);
                 var status = status(Map.of("limit", 1));
                 return AuthoringCompletionContract.coverage(status.path("result"), invocation.work().previewOnly());

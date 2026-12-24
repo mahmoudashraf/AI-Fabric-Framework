@@ -140,6 +140,11 @@ public class RuntimeConversationHandoverService {
             ? turn.guard()
             : new ConversationTurnLeaseGuard(controlGateway, turn.lease()));
         context.setApprovedConversationSnapshot(turn.conversationSnapshot());
+        if (turn.conversationSnapshot() != null && org.springframework.util.StringUtils.hasText(context.getSessionId())) {
+            var binding = deterministicId("workflow", turn.scope(), context.getSessionId());
+            context.setWorkflowContinuity(new ai.fabric.chat.control.ConversationWorkflowContinuity(
+                controlGateway, turn.lease(), clock, turn.lease().acquiredAt(), binding, turn.conversationSnapshot().interactionTurnId()));
+        }
     }
 
     private ApprovedConversationSnapshot approvedSnapshot(

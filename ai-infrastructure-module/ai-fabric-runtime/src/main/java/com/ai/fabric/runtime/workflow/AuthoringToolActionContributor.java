@@ -32,6 +32,9 @@ public final class AuthoringToolActionContributor implements AIActionRegistryCon
             var schemas = new java.util.LinkedHashMap<String, AIActionParamSchema>();
             var required = new java.util.LinkedHashSet<String>();
             if ("authoring_get_context".equals(name)) {
+                schemas.put("areas", strings("areas"));
+                schemas.put("detail", AIActionParamSchema.builder().name("detail").type(AIActionParamType.STRING)
+                    .description("SUMMARY (default) or FULL within this assignment. Omit areas for all assigned settings.").build());
                 for (String field : List.of("actionNames", "routeNames")) schemas.put(field, strings(field));
             }
             if ("authoring_read_selected_sources".equals(name)) {
@@ -98,7 +101,7 @@ public final class AuthoringToolActionContributor implements AIActionRegistryCon
     }
     private String description(String name) {
         return switch (name) {
-            case "authoring_get_context" -> "Read the current owned draft, allowed fields, supported schemas, safe credential references and selected editor/request context. This is not a permission to publish or provision.";
+            case "authoring_get_context" -> "Read scoped current settings and contracts. Omit areas by default; optionally narrow to assigned actions, connections, responses, knowledge, teams, support or models. Use actionNames or routeNames for specific definitions.";
             case "authoring_read_selected_sources" -> "Read only the documentation explicitly selected for this request, narrowed to the selected formal API operations when applicable.";
             case "authoring_check_candidate" -> "Validate proposed field changes without saving. Observe typed findings and correct the candidate if the remaining correction allowance permits.";
             case "authoring_get_work_status" -> "Read actual operation receipts for this exact request. Reconcile an uncertain write before considering further changes.";

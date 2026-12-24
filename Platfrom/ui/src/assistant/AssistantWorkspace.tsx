@@ -25,7 +25,7 @@ import { autonomousAvailability, defaultExecutionMode, goalOpen, goalStatus, sav
 import { operation, scopeIdentity } from './scope'
 import { useAssistant, type AssistantController } from './useAssistant'
 import type { AssistantExecutionMode, AssistantScope, AssistantSession, AssistantTurn, ValidationFeedbackPolicy } from './types'
-import { ChangeSummary, ValidationOutcome } from './TurnDetails'
+import { AssignmentProgress, ChangeSummary, ValidationOutcome } from './TurnDetails'
 import { turnStatusLabel, validationSummary } from './turnPresentation'
 import { feedbackCeiling, feedbackPolicy, feedbackProgress, feedbackReason } from './validationFeedback'
 import { assistantPage, editorContext, userTurnText } from './pagePresentation'
@@ -182,8 +182,9 @@ export function AssistantPanel({ controller: c, inputs, scope: pageScope, onClos
 }) {
   const { query, setQuery, preview, setPreview, explain, setExplain, sourceIds, setSourceIds, operationIds, setOperationIds, feedbackPreference, setFeedbackPreference } = inputs
   const { optionsOpen, setOptionsOpen, prepareOpen, setPrepareOpen, executionPreference, setExecutionPreference } = inputs
-  const scope = c.session && (c.session.goal || c.awaitingGoal) ? sessionScope(c.session) : pageScope
-  const pinnedElsewhere = scopeIdentity(scope) !== scopeIdentity(pageScope)
+  const sameDraft = c.session?.task === 'BRAIN_SETUP' && c.session.resourceKind === pageScope.resourceKind && c.session.resourceId === pageScope.resourceId
+  const scope = c.session && (goalOpen(c.session.goal) || c.awaitingGoal) ? sessionScope(c.session) : pageScope
+  const pinnedElsewhere = !sameDraft && scopeIdentity(scope) !== scopeIdentity(pageScope)
   const context = editorContext(scope), page = assistantPage(scope)
   const guideOnly = !pinnedElsewhere && requestedGuideOnly || scope.task === 'KIT' || context.section === 'ACTION_REVIEWS'
   const hasTurns = Boolean(c.session?.turns.length), showPreparation = !hasTurns || prepareOpen
@@ -252,6 +253,8 @@ export function AssistantPanel({ controller: c, inputs, scope: pageScope, onClos
       <Tooltip title="Session options"><IconButton size="small" aria-label="Assistant session options" aria-expanded={sessionOptions} onClick={() => setSessionOptions(!sessionOptions)}><MoreHorizRounded fontSize="small" /></IconButton></Tooltip>
       <Tooltip title="Close assistant"><IconButton size="small" aria-label="Close assistant" onClick={onClose}><CloseOutlined fontSize="small" /></IconButton></Tooltip>
     </Stack>
+    {c.session?.task === 'BRAIN_SETUP' && c.status.data?.managedTeam &&
+      <Typography variant="caption" color="text.secondary">Whole Brain draft &middot; {page.title}</Typography>}
     {sessionOptions && <Box component="section" aria-label="Assistant session settings" sx={{ mt: 1, p: 1, bgcolor: 'action.hover', borderRadius: 1, flexShrink: 0, maxHeight: 140, overflow: 'auto' }}>
       <Stack direction="row" gap={1} alignItems="center">
         <Button size="small" startIcon={<RefreshOutlined />} aria-label="Refresh assistant session" disabled={c.pending} onClick={() => { void c.status.refetch(); void c.refresh() }}>Refresh</Button>
@@ -342,7 +345,8 @@ function TurnView({ turn, controller: c, readOnly, editorBusy, reviewHref, onRev
   return <>
     <Stack direction="row" gap={1} alignItems="center" sx={{ mb: .75, flexWrap: 'wrap' }}><AutoAwesomeOutlined sx={{ fontSize: 15, color: 'primary.main' }} /><Typography variant="caption" color="text.secondary">Assistant</Typography><Chip data-assistant-turn-status={turn.status} size="small" variant="outlined" color={turn.status === 'SAVED' ? validation.outcome === 'attention' ? 'warning' : 'default' : ['FAILED', 'INVALID'].includes(turn.status) ? 'error' : 'default'} label={autonomousTurn && c.session?.goal && turn.status !== 'UNDONE' ? goalStatus(c.session.goal) : turnStatusLabel(turn.status)} sx={{ maxWidth: '100%', height: 'auto', minHeight: 24, '& .MuiChip-label': { whiteSpace: 'normal', py: .25, overflowWrap: 'anywhere' } }} /></Stack>
     <ValidationOutcome turn={turn} />
-    {turn.workflow?.selection && <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: .75 }}>
+    <AssignmentProgress team={turn.workflow} active={turn.status === 'RUNNING'} />
+    {turn.workflow?.selection && !turn.workflow.assignments && <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: .75 }}>
       {turn.workflow.selection.name}
     </Typography>}
     {progress && <Typography role="status" variant="caption" sx={{ display: 'block', mb: .75 }}>{progress}</Typography>}

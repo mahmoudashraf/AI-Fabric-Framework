@@ -629,6 +629,8 @@ public class DeploymentBehaviorCatalogService {
                 }
                 endpointClasses.add("external-worker-control");
             }
+            if (behaviorConfig.at("/workflowAssistance/managedTeam").isObject())
+                capabilities.add("managed-workflow-team-v1");
             if (com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.businessChat(behaviorConfig))
                 capabilities.add(com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.TEAM_CAPABILITY);
             if (com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.extendedBundleRequired(behaviorConfig))

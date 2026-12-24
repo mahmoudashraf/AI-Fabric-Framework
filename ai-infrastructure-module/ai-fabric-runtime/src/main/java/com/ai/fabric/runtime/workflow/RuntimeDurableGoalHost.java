@@ -751,6 +751,17 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
             : questions.isEmpty() ? "RESUME_AFTER_REMEDIATION" : "ANSWER_AND_RESUME" : "VIEW_RESULT");
         goal.put("segment", checkpoint.path("goal").path("segmentNumber").asInt(1));
         goal.put("usage", checkpoint.path("usage")); goal.put("nextEligibleAt", record.nextEligibleAt());
+        if (bundle.managed()) {
+            var assignments = new java.util.ArrayList<Map<String, String>>();
+            for (var step : checkpoint.path("steps")) {
+                if (!"WORKFLOW_ASSIGNMENT".equals(step.path("code").asText())) continue;
+                String action = step.path("action").asText();
+                if (!action.startsWith("profile:") || !bundle.profiles().containsKey(action.substring(8))) continue;
+                assignments.add(Map.of("profile", action.substring(8), "state", step.at("/observation/state").asText("ACTIVE")));
+            }
+            goal.put("assignments", assignments.stream().skip(Math.max(0, assignments.size() - 24)).toList());
+            goal.put("reviewedByManager", "COMPLETE".equals(state) && workflow.path("reviewedByManager").asBoolean());
+        }
         var output = snapshot.result() == null ? mapper.createObjectNode() : mapper.valueToTree(snapshot.result().output());
         if (bundle.applicationTask()) {
             Root root = persistedRoot(record);

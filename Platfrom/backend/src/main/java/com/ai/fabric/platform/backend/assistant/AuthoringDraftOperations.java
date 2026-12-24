@@ -26,7 +26,11 @@ import static org.springframework.http.HttpStatus.*;
 @Service
 public class AuthoringDraftOperations {
     public record Binding(String deploymentId, String releaseId, String specialistId, String specialistHash,
-                          int maxWrites, boolean previewOnly, List<String> allowedActions) {
+                          int maxWrites, boolean previewOnly, List<String> allowedActions, Map<String, List<String>> assignments) {
+        public Binding(String deploymentId, String releaseId, String specialistId, String specialistHash, int maxWrites,
+                       boolean previewOnly, List<String> allowedActions) {
+            this(deploymentId, releaseId, specialistId, specialistHash, maxWrites, previewOnly, allowedActions, Map.of());
+        }
         public Binding(String deploymentId, String releaseId, String specialistId, String specialistHash, int maxWrites, boolean previewOnly) {
             this(deploymentId, releaseId, specialistId, specialistHash, maxWrites, previewOnly,
                 java.util.stream.Stream.concat(AuthoringNativeCapabilities.READS.stream(), AuthoringNativeCapabilities.WRITES.stream()).sorted().toList());
@@ -36,11 +40,17 @@ public class AuthoringDraftOperations {
                 || specialistId == null || specialistId.isBlank() || specialistHash == null || specialistHash.isBlank()
                 || maxWrites < 0 || maxWrites > 64) throw new IllegalArgumentException("Invalid authoring work binding");
             allowedActions = List.copyOf(allowedActions);
+            assignments = assignments == null ? Map.of() : Map.copyOf(assignments);
         }
     }
     /** Created only after service authentication; neither a browser DTO nor an LLM argument. */
     public record Caller(String sessionId, String turnId, String deploymentId, String releaseId, String action,
-                         boolean selectedSourceReadAllowed, String goalId, long requestRevision, long cancellationEpoch, int segment) {
+                         boolean selectedSourceReadAllowed, String goalId, long requestRevision, long cancellationEpoch, int segment,
+                         String profile, String assignment, String operation) {
+        public Caller(String sessionId, String turnId, String deploymentId, String releaseId, String action,
+                      boolean selectedSourceReadAllowed, String goalId, long requestRevision, long cancellationEpoch, int segment) {
+            this(sessionId, turnId, deploymentId, releaseId, action, selectedSourceReadAllowed, goalId, requestRevision, cancellationEpoch, segment, null, null, null);
+        }
         public Caller(String sessionId, String turnId, String deploymentId, String releaseId, String action, boolean selectedSourceReadAllowed) {
             this(sessionId, turnId, deploymentId, releaseId, action, selectedSourceReadAllowed, null, 0, 0, 0);
         }
@@ -159,7 +169,7 @@ public class AuthoringDraftOperations {
             result.set("sourceIds", work.turn().path("sourceIds"));
             result.set("operationIds", work.turn().path("operationIds"));
             result.put("selectedSourceCount", work.turn().path("sourceIds").size());
-            if (caller.selectedSourceReadAllowed()
+            if (caller.profile() == null && caller.selectedSourceReadAllowed()
                 && contains(work.work().path("binding").path("allowedActions"), "authoring_read_selected_sources")) {
                 int remaining = 16000;
                 var previews = result.putArray("selectedSourcePreviews");
@@ -176,10 +186,10 @@ public class AuthoringDraftOperations {
                     remaining -= length;
                 }
             }
-            result.set("currentValidation", work.work().path("baselineFindings"));
+            if (caller.profile() == null) result.set("currentValidation", work.work().path("baselineFindings"));
             if (work.work().at("/lastCheck/sourceCoverage").isObject()) result.set("lastCandidateCoverage", work.work().at("/lastCheck/sourceCoverage"));
             result.set("sourceCoverage", AuthoringSourceCoverage.inspect(mapper, work.content(), work.turn(), snapshot.configuration(), work.session().task, references));
-            if (work.goal() != null) result.set("goal", stableGoalContext(goals.view(work.session().id), result.path("sourceCoverage")));
+            if (work.goal() != null && caller.profile() == null) result.set("goal", stableGoalContext(goals.view(work.session().id), result.path("sourceCoverage")));
             if (List.of("ACTIONS", "BRAIN_SETUP").contains(work.session().task) && "PREPARE".equals(work.turn().path("command").asText())) {
                 var scope = result.putObject("preparationScope");
                 scope.put("operationSelection", work.turn().path("operationIds").isEmpty()
@@ -197,8 +207,15 @@ public class AuthoringDraftOperations {
                 }
                 scope.put("documentedOperationCount", operations.size());
             }
+            AuthoringTeam.context(mapper, caller.profile(), work.session().resourceKind, work.session().task, read, result,
+                AuthoringTeam.paths(caller.profile(), work.session().resourceKind, snapshot.allowedPaths()));
             return changes.project(result, references);
         });
+    }
+
+    private void verifyReplay(Caller caller, JsonNode receipt) {
+        if (caller.profile() != null && (!caller.profile().equals(receipt.path("profile").textValue())
+            || !caller.assignment().equals(receipt.path("assignment").textValue()))) throw denied();
     }
 
     /** Tool facts exclude host liveness, so a renewed lease is not semantic progress. */
@@ -313,7 +330,9 @@ public class AuthoringDraftOperations {
     public JsonNode check(Caller caller, JsonNode requestedChanges) {
         return authorized(caller, false, work -> {
             var references = work.snapshot().catalogue().path("secretReferences");
-            var candidate = changes.apply(work.snapshot().configuration(), requestedChanges, work.snapshot().allowedPaths(), references);
+            var candidate = changes.apply(work.snapshot().configuration(), requestedChanges,
+                AuthoringTeam.paths(caller.profile(), work.session().resourceKind, work.snapshot().allowedPaths()), references);
+            AuthoringTeam.verifyChanges(caller.profile(), work.snapshot().configuration(), candidate.candidate());
             var result = mapper.createObjectNode();
             result.set("findings", resources.check(work.session().resourceKind, work.session().resourceId,
                 work.snapshot(), candidate.candidate()));
@@ -330,10 +349,16 @@ public class AuthoringDraftOperations {
                 && work.snapshot().editable() && contains(work.work().at("/binding/allowedActions"), "authoring_update_draft"));
             result.put("mutationFingerprint", fingerprint(mapper.createObjectNode()
                 .put("action", "authoring_update_draft").set("input", requestedChanges)));
+            if (caller.profile() != null) {
+                var view = AuthoringTeam.outcome(mapper, caller.profile(), "CHECKED_NOT_SAVED", candidate.candidate(), candidate.diff());
+                view.put("requiresCorrection", result.path("requiresCorrection").asBoolean()).put("hasChanges", result.path("hasChanges").asBoolean());
+                result.set("outcomeView", view);
+            }
             var checked = work.work().putObject("lastCheck");
             checked.set("changes", changes.project(requestedChanges, references));
             checked.set("diff", result.path("diff")); checked.set("findings", result.path("findings"));
             checked.set("sourceCoverage", result.path("sourceCoverage"));
+            if (caller.profile() != null && !"api".equals(caller.profile())) result.remove("sourceCoverage");
             store(work.session(), work.content());
             return changes.project(result, references);
         });
@@ -351,6 +376,7 @@ public class AuthoringDraftOperations {
 
     @Transactional
     public JsonNode status(Caller caller) {
+        if (caller.profile() != null) return status(caller, new ReceiptRead(null, 0, 100));
         return authorized(caller, true, work -> {
             if (work.goal() == null) return changes.project(receipts(work, 0, 100));
             var result = mapper.createObjectNode(); result.set("operations", receipts(work, 0, 100));
@@ -383,6 +409,11 @@ public class AuthoringDraftOperations {
             }
             if (limit == 1 && offset == 0 && request.operationId() == null && "authoring_get_work_status".equals(caller.action()))
                 goals.afterCoverageRead(work.goal(), caller);
+            if (caller.profile() != null) {
+                for (int i = items.size() - 1; i >= 0; --i)
+                    if (!caller.profile().equals(items.get(i).path("profile").textValue())) items.remove(i);
+                if (!"api".equals(caller.profile())) result.remove(List.of("sourceCoverage", "lastCandidateCoverage"));
+            }
             return changes.project(result);
         });
     }
@@ -423,7 +454,8 @@ public class AuthoringDraftOperations {
         String parameterHash = fingerprint(mapper.createObjectNode().put("action", action).set("input", payload));
         return authorized(caller, false, work -> {
             String namespace = work.goal() == null ? caller.turnId() : work.goal().workId;
-            if (namespace == null || !operationId.startsWith(namespace + ":step:")) throw denied();
+            if (namespace == null || !operationId.startsWith(namespace + ":step:")
+                || caller.profile() != null && !operationId.equals(caller.operation())) throw denied();
             if (work.work().path("closedWrites").has(operationId))
                 throw new ResponseStatusException(CONFLICT, "AUTHORING_OPERATION_CLOSED");
             var operations = receipts(work, 0, 100);
@@ -431,10 +463,13 @@ public class AuthoringDraftOperations {
                 : durableOperations.findByGoalIdAndOperationId(work.goal().id, operationId);
             if (durable.isPresent()) {
                 if (!parameterHash.equals(durable.get().parameterFingerprint)) throw new ResponseStatusException(CONFLICT, "AUTHORING_OPERATION_REPLAY_CONFLICT");
-                return changes.project(receipt(durable.get()), work.snapshot().catalogue().path("secretReferences"));
+                var previous = receipt(durable.get());
+                verifyReplay(caller, previous);
+                return changes.project(previous, work.snapshot().catalogue().path("secretReferences"));
             }
             for (var operation : operations) {
                 if (!operationId.equals(operation.path("operationId").asText())) continue;
+                verifyReplay(caller, operation);
                 if (!parameterHash.equals(operation.path("parameterFingerprint").asText()))
                     throw new ResponseStatusException(CONFLICT, "AUTHORING_OPERATION_REPLAY_CONFLICT");
                 return changes.project(operation, work.snapshot().catalogue().path("secretReferences"));
@@ -448,12 +483,25 @@ public class AuthoringDraftOperations {
                 throw new ResponseStatusException(TOO_MANY_REQUESTS, "AUTHORING_WRITE_LIMIT");
             AuthoringResourceService.Saved saved;
             if (undoId == null) {
+                if (caller.profile() != null) {
+                    var snapshot = work.snapshot();
+                    var scoped = changes.apply(snapshot.configuration(), payload,
+                        AuthoringTeam.paths(caller.profile(), work.session().resourceKind, snapshot.allowedPaths()), snapshot.catalogue().path("secretReferences"));
+                    AuthoringTeam.verifyChanges(caller.profile(), snapshot.configuration(), scoped.candidate());
+                }
                 saved = resources.save(work.session().resourceKind, work.session().resourceId, work.session().task, payload);
             } else {
                 JsonNode original = null;
                 if (work.goal() != null) original = durableOperations.findByGoalIdAndOperationId(work.goal().id, undoId).map(this::receipt).orElse(null);
                 else for (var previous : operations) if (undoId.equals(previous.path("operationId").asText())) original = previous;
                 if (original == null || !"authoring_update_draft".equals(original.path("action").asText())) throw denied();
+                if (caller.profile() != null) {
+                    if (!caller.profile().equals(original.path("profile").textValue())) throw denied();
+                    var snapshot = work.snapshot();
+                    var scoped = changes.undo(snapshot.configuration(), original.path("diff"),
+                        AuthoringTeam.paths(caller.profile(), work.session().resourceKind, snapshot.allowedPaths()), snapshot.catalogue().path("secretReferences"));
+                    AuthoringTeam.verifyChanges(caller.profile(), snapshot.configuration(), scoped.candidate());
+                }
                 if (work.goal() != null && durableOperations.existsByGoalIdAndUndoes(work.goal().id, undoId))
                     throw new ResponseStatusException(CONFLICT, "AUTHORING_OPERATION_ALREADY_UNDONE");
                 for (var previous : operations) if (undoId.equals(previous.path("undoes").asText()))
@@ -466,6 +514,11 @@ public class AuthoringDraftOperations {
             if (undoId != null) operation.put("undoes", undoId);
             operation.set("receipt", saved.receipt()); operation.set("diff", saved.diff()); operation.set("findings", saved.findings());
             operation.put("resourceFingerprint", fingerprint(saved.configuration()));
+            if (caller.profile() != null) {
+                operation.put("profile", caller.profile()).put("assignment", caller.assignment());
+                operation.set("outcomeView", AuthoringTeam.outcome(mapper, caller.profile(), undoId == null ? "SAVED_DRAFT" : "UNDONE",
+                    saved.configuration(), saved.diff()));
+            }
             // The session lock, normal save and encrypted receipt share this transaction.
             if (work.goal() == null) { work.work().withArray("operations").add(operation); store(work.session(), work.content()); }
             else {
@@ -490,6 +543,7 @@ public class AuthoringDraftOperations {
             || !caller.releaseId().equals(work.at("/binding/releaseId").asText())) throw denied();
         if (caller.action() != null && !contains(work.at("/binding/allowedActions"), caller.action())) throw denied();
         var goal = goals.requireTool(session, work, caller, statusOnly);
+        AuthoringTeam.verify(caller, work.path("binding"), session.task, goal == null ? caller.turnId() : goal.workId);
         PlatformPrincipal frozen;
         try { frozen = mapper.treeToValue(work.path("principal"), PlatformPrincipal.class); }
         catch (Exception invalid) { throw denied(); }
@@ -562,6 +616,8 @@ public class AuthoringDraftOperations {
                         AuthoringResourceService.Snapshot snapshot, AuthoringGoalEntity goal) { }
     public record SourceRead(String sourceId, List<String> operationIds, Integer offset, Integer limit,
         Integer maxCharacters, Integer contentOffset, boolean summariesOnly) { }
-    public record ContextRead(List<String> actionNames, List<String> routeNames) { }
+    public record ContextRead(List<String> actionNames, List<String> routeNames, List<String> areas, String detail) {
+        public ContextRead(List<String> actionNames, List<String> routeNames) { this(actionNames, routeNames, null, null); }
+    }
     public record ReceiptRead(String operationId, Integer offset, Integer limit) { }
 }

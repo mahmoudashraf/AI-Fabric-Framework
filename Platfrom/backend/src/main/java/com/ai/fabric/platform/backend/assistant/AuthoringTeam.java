@@ -1,0 +1,214 @@
+package com.ai.fabric.platform.backend.assistant;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.*;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+
+/** Intersect an immutable published assignment with the live session. A page never grants access. */
+final class AuthoringTeam {
+    private AuthoringTeam() {}
+    private static final String EXTENSIONS = "/behaviorConfig/executionExtensions";
+    private static final String AUTONOMY = "/providerConfig/conversationalAutonomy";
+    private static final List<String> PRESETS = List.of("tone", "answerLength", "answerBreadth", "nextSteps");
+    private static final Map<String, List<String>> AREAS = Map.of(
+        "actions", List.of("/actionsConfig"), "connections", List.of("/routingConfig"),
+        "knowledge", List.of("/entityConfig", "/knowledgeSourceConfig", "/marketplaceDatasetConfig"),
+        "responses", List.of("/promptConfig", AUTONOMY),
+        "models", List.of("/providerConfig"),
+        "teams", List.of("/behaviorConfig/specialistAssistance", "/behaviorConfig/specialistBundles",
+            "/behaviorConfig/triggers", EXTENSIONS),
+        "support", List.of("/behaviorConfig/conversationHandover", "/behaviorConfig/humanReview", EXTENSIONS));
+
+    static boolean eligible(String task, String profile) {
+        return switch (task) {
+            case "BRAIN_SETUP" -> Set.of("api", "data", "responses", "models-search", "teams", "workspace", "guide").contains(profile);
+            case "ACTIONS", "CONNECTIONS" -> "api".equals(profile);
+            case "BEHAVIOUR" -> "responses".equals(profile);
+            case "KNOWLEDGE", "DATA_PLUGIN" -> "data".equals(profile);
+            case "MODELS", "SEARCH" -> "models-search".equals(profile);
+            case "SPECIALISTS" -> "teams".equals(profile);
+            case "ENGAGE", "HUMAN_SUPPORT" -> "workspace".equals(profile);
+            case "DOCUMENT_PREPARATION" -> "documents".equals(profile);
+            case "KIT", "CONFIGURATION" -> "guide".equals(profile);
+            default -> false;
+        };
+    }
+
+    static void verify(AuthoringDraftOperations.Caller caller, JsonNode binding, String task, String workId) {
+        var assignments = binding.path("assignments");
+        if (assignments.isEmpty()) {
+            if (caller.profile() != null) throw denied();
+            return;
+        }
+        // Only the authenticated host may reconcile or check coverage without an assignment.
+        if (caller.profile() == null && "authoring_get_work_status".equals(caller.action())) return;
+        if (caller.profile() == null || !eligible(task, caller.profile())
+            || !assignments.path(caller.profile()).isArray()
+            || "guide".equals(caller.profile()) && !AuthoringNativeCapabilities.READS.contains(caller.action())
+            || step(workId, caller.assignment()) >= step(workId, caller.operation())) throw denied();
+        for (var action : assignments.path(caller.profile())) if (action.asText().equals(caller.action())) return;
+        throw denied();
+    }
+
+    private static long step(String workId, String id) {
+        String prefix = workId + ":step:";
+        if (workId == null || id == null || !id.startsWith(prefix) || !id.substring(prefix.length()).matches("[1-9][0-9]{0,9}")) throw denied();
+        return Long.parseLong(id.substring(prefix.length()));
+    }
+
+    private static List<String> areas(String profile) {
+        return switch (profile) {
+            case "api" -> List.of("actions", "connections");
+            case "responses" -> List.of("responses");
+            case "models-search" -> List.of("models");
+            case "data" -> List.of("knowledge");
+            case "teams" -> List.of("teams");
+            case "workspace" -> List.of("support");
+            case "guide" -> List.of();
+            default -> throw denied();
+        };
+    }
+
+    static List<String> paths(String profile, String kind, List<String> granted) {
+        if (profile == null) return granted;
+        if ("guide".equals(profile)) return List.of();
+        if (!"DEPLOYMENT_DRAFT".equals(kind)) return granted;
+        var allowed = areas(profile).stream().flatMap(area -> AREAS.get(area).stream()).toList();
+        return allowed.stream().filter(path -> granted.stream().anyMatch(parent ->
+            path.equals(parent) || path.startsWith(parent + "/"))).toList();
+    }
+
+    // Check the effective merged values, not just the JSON pointers supplied by the planner.
+    static void verifyChanges(String profile, JsonNode before, JsonNode after) {
+        if (profile == null) return;
+        if ("guide".equals(profile) || "models-search".equals(profile) && !before.at(AUTONOMY).equals(after.at(AUTONOMY))) throw denied();
+        if (!before.at(EXTENSIONS).equals(after.at(EXTENSIONS))) {
+            Set<String> editable = switch (profile) {
+                case "teams" -> Set.of("SPECIALIST_ASSISTANCE");
+                case "workspace" -> Set.of("HUMAN_REVIEW", "CONVERSATION_HANDOVER");
+                default -> throw denied();
+            };
+            if (!unrelated(before.at(EXTENSIONS), editable).equals(unrelated(after.at(EXTENSIONS), editable))) throw denied();
+        }
+    }
+    private static List<JsonNode> unrelated(JsonNode extensions, Set<String> editable) {
+        if (!extensions.isMissingNode() && !extensions.isArray()) throw denied();
+        var retained = new ArrayList<JsonNode>();
+        for (var extension : extensions) if (!editable.contains(extension.asText())) retained.add(extension);
+        return retained;
+    }
+
+    static void context(ObjectMapper mapper, String profile, String kind, String task,
+                        AuthoringDraftOperations.ContextRead request, ObjectNode result, List<String> granted) {
+        boolean filtered = request != null && request.areas() != null;
+        boolean full = request != null && "FULL".equals(request.detail());
+        if (request != null && request.detail() != null && !full && !"SUMMARY".equals(request.detail())) throw invalid();
+        if (profile == null && !filtered) return;
+        if (profile == null || !"DEPLOYMENT_DRAFT".equals(kind)) {
+            if (filtered) throw invalid();
+            return;
+        }
+        var eligible = areas(profile).stream().filter(area -> AREAS.get(area).stream().anyMatch(granted::contains)).toList();
+        var selected = filtered ? request.areas() : eligible;
+        if (filtered && (selected.isEmpty() || selected.size() > eligible.size() || !eligible.containsAll(selected)
+            || selected.stream().distinct().count() != selected.size())) throw invalid();
+        if (request != null && (request.actionNames() != null && !request.actionNames().isEmpty() && !selected.contains("actions")
+            || request.routeNames() != null && !request.routeNames().isEmpty() && !selected.contains("connections"))) throw invalid();
+        var paths = selected.stream().flatMap(area -> AREAS.get(area).stream()).filter(granted::contains).toList();
+        var raw = result.path("configuration");
+        var view = result.putObject("configuration");
+        for (String path : paths) {
+            JsonNode value = raw.at(path);
+            if (value.isMissingNode()) continue;
+            int split = path.lastIndexOf('/');
+            ObjectNode object = split == 0 ? view : view.withObject(path.substring(0, split));
+            object.set(path.substring(split + 1), value.deepCopy());
+        }
+        if ("models-search".equals(profile) && view.path("providerConfig") instanceof ObjectNode provider)
+            provider.remove("conversationalAutonomy");
+        var old = result.path("contracts");
+        var contracts = result.putObject("contracts");
+        String focusedTask = switch (profile) {
+            case "api" -> "ACTIONS";
+            case "data" -> "KNOWLEDGE";
+            case "teams" -> "SPECIALISTS";
+            case "workspace" -> "HUMAN_SUPPORT";
+            case "models-search" -> "SEARCH";
+            case "responses" -> "BEHAVIOUR";
+            default -> "KIT";
+        };
+        AuthoringResourceContracts.populate(mapper, contracts, focusedTask);
+        contracts.set("allowedPaths", mapper.valueToTree(paths));
+        contracts.set("changeContract", old.path("changeContract"));
+        if (contracts.path("collectionShapes") instanceof ObjectNode shapes)
+            shapes.remove(shapes.properties().stream().map(Map.Entry::getKey).filter(key ->
+                paths.stream().noneMatch(path -> key.startsWith(path + "/") || "action.params".equals(key) && "/actionsConfig".equals(path))).toList());
+        for (String field : switch (profile) {
+            case "api" -> List.of("actionContract", "secretReferences");
+            case "responses" -> List.of("aiBehaviourProfiles", "aiBehaviourConfigurationExample", "behaviorContract");
+            case "teams" -> List.of("managerInstructionTargets", "authorizedSpecialistCapabilities", "specialistContract");
+            case "models-search" -> List.of("llmProviders", "embeddingProviders", "searchSettings", "secretReferences");
+            case "workspace" -> List.of("humanSupportContract");
+            case "data" -> List.of("secretReferences");
+            default -> List.<String>of();
+        }) if (old.has(field)) contracts.set(field, old.get(field));
+        if ("api".equals(profile) && !full && !"SELECTED_DEFINITIONS".equals(result.path("configurationSelection").asText())) {
+            for (var action : view.at("/actionsConfig/actions")) if (action instanceof ObjectNode item)
+                item.retain("name", "displayName", "description", "category", "accessMode", "requiresConfirmation", "anonymousAllowed", "operationId");
+            if (view.at("/routingConfig/actions") instanceof ObjectNode routes)
+                routes.forEach(route -> {
+                    if (route instanceof ObjectNode item) item.retain("method", "path", "operationId", "type");
+                });
+            result.put("configurationSelection", "SUMMARIES_ONLY");
+            contracts.put("definitionRead", "Read actionNames and/or routeNames before editing an existing definition. Use detail FULL for complete area settings. Never replace a list from summaries.");
+        }
+        if (selected.contains("responses") && !full) {
+            var behavior = view.at("/promptConfig/aiBehaviour");
+            var prompts = view.putObject("promptConfig");
+            if (behavior.isObject()) prompts.set("aiBehaviour", presetIds(behavior, mapper));
+            prompts.put("hasPromptDetails", raw.path("promptConfig").size() > (behavior.isObject() ? 1 : 0));
+            contracts.remove("aiBehaviourConfigurationExample");
+            for (var group : contracts.at("/aiBehaviourProfiles/groups"))
+                for (var option : group.path("options")) if (option instanceof ObjectNode item) item.retain("id", "label", "description");
+            contracts.put("behaviorContract", "For preset selections SET /promptConfig/aiBehaviour/{group}/presetId to the exact option id. "
+                + "Console supplies canonical instructions. Do not rewrite unchanged settings. For custom instructions or other prompt details "
+                + "read authoring_get_context with detail FULL first; only a summary is visible here.");
+        }
+        result.remove(List.of("binding", "goal", "selectedSourcePreviews", "currentValidation"));
+        if (result.path("selectedSourceCount").asInt() > 0)
+            result.put("sourceDetail", "Use authoring_read_selected_sources for the selected documentation.");
+        if (!"api".equals(profile)) result.remove(List.of("sourceCoverage", "lastCandidateCoverage", "preparationScope"));
+        result.set("areas", mapper.valueToTree(selected));
+        result.put("configurationScope", "Only requested permitted settings are shown. Unshown values are unknown, not missing.");
+        result.set("outcomeView", outcome(mapper, profile, "OBSERVED", raw, null));
+    }
+
+    private static ObjectNode presetIds(JsonNode behavior, ObjectMapper mapper) {
+        var ids = mapper.createObjectNode();
+        for (String name : PRESETS) if (behavior.at("/" + name + "/presetId").isTextual())
+            ids.putObject(name).put("presetId", behavior.at("/" + name + "/presetId").textValue())
+                .put("custom", "custom".equals(behavior.at("/" + name + "/presetId").textValue()));
+        return ids;
+    }
+
+    static ObjectNode outcome(ObjectMapper mapper, String profile, String state, JsonNode configuration, JsonNode diff) {
+        var result = mapper.createObjectNode().put("profile", profile).put("state", state);
+        if ("responses".equals(profile) && !"CHECKED_NOT_SAVED".equals(state))
+            result.set("currentState", presetIds(configuration.at("/promptConfig/aiBehaviour"), mapper));
+        if (diff != null) {
+            var fields = result.putArray("fields");
+            for (var change : diff) if (change.path("path").isTextual() && fields.size() < 30) fields.add(change.path("path").asText());
+        }
+        return result;
+    }
+
+    private static AuthoringContractException invalid() {
+        return new AuthoringContractException("AUTHORING_SELECTION_UNAVAILABLE", "Choose only settings available to this assignment.");
+    }
+    private static ResponseStatusException denied() {
+        return new ResponseStatusException(HttpStatus.FORBIDDEN, "AUTHORING_ASSIGNMENT_DENIED");
+    }
+}

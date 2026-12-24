@@ -289,7 +289,7 @@ class RuntimeAdminOverviewControllerTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> body = (Map<String, Object>) response.getBody();
         assertThat(body).containsEntry("success", true);
-        assertThat(body).containsEntry("aiFabricFrameworkVersion", System.getProperty("ai-fabric.framework.version", "0.8.76"));
+        assertThat(body).containsEntry("aiFabricFrameworkVersion", System.getProperty("ai-fabric.framework.version", "0.8.77"));
         assertThat(body).containsEntry("configuredAiFabricFrameworkVersion", "0.8.52");
         @SuppressWarnings("unchecked")
         Map<String, Object> autonomy = (Map<String, Object>) body.get("conversationalAutonomy");
@@ -316,7 +316,7 @@ class RuntimeAdminOverviewControllerTest {
             "schemaVersion",
             "loomai-runtime-capabilities-v1"
         );
-        assertThat(runtimeCapabilityManifest).containsEntry("aiFabricVersion", "0.8.76");
+        assertThat(runtimeCapabilityManifest).containsEntry("aiFabricVersion", "0.8.77");
         assertThat(runtimeCapabilityManifest.get("supportedBehaviorTypes")).isEqualTo(List.of(
             "AGENTIC_SPECIALIST_TEAM",
             "CONVERSATIONAL",

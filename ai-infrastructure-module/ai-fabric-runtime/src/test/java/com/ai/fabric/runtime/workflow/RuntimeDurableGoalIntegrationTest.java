@@ -1148,13 +1148,121 @@ class RuntimeDurableGoalIntegrationTest {
     }
     private static String save(String value) { return "{\"type\":\"ACTION\",\"action\":\"authoring_update_draft\",\"parameters\":{\"changes\":[{\"operation\":\"SET\",\"path\":\"/promptConfig/systemPrompt\",\"value\":\"" + value + "\"}]}}"; }
 
+    @org.junit.jupiter.api.Nested
+    class ManagedTeam {
+        // Exported by WorkflowAssistanceCompilerTest with -Dworkflow.fixture.export, compiled section only.
+        @DynamicPropertySource static void managed(DynamicPropertyRegistry properties) throws Exception {
+            String fixture = System.getProperty("workflow.managed.fixture");
+            try (var stream = fixture == null ? new ClassPathResource("workflow-managed-compiler-fixture.json").getInputStream()
+                : java.nio.file.Files.newInputStream(java.nio.file.Path.of(fixture))) {
+                var json = MAPPER.readTree(stream);
+                byte[] bytes = MAPPER.writeValueAsBytes(json.has("compiled") ? json.get("compiled") : json);
+                var hash = WorkflowAssistanceBundleTest.hash(bytes);
+                properties.add("LOOMAI_WORKFLOW_ASSISTANCE_BUNDLE_BASE64", () -> Base64.getEncoder().encodeToString(bytes));
+                properties.add("LOOMAI_WORKFLOW_ASSISTANCE_BUNDLE_HASH", () -> hash);
+                properties.add("spring.datasource.url", () -> "jdbc:h2:mem:managed-team-host;DB_CLOSE_DELAY=-1;DB_CLOSE_ON_EXIT=FALSE");
+            }
+        }
+
+        @ParameterizedTest @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+        void managerReviewsOnlyTheSavedOutcomeAndContinuesInTheSameConversation(boolean background) throws Exception {
+            assertThat(bundle.managed()).isTrue();
+            var client = client("BRAIN_SETUP");
+            renewSources(client, List.of());
+            var calls = new AtomicInteger();
+            var written = new ConcurrentLinkedQueue<String>();
+            var reads = new ConcurrentLinkedQueue<String>();
+            var managerInputs = new ConcurrentLinkedQueue<String>();
+            doAnswer(call -> {
+                WorkflowModelCallScope.beforeModelCall();
+                ai.fabric.dto.AIGenerationRequest generation = call.getArgument(0);
+                var input = MAPPER.readTree(generation.getPrompt());
+                var decision = switch (calls.incrementAndGet()) {
+                    case 1 -> delegation("responses", generation.getEntityId(), List.of());
+                    case 2, 5 -> {
+                        assertThat(input.at("/assignment/profileId").asText()).isEqualTo("responses");
+                        yield """
+                            {"type":"ACTION","action":"authoring_get_context","parameters":{"areas":["responses"]}}
+                            """;
+                    }
+                    case 3 -> {
+                        assertThat(input.toString()).contains("PRIVATE_CHILD_DETAIL");
+                        var save = (ObjectNode) MAPPER.readTree(save("Use a warm tone."));
+                        yield save.put("returnAfterSuccess", true).toString();
+                    }
+                    case 4, 7 -> {
+                        managerInputs.add(input.toString());
+                        var answer = MAPPER.createObjectNode().put("type", "COMPLETE").put("message", "The draft now uses Warm.");
+                        answer.set("effectReferences", input.path("committedOperationIds"));
+                        yield answer.toString();
+                    }
+                    case 6 -> "{\"type\":\"COMPLETE\",\"message\":\"Observed Warm.\"}";
+                    default -> throw new IllegalStateException("Unexpected call");
+                };
+                return AIGenerationResponse.builder().content(decision).build();
+            }).when(core).generateContent(any(), any());
+            doAnswer(call -> {
+                String action = call.getArgument(0);
+                Map<String, Object> parameters = call.getArgument(1);
+                ai.fabric.intent.action.ActionContext context = call.getArgument(2);
+                var result = MAPPER.createObjectNode();
+                if ("authoring_get_work_status".equals(action)) {
+                    result.putObject("sourceCoverage").put("required", false);
+                } else {
+                    var assignment = context.orchestrationContext().getWorkflowAssignment();
+                    assertThat(assignment.task().profileId()).isEqualTo("responses");
+                    if ("authoring_update_draft".equals(action)) {
+                        var operation = String.valueOf(parameters.get("operationId"));
+                        assertThat(context.orchestrationContext().getWorkflowOperationId()).isEqualTo(operation);
+                        written.add(operation);
+                        result.put("operationId", operation).put("status", "EXECUTED").put("published", false);
+                    } else {
+                        assertThat(action).isEqualTo("authoring_get_context");
+                        reads.add(assignment.operationId());
+                    }
+                    result.put("detail", "PRIVATE_CHILD_DETAIL");
+                    result.putObject("outcomeView").put("tone", written.isEmpty() ? "Balanced" : "Warm")
+                        .put("answerLength", "Brief");
+                }
+                return new AuthoringPlatformClient.Reply(200, result);
+            }).when(platform).call(anyString(), anyMap(), any());
+            try {
+                if (!background) quick(client, client.turn());
+                client.body().setQuery("Use a warm tone.");
+                var response = conversations.message(client.conversation(), client.turn(), client.body(), client.request()).getBody();
+                if (background) await(response.getWorkId(), client, ExecutionHandleStatus.SUCCEEDED);
+                else assertThat(response.isSuccess()).isTrue();
+                assertThat(calls).hasValue(4);
+                assertThat(written).hasSize(1);
+                assertThat(managerInputs).hasSize(1).allSatisfy(input -> assertThat(input)
+                    .contains("Warm", "Brief", written.element()).doesNotContain("PRIVATE_CHILD_DETAIL"));
+                var turn = "cat-" + UUID.randomUUID();
+                quick(client, turn);
+                client.body().setQuery("What tone is it now?");
+                var next = conversations.message(client.conversation(), turn, client.body(), client.request()).getBody();
+                assertThat(next.isSuccess()).isTrue();
+                assertThat(calls).hasValue(7);
+                assertThat(written).hasSize(1);
+                assertThat(reads).hasSize(2).doesNotHaveDuplicates();
+                assertThat(managerInputs).hasSize(2);
+            } finally {
+                chat.deleteConversation(client.conversation(), "erase-managed-goal", client.request());
+            }
+        }
+
+        private void quick(Client client, String turn) {
+            client.body().setConfigurationWork(new ChatQueryRequest.ConfigurationWork(client.session(), turn, "BRAIN_SETUP",
+                "setup", "release-test", bundle.contentHash(), false, 2, false, null, null, null, 0, 0, 0));
+        }
+    }
+
     @TestConfiguration(proxyBeanMethods = false)
     static class Funding {
         private java.sql.Connection schemaSession;
         JdbcProviderBudgetLedger ledger;
         @jakarta.annotation.PreDestroy void close() throws Exception { if (schemaSession != null) schemaSession.close(); }
         @Bean RuntimeBudgetBindingService fundedGoalBudget() throws Exception {
-            var source = new DriverManagerDataSource("jdbc:h2:mem:goal-funding;MODE=PostgreSQL;DB_CLOSE_DELAY=-1", "sa", "");
+            var source = new DriverManagerDataSource("jdbc:h2:mem:goal-funding-" + UUID.randomUUID() + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1", "sa", "");
             // The fixture retains the schema session for H2's check-constraint lifetime.
             var connection = source.getConnection();
             schemaSession = connection;

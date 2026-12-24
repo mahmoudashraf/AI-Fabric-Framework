@@ -24,7 +24,14 @@ import static org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE;
 public class AuthoringBrainBindingService {
     public record Binding(String deploymentId, String releaseId, String runtimeUrl, String profileId,
                           String specialistId, String bundleHash, int maxWrites, int maxCorrections,
-                          List<String> scopes, boolean autonomousEnabled) {
+                          List<String> scopes, boolean autonomousEnabled, Map<String, List<String>> assignments) {
+        public Binding {
+            assignments = assignments == null ? Map.of() : Map.copyOf(assignments);
+        }
+        public Binding(String deploymentId, String releaseId, String runtimeUrl, String profileId,
+            String specialistId, String bundleHash, int maxWrites, int maxCorrections, List<String> scopes, boolean autonomousEnabled) {
+            this(deploymentId, releaseId, runtimeUrl, profileId, specialistId, bundleHash, maxWrites, maxCorrections, scopes, autonomousEnabled, Map.of());
+        }
         public Binding(String deploymentId, String releaseId, String runtimeUrl, String profileId,
             String specialistId, String bundleHash, int maxWrites, int maxCorrections, List<String> scopes) {
             this(deploymentId, releaseId, runtimeUrl, profileId, specialistId, bundleHash, maxWrites, maxCorrections, scopes, false);
@@ -84,15 +91,34 @@ public class AuthoringBrainBindingService {
         new WorkflowAssistanceCompiler(mapper).verifyCompiled(bundle, hash);
         String profile = bundle.path("defaultProfileId").asText();
         for (var route : bundle.path("taskBindings")) if (task.equals(route.path("task").asText())) profile = route.path("profileId").asText();
+        var assignments = new java.util.LinkedHashMap<String, List<String>>();
+        if (bundle.has("managedTeam")) {
+            var target = "CONFIGURATION".equals(task) ? "guide" : profile;
+            profile = bundle.path("defaultProfileId").asText();
+            if (!"setup".equals(profile) || bundle.at("/managedTeam/version").asInt() != 1) throw unavailable();
+            for (var item : bundle.path("profiles")) {
+                var id = item.path("id").asText();
+                if (!AuthoringTeam.eligible(task, id) || !"BRAIN_SETUP".equals(task) && !target.equals(id)) continue;
+                var actions = new java.util.ArrayList<String>();
+                item.path("allowedActions").forEach(action -> actions.add(action.asText()));
+                assignments.put(id, List.copyOf(actions));
+            }
+            if (assignments.isEmpty()) throw unavailable();
+        }
         JsonNode selected = null;
         for (var item : bundle.path("profiles")) if (profile.equals(item.path("id").asText())) selected = item;
         if (selected == null) throw unavailable();
         var scopes = new LinkedHashSet<>(List.of("configuration:author", "chat:query", "chat:messages", "chat:conversations"));
-        selected.path("requiredScopes").forEach(scope -> scopes.add(scope.asText()));
+        if (assignments.isEmpty()) selected.path("requiredScopes").forEach(scope -> scopes.add(scope.asText()));
+        else {
+            scopes.add("specialist:" + selected.path("specialistRef").asText());
+            for (var child : bundle.path("profiles")) if (assignments.containsKey(child.path("id").asText()))
+                child.path("requiredScopes").forEach(scope -> scopes.add(scope.asText()));
+        }
         var binding = new Binding(deployment.getId(), release.getId(), endpoints.runtimeBaseUrl(release), profile,
             selected.path("specialistRef").asText(), hash,
             AuthoringNativeCapabilities.WRITES.stream().anyMatch(action -> scopes.contains("action:" + action)) ? bundle.at("/policy/maxWriteSteps").asInt() : 0,
-            bundle.at("/policy/maxCorrections").asInt(), List.copyOf(scopes), bundle.at("/goal/enabled").asBoolean());
+            bundle.at("/policy/maxCorrections").asInt(), List.copyOf(scopes), bundle.at("/goal/enabled").asBoolean(), assignments);
         return new Candidate(deployment, version, release, binding);
     }
     Map<String, String> renewHeaders(Binding pinned, String task, String sessionId) {

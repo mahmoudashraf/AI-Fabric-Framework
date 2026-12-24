@@ -1,0 +1,73 @@
+package com.ai.fabric.platform.backend.assistant;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import static org.assertj.core.api.Assertions.*;
+
+class AuthoringTeamTest {
+    final ObjectMapper mapper = new ObjectMapper();
+    final List<String> all = List.of("/promptConfig", "/providerConfig", "/behaviorConfig/executionExtensions",
+        "/actionsConfig", "/routingConfig");
+
+    @Test void taskAndAuthenticatedAssignmentHaveToAgree() throws Exception {
+        var binding = mapper.readTree("{\"assignments\":{\"api\":[\"authoring_update_draft\"]}}");
+        var api = new AuthoringDraftOperations.Caller("s","t","d","r","authoring_update_draft",false,
+            null,0,0,0,"api","t:step:1","t:step:2");
+        AuthoringTeam.verify(api, binding, "ACTIONS", "t");
+        assertThatThrownBy(() -> AuthoringTeam.verify(api, binding, "MODELS", "t")).hasMessageContaining("ASSIGNMENT_DENIED");
+        assertThatThrownBy(() -> AuthoringTeam.verify(api, binding, "ACTIONS", "other")).hasMessageContaining("ASSIGNMENT_DENIED");
+        var absent = new AuthoringDraftOperations.Caller("s","t","d","r","authoring_update_draft");
+        assertThatThrownBy(() -> AuthoringTeam.verify(absent, binding, "BRAIN_SETUP", "t")).hasMessageContaining("ASSIGNMENT_DENIED");
+        assertThat(AuthoringTeam.paths("guide","DEPLOYMENT_DRAFT", all)).isEmpty();
+        assertThat(AuthoringTeam.paths("responses","DEPLOYMENT_DRAFT", all)).containsExactly("/promptConfig","/providerConfig/conversationalAutonomy");
+        assertThat(AuthoringTeam.paths("data","DEPLOYMENT_DRAFT", all)).isEmpty();
+    }
+
+    @Test void providerAndExtensionChangesCannotCrossTeamBoundary() throws Exception {
+        var before = mapper.readTree("""
+            {"providerConfig":{"conversationalAutonomy":{"enabled":true}},
+             "behaviorConfig":{"executionExtensions":["HUMAN_REVIEW"]}}
+            """);
+        var altered = before.deepCopy();
+        ((ObjectNode)altered.at("/providerConfig/conversationalAutonomy")).put("enabled",false);
+        assertThatThrownBy(() -> AuthoringTeam.verifyChanges("models-search",before,altered)).hasMessageContaining("DENIED");
+        var after = before.deepCopy();
+        ((ObjectNode)after.path("behaviorConfig")).putArray("executionExtensions").add("SPECIALIST_ASSISTANCE");
+        assertThatThrownBy(() -> AuthoringTeam.verifyChanges("teams",before,after)).hasMessageContaining("DENIED");
+        ((ObjectNode)after.path("behaviorConfig")).withArray("executionExtensions").add("HUMAN_REVIEW");
+        AuthoringTeam.verifyChanges("teams",before,after);
+    }
+
+    ObjectNode view(String profile, List<String> areas, String detail) throws Exception {
+        ObjectNode result = (ObjectNode)mapper.readTree("""
+            {"configuration":{"actionsConfig":{"actions":[{"name":"get","params":["PARAMETER_DETAIL"]}]},"routingConfig":{"actions":{"get":{}}},
+              "promptConfig":{"privatePrompt":"NOT_FOR_API","aiBehaviour":{"answerLength":{"presetId":"brief","instructions":"NOT_IN_SUMMARY"}}},
+              "providerConfig":{"llmModel":"NOT_FOR_RESPONSES"}},
+             "contracts":{"aiBehaviourProfiles":{"groups":[]},"secretReferences":["KEY_REFERENCE"],"specialistContract":"UNRELATED"}}
+            """);
+        AuthoringTeam.context(mapper,profile,"DEPLOYMENT_DRAFT","BRAIN_SETUP",
+            new AuthoringDraftOperations.ContextRead(null,null,areas,detail),result,
+            AuthoringTeam.paths(profile,"DEPLOYMENT_DRAFT",all));
+        return result;
+    }
+    @Test void areasOnlyNarrowAndNeverSelectOtherSpecialistData() throws Exception {
+        var both = view("api",null,null);
+        assertThat(both.path("configuration")).hasSize(2);
+        assertThat(both.toString()).doesNotContain("PARAMETER_DETAIL");
+        assertThat(view("api",List.of("actions"),"FULL").toString()).contains("PARAMETER_DETAIL");
+        assertThat(both.toString()).doesNotContain("NOT_FOR_API","UNRELATED","NOT_FOR_RESPONSES");
+        assertThat(view("api",List.of("actions"),null).at("/configuration/routingConfig").isMissingNode()).isTrue();
+        assertThat(view("api",List.of("actions","connections"),null).path("configuration")).isEqualTo(both.path("configuration"));
+        assertThatThrownBy(() -> view("api",List.of("responses"),"FULL")).isInstanceOf(AuthoringContractException.class);
+        assertThatThrownBy(() -> view("api",List.of(),null)).isInstanceOf(AuthoringContractException.class);
+        assertThatThrownBy(() -> view("api",List.of("unknown"),null)).isInstanceOf(AuthoringContractException.class);
+    }
+    @Test void compactStateSurvivesWithoutUnrelatedContent() throws Exception {
+        var compact = view("responses",null,null);
+        assertThat(compact.at("/outcomeView/currentState/answerLength/presetId").asText()).isEqualTo("brief");
+        assertThat(compact.toString()).doesNotContain("NOT_IN_SUMMARY","KEY_REFERENCE","NOT_FOR_RESPONSES","UNRELATED");
+        assertThat(view("responses",null,"FULL").toString()).contains("NOT_IN_SUMMARY").doesNotContain("NOT_FOR_RESPONSES");
+    }
+}

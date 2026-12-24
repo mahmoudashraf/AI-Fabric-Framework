@@ -74,15 +74,21 @@ public class ConfigurationAssistantService {
     public JsonNode status() {
         boolean transportReady = false;
         boolean goalReady = false;
+        boolean managed = false;
         if (properties.isConfiguredBrainEnabled()) {
-            try { goalReady = brainBindings.resolve("CONFIGURATION").autonomousEnabled(); transportReady = true; }
+            try {
+                var active = brainBindings.resolve("CONFIGURATION");
+                goalReady = active.autonomousEnabled();
+                managed = !active.assignments().isEmpty();
+                transportReady = true;
+            }
             catch (RuntimeException unavailable) { transportReady = false; }
         }
         boolean ready = properties.isEnabled() && crypto.configured() && transportReady;
         var result = mapper.createObjectNode().put("enabled", properties.isEnabled()).put("ready", ready)
             .put("documentFetchEnabled", properties.isDocumentFetchEnabled())
             .put("engine", "CONFIGURED_BRAIN")
-            .put("autonomousEnabled", ready && goalReady)
+            .put("autonomousEnabled", ready && goalReady).put("managedTeam", ready && managed)
             .put("autonomousUnavailableReason", ready && goalReady ? "" : ready
                 ? "Autonomous execution is not enabled by the published assistant. Quick edit remains available."
                 : "AI configuration is not configured on this environment. Manual editing remains available.")
@@ -286,14 +292,17 @@ public class ConfigurationAssistantService {
                     turn.put("previewOnly", true).put("notice", resource.readOnlyReason()); write(session, content);
                 }
                 return new BrainTurn(session.task, turn.path("query").asText(), content.path("conversationId").asText(),
-                    preview, policy(turn).maxCorrections(), session.deadline);
+                    preview, policy(turn).maxCorrections(), session.deadline, AuthoringTaskIntent.hint(turn));
             });
             var binding = brainBindings.resolve(work.task());
             draftOperations.bind(id, turnId, new AuthoringDraftOperations.Binding(binding.deploymentId(), binding.releaseId(),
                 binding.specialistId(), binding.bundleHash(), work.preview() ? 0 : Math.min(3, binding.maxWrites()), work.preview(),
-                binding.scopes().stream().filter(scope -> scope.startsWith("action:")).map(scope -> scope.substring(7)).toList()));
-            JsonNode response = brainRuntime.message(binding, id, work.conversationId(), turnId, work.task(), work.query(),
-                work.preview(), work.corrections(), work.deadline());
+                binding.scopes().stream().filter(scope -> scope.startsWith("action:")).map(scope -> scope.substring(7)).toList(), binding.assignments()));
+            JsonNode response = binding.assignments().isEmpty()
+                ? brainRuntime.message(binding, id, work.conversationId(), turnId, work.task(), work.query(),
+                    work.preview(), work.corrections(), work.deadline())
+                : brainRuntime.message(binding, id, work.conversationId(), turnId, work.task(), work.query(),
+                    work.preview(), work.corrections(), work.deadline(), work.hint());
             tx.executeWithoutResult(ignored -> {
                 var session = owned(id, true); permission(session); var content = content(session); var turn = findTurn(content, turnId);
                 turn.set("runtime", changes.project(response.path("metadata")));
@@ -338,7 +347,7 @@ public class ConfigurationAssistantService {
         else turn.put("notice", "Some draft changes were saved before this work stopped. Review the operation receipts; nothing was published.");
     }
 
-    private record BrainTurn(String task, String query, String conversationId, boolean preview, int corrections, Instant deadline) { }
+    private record BrainTurn(String task, String query, String conversationId, boolean preview, int corrections, Instant deadline, String hint) { }
 
     private AuthoringFeedbackPolicy policy(JsonNode turn) {
         var node = turn.path("validationFeedback");

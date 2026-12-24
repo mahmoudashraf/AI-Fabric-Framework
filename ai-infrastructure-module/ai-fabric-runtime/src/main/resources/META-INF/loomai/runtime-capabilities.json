@@ -1,6 +1,6 @@
 {
   "schemaVersion": "loomai-runtime-capabilities-v1",
-  "aiFabricVersion": "0.8.76",
+  "aiFabricVersion": "0.8.77",
   "supportedBehaviorTypes": [
     "AGENTIC_SPECIALIST_TEAM",
     "CONVERSATIONAL",
@@ -30,6 +30,7 @@
     "conversational-autonomy-v1",
     "configured-workflow-assistance",
     "conversation-delegation-v1",
+    "managed-workflow-team-v1",
     "background-application-task-v1",
     "background-connector-write-v1",
     "external-worker-runs-v1",

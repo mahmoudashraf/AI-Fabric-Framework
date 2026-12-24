@@ -45,7 +45,9 @@ class AuthoringBrainBindingServiceTest {
     }
     @Test void pageSelectionUsesThePublishedWorkerAndFrozenRelease() {
         var selected = service.resolve("ACTIONS");
-        assertThat(selected.profileId()).isEqualTo("api"); assertThat(selected.runtimeUrl()).isEqualTo("https://assistant.example.test");
+        assertThat(selected.assignments()).containsOnlyKeys("api");
+        assertThat(selected.scopes()).doesNotContain("specialist:workflow-data@1");
+        assertThat(selected.profileId()).isEqualTo("setup"); assertThat(selected.runtimeUrl()).isEqualTo("https://assistant.example.test");
         assertThat(selected.scopes()).contains("configuration:author", "chat:messages");
         verify(authority).requireReleaseUnchangedForProvisioning(brain, version, release);
     }
@@ -99,9 +101,20 @@ class AuthoringBrainBindingServiceTest {
     @Test void publishedInstructionsAndBindingsChangeSelectionWithoutApplicationChanges() {
         var before = service.resolve("ACTIONS"); var configuration = new ConfigurationAssistantTemplate(mapper).behavior();
         ((ObjectNode) configuration.at("/workflowAssistance/profiles/0")).put("instructions", "Explain actual receipts briefly.");
-        ((ObjectNode) configuration.at("/workflowAssistance/taskBindings/0")).put("profileId", "data"); publish(configuration);
+        publish(configuration);
         var after = service.resolve("ACTIONS");
-        assertThat(after.bundleHash()).isNotEqualTo(before.bundleHash()); assertThat(after.profileId()).isEqualTo("data");
+        assertThat(after.bundleHash()).isNotEqualTo(before.bundleHash());
+        assertThat(after.assignments()).containsOnlyKeys("api");
+        ((ObjectNode) configuration.at("/workflowAssistance/taskBindings/0")).put("profileId", "data");
+        publish(configuration);
+        assertThatThrownBy(() -> service.resolve("ACTIONS")).hasMessageContaining("UNAVAILABLE");
+        // Legacy releases retain their original binding selection until republished.
+        var old = (ObjectNode) configuration.path("workflowAssistance");
+        old.remove(java.util.List.of("managerMode", "managedTeam"));
+        var owner = (ObjectNode) old.at("/profiles/8");
+        owner.putArray("delegatedProfiles");
+        publish(configuration);
+        assertThat(service.resolve("ACTIONS").profileId()).isEqualTo("data");
     }
     @Test void explicitReleaseMustStillBeCurrentAndVerified() {
         properties.setManagedReleaseId("release"); assertThat(service.resolve("ACTIONS").releaseId()).isEqualTo("release");

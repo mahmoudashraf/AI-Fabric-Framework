@@ -104,7 +104,7 @@ public class AuthoringGoalService {
         work.put("goalId", goal.id).put("resourceVersion", snapshot.version());
         work.set("binding", mapper.valueToTree(new AuthoringDraftOperations.Binding(binding.deploymentId(), binding.releaseId(),
             binding.specialistId(), binding.bundleHash(), turn.path("previewOnly").asBoolean() ? 0 : binding.maxWrites(),
-            turn.path("previewOnly").asBoolean(), binding.scopes().stream().filter(s -> s.startsWith("action:")).map(s -> s.substring(7)).toList())));
+            turn.path("previewOnly").asBoolean(), binding.scopes().stream().filter(s -> s.startsWith("action:")).map(s -> s.substring(7)).toList(), binding.assignments())));
         work.set("principal", mapper.valueToTree(principal)); work.putArray("operations");
         try { work.set("baselineFindings", resources.check(session.resourceKind, session.resourceId, snapshot, snapshot.configuration())); }
         catch (ResponseStatusException invalid) { if (invalid.getStatusCode().value() != 400) throw invalid; }
@@ -328,7 +328,7 @@ public class AuthoringGoalService {
         }
         for (String field : List.of("profileId", "releaseId", "bundleHash")) result.set(field, authority.path("binding").path(field));
         var nativeView = decrypt(goal.id, goal.encryptedProjection);
-        for (String field : List.of("progress", "usage", "nextEligibleAt", "reasonMessage", "nextAction", "providerDiagnostics"))
+        for (String field : List.of("progress", "usage", "nextEligibleAt", "reasonMessage", "nextAction", "providerDiagnostics", "assignments", "reviewedByManager"))
             if (nativeView.has(field)) result.set(field, changes.project(nativeView.get(field)));
         if (!result.has("progress")) { var progress = result.putObject("progress"); progress.putArray("workItems"); progress.putArray("remaining"); }
         boolean terminal = TERMINAL.contains(goal.state) || nativeView.path("terminal").asBoolean();
@@ -423,7 +423,11 @@ public class AuthoringGoalService {
                 if (goal.pendingControl == null || Set.of("RESUME", "DIRECTIVE").contains(goal.pendingControl)) validate(goal, session, true);
                 var request = workIdentity(goal).put("validUntil", goal.validUntil.toString());
                 for (var turn : content(session).path("turns")) if (goal.turnId.equals(turn.path("id").asText()))
-                    request.put("previewOnly", turn.path("previewOnly").asBoolean());
+                    {
+                        request.put("previewOnly", turn.path("previewOnly").asBoolean());
+                        if (goal.workId == null && !binding.assignments().isEmpty())
+                            request.put("editorHint", AuthoringTaskIntent.hint(turn));
+                    }
                 if ("DIRECTIVE".equals(goal.pendingControl)) {
                     request.set("directive", directiveContext(goal));
                 }
@@ -472,7 +476,7 @@ public class AuthoringGoalService {
                 }
                 goal.segment = Math.max(goal.segment, nativeView.path("segment").asInt(goal.segment));
                 var safe = mapper.createObjectNode();
-                for (String field : List.of("progress", "usage", "nextEligibleAt", "reasonMessage", "nextAction", "answer", "questions", "terminal", "canResume"))
+                for (String field : List.of("progress", "usage", "nextEligibleAt", "reasonMessage", "nextAction", "answer", "questions", "terminal", "canResume", "assignments", "reviewedByManager"))
                     if (nativeView.has(field)) safe.set(field, changes.project(nativeView.get(field)));
                 if (nativeView.hasNonNull("providerDiagnostics")) safe.set("providerDiagnostics", AuthoringProviderDiagnostics.project(mapper, nativeView.get("providerDiagnostics")));
                 if (recovering) safe.remove(List.of("nextAction", "reasonMessage"));
@@ -639,6 +643,11 @@ public class AuthoringGoalService {
             }
             var projection = decrypt(goal.id, goal.encryptedProjection);
             if (projection.has("providerDiagnostics")) turn.set("providerDiagnostics", projection.get("providerDiagnostics"));
+            if (projection.has("assignments")) {
+                var team = turn.withObject("/workflow");
+                team.set("assignments", projection.path("assignments"));
+                team.put("reviewedByManager", projection.path("reviewedByManager").asBoolean());
+            }
             if (!ACTIVE.contains(state) && projection.has("answer")) turn.set("message", projection.get("answer"));
             if (!ACTIVE.contains(state) && projection.path("questions").isArray()) {
                 var questions = turn.putArray("questions");
