@@ -6,6 +6,7 @@ import StopOutlined from '@mui/icons-material/StopOutlined'
 import CheckCircleOutlineRounded from '@mui/icons-material/CheckCircleOutlineRounded'
 import { assistantPage } from './pagePresentation'
 import { GoalActivity } from './GoalActivity'
+import { AssignmentProgress } from './TurnDetails'
 import { goalCoverage, goalNextAction, goalPauseMessage, goalRunning, goalStatus, savedGoalOperations } from './goalPresentation'
 import type { AssistantGoal, AssistantGoalCommand, AssistantSession } from './types'
 
@@ -41,6 +42,7 @@ export function GoalProgress({ session, pending, onControl, compact = false }: {
     <Typography variant="caption" color="text.secondary" display="block" sx={{ overflowWrap: 'anywhere' }}>
       Pinned profile: {goal.profileName ?? goal.profileId ?? 'Unavailable'} · Release: {goal.releaseId ?? 'Unavailable'}
     </Typography>
+    <AssignmentProgress team={goal} active={goalRunning(goal)} />
     {compact ? <Typography variant="caption" display="block">{status}</Typography> : <Box sx={{ maxHeight: '24dvh', overflowY: 'auto', mt: .75, minWidth: 0 }}>
       {goal.latestRequestUpdate && <><LatestRequestUpdate update={goal.latestRequestUpdate} /><Typography variant="caption" color="text.secondary" display="block">Original request</Typography></>}
       <Typography variant="body2" sx={{ fontSize: 13, whiteSpace: 'pre-wrap' }}>{goal.originalRequest}</Typography>

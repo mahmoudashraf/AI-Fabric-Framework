@@ -17,7 +17,9 @@ import { effectiveQuickLimits, goalPolicyFields, newGoalPolicy, segmentPolicyFie
 
 type Profile = { id: string; name: string; purpose: string; instructions: string; readActions: string[]; writeActions: string[]; delegatedProfiles?: string[]; [key: string]: unknown }
 type Policy = { maxActionSteps: number; maxWriteSteps: number; maxModelCalls: number; maxCorrections: number; deadlineSeconds: number; [key: string]: unknown }
-type Workflow = { enabled: boolean; profiles: Profile[]; policy: Policy; goal?: WorkflowGoalPolicy | null; worker?: Worker; defaultProfileId: string; taskBindings: { task: string; profileId: string }[]; [key: string]: unknown }
+type ManagedTeam = { version: 1; continuityMinutes: number; discovery: 'AUTOMATIC' | 'FULL'; workingMemory: boolean }
+const teamDefaults: ManagedTeam = { version: 1, continuityMinutes: 30, discovery: 'AUTOMATIC', workingMemory: true }
+type Workflow = { managedTeam?: ManagedTeam; enabled: boolean; profiles: Profile[]; policy: Policy; goal?: WorkflowGoalPolicy | null; worker?: Worker; defaultProfileId: string; taskBindings: { task: string; profileId: string }[]; [key: string]: unknown }
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value))
 function read(behavior: unknown): Workflow | null {
   if (!record(behavior) || !record(behavior.workflowAssistance)) return null
@@ -102,7 +104,10 @@ function WorkflowForm({ initial, workflow, canEdit, onCancel }: { initial: Deplo
   const [profileId, setProfileId] = useState(workflow.defaultProfileId)
   const profile = value.profiles.find(item => item.id === profileId)
   const team = value.entryPoint === 'BUSINESS_CHAT'
-  const manager = team && profileId === value.defaultProfileId
+  const manager = (team || !!value.managedTeam) && profileId === value.defaultProfileId
+  const setPolicy = (patch: Partial<ManagedTeam>) => setValue(current => ({
+    ...current, managedTeam: { ...teamDefaults, ...current.managedTeam, ...patch },
+  }))
   const worker = external ? value.worker : undefined
   const options = worker ? workerTools(initial.deploymentId, initial.actionsConfig, connections.isSuccess ? connections.data : []) : []
   const bindingError = worker && workerError(worker, options, value.enabled)
@@ -135,6 +140,8 @@ function WorkflowForm({ initial, workflow, canEdit, onCancel }: { initial: Deplo
   const limitFields = segmentPolicyFields(Boolean(value.goal))
   const quickLimits = effectiveQuickLimits(value.policy)
   const invalid = value.profiles.some(item => !item.name.trim() || !item.purpose.trim() || !item.instructions.trim())
+    || !!value.managedTeam && (!Number.isInteger(value.managedTeam.continuityMinutes) || value.managedTeam.continuityMinutes < 0
+      || value.managedTeam.continuityMinutes > 60 || value.policy.maxModelCalls < 3 || !value.goal?.enabled)
     || !!bindingError || !!worker && value.policy.maxWriteSteps < 1
     || team && value.enabled && value.profiles.some(item => item.id !== value.defaultProfileId && !item.readActions.length && !item.writeActions.length)
     || limitFields.some(([key, , min, max]) => !Number.isInteger(value.policy[key]) || value.policy[key] < min || value.policy[key] > max)
@@ -153,6 +160,18 @@ function WorkflowForm({ initial, workflow, canEdit, onCancel }: { initial: Deplo
     {save.isSuccess && !dirty && <Alert severity="success" sx={{ mb: 2 }}>Workflow draft saved. Publish and apply to update the assistant.</Alert>}
     {invalid && <Alert severity="warning" sx={{ mb: 2 }}>{bindingError || (team ? 'Each specialist needs a name, outcome, instructions and at least one tool.' : worker ? 'A manager profile and valid goal limits with at least one write attempt are required.' : 'Complete each profile and keep limits within the displayed ranges. Write attempts cannot exceed tool steps.')}</Alert>}
     <FormControlLabel label={team ? 'Use team in autonomous conversations' : worker ? 'Enable external worker runs' : 'Enable workflow assistance'} control={<Switch checked={value.enabled} disabled={disabled} onChange={event => setValue(current => ({ ...current, enabled: event.target.checked }))} />} />
+    {team && <FormControlLabel label="Manager review and continuity" control={<Switch disabled={disabled} checked={!!value.managedTeam}
+      onChange={event => setValue(current => ({ ...current, managedTeam: event.target.checked ? teamDefaults : undefined }))} />} />}
+    {value.managedTeam && <Stack direction={{ xs: 'column', sm: 'row' }} gap={1.5} flexWrap="wrap" sx={{ my: 2 }}>
+      <TextField type="number" size="small" label="Continuity (minutes)" inputProps={{ min: 0, max: 60 }} disabled={disabled}
+        value={value.managedTeam.continuityMinutes} onChange={event => setPolicy({ continuityMinutes: Number(event.target.value) })} />
+      <TextField select size="small" label="Action details" sx={{ minWidth: 172 }} disabled={disabled}
+        value={value.managedTeam.discovery} onChange={event => setPolicy({ discovery: event.target.value as ManagedTeam['discovery'] })}>
+        <MenuItem value="AUTOMATIC">Automatic</MenuItem><MenuItem value="FULL">Full definitions</MenuItem>
+      </TextField>
+      <FormControlLabel label="Working memory" control={<Switch checked={value.managedTeam.workingMemory} disabled={disabled}
+        onChange={event => setPolicy({ workingMemory: event.target.checked })} />} />
+    </Stack>}
     {worker && <ExternalWorkerEditor worker={worker} tools={options} disabled={disabled} loading={connections.isFetching}
       failed={connections.isError} onRefresh={() => void connections.refetch()} onChange={next => setValue(current => ({
         ...current, worker: next, profiles: current.profiles.map(item => ({ ...item, ...workerActions(next) })),

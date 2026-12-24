@@ -59,6 +59,13 @@ export function brainPageAssistantScope(pathname: string, search: string, brainI
   return { resourceKind: 'DEPLOYMENT_DRAFT', resourceId: brainId, task: 'KIT', editorContext: { section: 'KIT' } }
 }
 
+// Only a new draft session can opt in to cross-page editing. The editor remains a hint.
+export function sessionScopeForPage(page: AssistantScope, managed: boolean, hasExistingSession: boolean): AssistantScope {
+  if (!managed || hasExistingSession || page.resourceKind !== 'DEPLOYMENT_DRAFT'
+    || !['ACTIONS', 'CONNECTIONS', 'KNOWLEDGE', 'BEHAVIOUR', 'MODELS', 'SEARCH', 'HUMAN_SUPPORT', 'SPECIALISTS'].includes(page.task)) return page
+  return { ...page, task: 'BRAIN_SETUP', editorContext: page.editorContext ?? { section: page.task } }
+}
+
 export function scopeIdentity(scope: AssistantScope) { return `${scope.resourceKind}:${scope.resourceId}:${scope.task}` }
 
 export function operation(value: unknown): { id: string; label: string; pointer: string } | null {

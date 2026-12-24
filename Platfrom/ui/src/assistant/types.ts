@@ -10,7 +10,7 @@ export type AssistantScope = {
 export type ValidationFeedbackPolicy = { enabled: boolean; maxCorrections: number }
 export type AssistantExecutionMode = 'BOUNDED' | 'AUTONOMOUS'
 export type AssistantGoalCommand = 'PAUSE' | 'RESUME' | 'CANCEL'
-export type AssistantOperation = { operationId: string; action: string; status: string; published: boolean; savedAt?: string; receipt?: unknown; diff?: unknown; findings?: unknown; protectedBodyErased?: boolean }
+export type AssistantOperation = { operationId: string; profile?: string; action: string; status: string; published: boolean; savedAt?: string; receipt?: unknown; diff?: unknown; findings?: unknown; protectedBodyErased?: boolean }
 export type AssistantOperationPage = { goalId: string; operations: AssistantOperation[]; offset: number; limit: number; total: number; hasMore: boolean; nextOffset?: number }
 export type ProviderObservation = {
   operationId?: string | null; attemptId?: string | null; providerRequestId?: string | null
@@ -19,7 +19,8 @@ export type ProviderObservation = {
   reasoningTokens?: number | null; contentLength?: number | null; contentEmpty?: boolean | null
 }
 export type AssistantProviderDiagnostics = { observations: ProviderObservation[]; droppedObservations?: number }
-export type AssistantGoal = {
+export type TeamProgress = { assignments?: { profile: string; state: string }[]; reviewedByManager?: boolean }
+export type AssistantGoal = TeamProgress & {
   id: string; turnId: string; executionMode: 'AUTONOMOUS'; state: string; reasonCode?: string | null
   authorityId?: string; goalId?: string; sessionId?: string
   terminal?: boolean
@@ -41,7 +42,7 @@ export type AssistantGoal = {
 }
 export type AssistantStatus = {
   enabled: boolean; ready: boolean; documentFetchEnabled: boolean; unavailableReason?: string
-  autonomousEnabled?: boolean; autonomousUnavailableReason?: string
+  managedTeam?: boolean; autonomousEnabled?: boolean; autonomousUnavailableReason?: string
   executionModes?: AssistantExecutionMode[]
   engine?: 'LEGACY' | 'CONFIGURED_BRAIN'
   validationFeedback?: { defaultEnabled: boolean; maxCorrections: number }
@@ -63,7 +64,7 @@ export type AssistantTurn = {
   feedbackStopReason?: string
   providerDiagnostics?: AssistantProviderDiagnostics
   operations?: AssistantOperation[]
-  workflow?: { workId?: string; state?: string; stopCode?: string; deadline?: string
+  workflow?: TeamProgress & { workId?: string; state?: string; stopCode?: string; deadline?: string
     selection?: { profileId: string; name: string; specialistRef: string; releaseId: string; bundleHash: string }
     limits?: { actions: number; writes: number; modelCalls: number; corrections: number }
     usage?: { actions: number; writes: number; modelCalls: number; corrections: number }; steps?: { operationId: string; action: string; write: boolean; effect: string }[] }

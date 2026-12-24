@@ -1,7 +1,23 @@
 import { Alert, Box, Typography } from '@mui/material'
 import { stringifyExactJson } from '../lib/losslessJson'
 import { changedFields, validationSummary, type ChangedField } from './turnPresentation'
-import type { AssistantTurn } from './types'
+import type { AssistantTurn, TeamProgress } from './types'
+
+const teamNames: Record<string, string> = {
+  api: 'API & connections', responses: 'Responses', data: 'Knowledge', workspace: 'Workspace',
+  'models-search': 'Models & search', documents: 'Documents', guide: 'Guide', teams: 'Specialists',
+}
+export function specialistName(id: string) { return teamNames[id] ?? id }
+
+export function AssignmentProgress({ team, active }: { team?: TeamProgress; active?: boolean }) {
+  if (!team?.assignments) return null
+  const last = team.assignments[team.assignments.length - 1]
+  const stage = team.reviewedByManager ? 'Manager reviewed' : !active ? 'Review incomplete'
+    : !last ? 'Selecting specialist' : last.state === 'ACTIVE' ? 'Working' : 'Manager reviewing'
+  return <Typography variant="caption" display="block" color="text.secondary" sx={{ overflowWrap: 'anywhere', my: .5 }}>
+    {team.assignments.map((row, index) => <span key={index}>{specialistName(row.profile)}{row.state === 'HAND_BACK' ? ' (returned)' : ''} &rarr; </span>)}{stage}
+  </Typography>
+}
 
 export function ValidationOutcome({ turn }: { turn: AssistantTurn }) {
   if (turn.status !== 'SAVED' && turn.status !== 'PREVIEW' && !turn.operations?.length) return null

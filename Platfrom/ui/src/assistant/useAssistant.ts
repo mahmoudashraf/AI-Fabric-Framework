@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { fetchPlatformAuthSession, PlatformApiError } from '../api/platformApi'
 import { assistantApi } from './api'
-import { scopeIdentity } from './scope'
+import { scopeIdentity, sessionScopeForPage } from './scope'
 import { goalOpen, savedGoalOperations, sessionRunning } from './goalPresentation'
 import type { AssistantGoalCommand, AssistantScope, AssistantSession, SourceInput, TurnInput } from './types'
 
@@ -11,7 +11,7 @@ class EditorRefreshError extends Error {}
 const definitiveFailure = (error: unknown) => error instanceof EditorRefreshError || error instanceof PlatformApiError && error.status >= 400 && error.status < 500 && error.status !== 408
 export { sessionRunning } from './goalPresentation'
 
-export function useAssistant(scope: AssistantScope, enabled: boolean, onSaved: () => Promise<void>) {
+export function useAssistant(pageScope: AssistantScope, enabled: boolean, onSaved: () => Promise<void>) {
   const [session, setSession] = useState<AssistantSession | null>(null)
   const [pending, setPending] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
@@ -32,6 +32,9 @@ export function useAssistant(scope: AssistantScope, enabled: boolean, onSaved: (
   const status = useQuery({ queryKey: ['configuration-assistant-status'], queryFn: assistantApi.status, enabled, retry: false })
   const actor = useQuery({ queryKey: ['configuration-assistant-identity'], queryFn: fetchPlatformAuthSession, enabled, retry: false, staleTime: 0 })
   const actorKey = actor.data ? `${actor.data.actorId ?? ''}:${actor.data.customerId ?? ''}` : ''
+  let existing = false
+  try { existing = !!sessionStorage.getItem(`configuration-assistant:${actorKey}:${scopeIdentity(pageScope)}`) } catch { existing = true }
+  const scope = sessionScopeForPage(pageScope, !!status.data?.managedTeam, existing)
   const storageKey = `configuration-assistant:${actorKey}:${scopeIdentity(scope)}`
   const goalStorageKey = `configuration-assistant:${actorKey}:active-goal`
   const pendingGoalKey = `${goalStorageKey}:pending`

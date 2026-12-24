@@ -5,8 +5,25 @@ import ts from 'typescript'
 
 const source = await readFile(new URL('./scope.ts', import.meta.url), 'utf8')
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2020 } })
-const { brainAssistantScope, brainPageAssistantScope, operation, scopeIdentity } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const { brainAssistantScope, brainPageAssistantScope, operation, scopeIdentity, sessionScopeForPage } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
 const root = '/smart-brains/brain-37'
+test('managed editing shares one Brain session but sends the current page as a hint', () => {
+  const api = brainAssistantScope(root + '/capabilities/action%3Aread', '', 'brain-37')
+  const responses = brainAssistantScope(root + '/responses', '', 'brain-37')
+  const managed = page => sessionScopeForPage(page, true, false)
+  assert.equal(scopeIdentity(managed(api)), scopeIdentity(managed(responses)))
+  assert.equal(managed(api).task, 'BRAIN_SETUP')
+  assert.deepEqual(managed(api).editorContext, api.editorContext)
+  assert.notDeepEqual(managed(api).editorContext, managed(responses).editorContext)
+  assert.notEqual(scopeIdentity(managed(api)), scopeIdentity(managed({ ...api, resourceId: 'other' })))
+  assert.equal(sessionScopeForPage(api, true, true), api)
+  assert.equal(sessionScopeForPage(api, false, false), api)
+  for (const page of [brainPageAssistantScope(root + '/action-reviews', '', 'brain-37'),
+    { ...api, task: 'DOCUMENT_PREPARATION' }, { ...api, resourceKind: 'PRIVATE_DATA_PLUGIN' }]) {
+    assert.equal(managed(page), page)
+  }
+})
+
 const expected = {
   '': 'BRAIN_SETUP', '/': 'BRAIN_SETUP', '/capabilities': 'ACTIONS', '/capabilities/actions': 'ACTIONS',
   '/capabilities/action%3Aread': 'ACTIONS', '/capabilities/install%3Aplugin%3Aaction%3Aread': 'ACTIONS',
