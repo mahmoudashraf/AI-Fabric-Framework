@@ -79,6 +79,23 @@ final class AuthoringTaskIntent {
         return query.length() + selection.length() <= 8000 ? query + selection : query;
     }
 
+    // Translate Console labels, not user intent. No draft data or tool schemas here:
+    // the published profiles and the manager still decide who handles this turn.
+    static String teamContext(String task, String query, java.util.Set<String> profiles) {
+        if (!"BRAIN_SETUP".equals(task) || profiles.isEmpty()) return query;
+        var labels = new StringBuilder();
+        if (profiles.contains("models-search")) labels.append(" models-search: generation output token limit, Meaning search, "
+            + "vector and keyword candidates, maximum candidate results, Evidence items for AI and reranking.");
+        if (profiles.contains("responses")) labels.append(" responses: tone, answer style and length, prompts, next steps.");
+        if (profiles.contains("teams")) labels.append(" teams: specialist settings, resolution plans, manager instructions.");
+        if (labels.isEmpty()) return query;
+        String note = "\n\nConsole terminology (reference only, not extra requests):" + labels
+            + " An unsupported assignment or missing field in one specialist's view does not mean the Brain lacks it. "
+            + "Hand back unrelated work. The manager should delegate outstanding work to the appropriate eligible specialist "
+            + "before declaring it unavailable. Do not repeat completed edits.";
+        return query.length() + note.length() <= 8000 ? query + note : query;
+    }
+
     static String hint(String task, com.fasterxml.jackson.databind.JsonNode turn) {
         var section = turn.at("/editorContext/section").textValue();
         if (section == null) return null;

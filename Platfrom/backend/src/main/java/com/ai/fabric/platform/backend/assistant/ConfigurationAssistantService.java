@@ -317,7 +317,8 @@ public class ConfigurationAssistantService {
             JsonNode response = binding.assignments().isEmpty()
                 ? brainRuntime.message(binding, id, work.conversationId(), turnId, work.task(), work.query(),
                     work.preview(), work.corrections(), work.deadline())
-                : brainRuntime.message(binding, id, work.conversationId(), turnId, work.task(), work.query(),
+                : brainRuntime.message(binding, id, work.conversationId(), turnId, work.task(),
+                    AuthoringTaskIntent.teamContext(work.task(), work.query(), binding.assignments().keySet()),
                     work.preview(), work.corrections(), work.deadline(), work.hint());
             tx.executeWithoutResult(ignored -> {
                 var session = owned(id, true); permission(session); var content = content(session); var turn = findTurn(content, turnId);

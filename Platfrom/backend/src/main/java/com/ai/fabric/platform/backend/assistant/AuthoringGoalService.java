@@ -92,7 +92,9 @@ public class AuthoringGoalService {
         authority.set("principal", mapper.valueToTree(principal)); authority.set("login", login);
         authority.set("binding", mapper.valueToTree(binding)); authority.set("allowedPaths", mapper.valueToTree(snapshot.allowedPaths()));
         authority.put("customerId", session.customerId).put("resourceKind", session.resourceKind).put("resourceId", session.resourceId)
-            .put("task", session.task).put("resourceVersion", snapshot.version()).put("originalRequest", AuthoringTaskIntent.runtimeQuery(session.task, turn))
+            .put("task", session.task).put("resourceVersion", snapshot.version())
+            .put("originalRequest", AuthoringTaskIntent.teamContext(session.task,
+                AuthoringTaskIntent.runtimeQuery(session.task, turn), binding.assignments().keySet()))
             .put("conversationId", content.path("conversationId").asText())
             .put("draftWriteGranted", snapshot.editable() && !turn.path("previewOnly").asBoolean());
         authority.set("sourceIds", turn.path("sourceIds").deepCopy()); authority.set("operationIds", turn.path("operationIds").deepCopy());

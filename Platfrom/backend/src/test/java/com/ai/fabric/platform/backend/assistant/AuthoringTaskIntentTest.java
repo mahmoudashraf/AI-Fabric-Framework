@@ -92,6 +92,17 @@ class AuthoringTaskIntentTest {
         assertThat(AuthoringTaskIntent.hint("BRAIN_SETUP", turn)).isEqualTo("PREPARE:BEHAVIOUR");
     }
 
+    @Test void glossaryUsesOnlyEligibleRolesAndCannotReplaceOrTruncateTheRequest() {
+        var roles = java.util.Set.of("models-search", "teams");
+        String query = "What do these controls mean? Do not edit.";
+        assertThat(AuthoringTaskIntent.teamContext("BRAIN_SETUP", query, roles)).startsWith(query)
+            .contains("models-search", "Meaning search", "Evidence items for AI", "teams", "delegate outstanding work")
+            .doesNotContain("responses:", "providerConfig", "authoring_update_draft");
+        assertThat(AuthoringTaskIntent.teamContext("BRAIN_SETUP", query, java.util.Set.of())).isEqualTo(query);
+        assertThat(AuthoringTaskIntent.teamContext("MODELS", query, roles)).isEqualTo(query);
+        assertThat(AuthoringTaskIntent.teamContext("BRAIN_SETUP", "a".repeat(8000), roles)).isEqualTo("a".repeat(8000));
+    }
+
     @Test void responsesUsesTheSummaryAndReceiptWithoutMakingAPreviewOrAReadbackMandatory() {
         var profiles = new ConfigurationAssistantTemplate(new com.fasterxml.jackson.databind.ObjectMapper())
             .behavior().at("/workflowAssistance/profiles");
