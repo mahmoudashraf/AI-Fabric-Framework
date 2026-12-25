@@ -16,7 +16,8 @@ class WorkerTaskIsolationTest {
     @Test void rejectsCrossBundleAccessBeforeManifestLoading() {
         var workflows = mock(WorkflowAssistanceBundle.class);
         when(workflows.externalWorker()).thenReturn(true);
-        when(workflows.workerProfile()).thenReturn(new WorkflowAssistanceBundle.Profile("manager", "Manager",
+        when(workflows.externalIds()).thenReturn(Set.of("manager"));
+        when(workflows.byId("manager")).thenReturn(new WorkflowAssistanceBundle.Profile("manager", "Manager",
             SpecialistId.parse("worker-manager@1"), Set.of(), Set.of("progress", "dispatch", "worker_record_proposal"), List.of()));
         var tasks = mock(ManagedTasksBundle.class);
         var task = mock(ManagedTasksBundle.Task.class);

@@ -100,7 +100,7 @@ class ProdusJourneyPublicationTest {
             Map.of(worker.get("startAction").asText(), Set.of("review:write"),
                 worker.get("steerAction").asText(), Set.of(), worker.get("cancelAction").asText(), Set.of())));
         compiler = new DeploymentConfigCompiler(mapper, new EntityConfigContractService(mapper), null,
-            System.getProperty("produs.fixture.framework", "0.8.75"), authority);
+            System.getProperty("produs.fixture.framework", "0.8.82"), authority);
         ReflectionTestUtils.setField(compiler, "externalWorkers",
             new ExternalWorkerPublication(connections, discoveries, mapper, mock(ExternalIntegrationEndpointPolicy.class)));
     }
@@ -181,6 +181,17 @@ class ProdusJourneyPublicationTest {
     }
 
     @Test void conversationSpecialistNeedsNoWorkerCommandsOrTaskChanges() throws Exception {
+        // For release qualification, compare only the approved task projection, never the rest of a live draft.
+        String source = System.getProperty("produs.fixture.taskSource");
+        String expected = System.getProperty("produs.fixture.taskHash");
+        if (source != null || expected != null) {
+            assertThat(source).isNotBlank();
+            assertThat(expected).matches("sha256:[a-f0-9]{64}");
+            assertThat(System.getProperty("produs.exchange")).isNull();
+            var tasks = mapper.readTree(Path.of(source).toFile()).required("behaviorConfig").required("managedTasks");
+            assertThat(tasks.required("tasks")).hasSize(5);
+            behavior.set("managedTasks", tasks);
+        }
         var before = mapper.readTree(publish(behavior).behaviorConfigJson());
         var candidate = behavior.deepCopy();
         var profiles = candidate.withArray("/workflowAssistance/profiles");
@@ -193,6 +204,7 @@ class ProdusJourneyPublicationTest {
         var mixed = publish(candidate);
         var compiled = mapper.readTree(mixed.behaviorConfigJson());
         assertThat(compiled.required("managedTasks")).isEqualTo(before.required("managedTasks"));
+        if (expected != null) assertThat(compiled.at("/managedTasks/contentHash").textValue()).isEqualTo(expected);
         var members = compiled.at("/workflowAssistance/compiled/profiles");
         assertThat(members.get(0).required("allowedActions")).isEmpty();
         assertThat(members.get(2).required("allowedActions")).isEmpty();
@@ -265,75 +277,17 @@ class ProdusJourneyPublicationTest {
         export(reviewed, "reviewed.json");
     }
 
-    @Test
-    @EnabledIfSystemProperty(named = "produs.fixture.catalogues", matches = ".+")
-    void expandsSixToTwentySixWithoutReapprovingTheOriginalMethods() throws Exception {
-        var root = Path.of(System.getProperty("produs.fixture.catalogues")).toRealPath();
-        var assessment = System.getProperty("produs.fixture.assessment");
-        if (assessment != null) {
-            var task = mapper.readTree(Path.of(assessment).toFile());
-            assertThat(task.required("code").asText()).isEqualTo("journey-assess");
-            behavior.withArray("/managedTasks/tasks").add(task);
-        }
-        var base = new SkillPackageProperties.Review(root.resolve("base/AI-Skills"),
-            "de1a7303034697070bad7a6f8f2795f581f0d824", "f339cebee3e0d3b578328b13fb2a8f515d1564124a94f4e32ceb53180321f902",
-            "ProdUS", "Offline fixture", "synthetic-admin", "Two original methods",
-            deployment.getCustomerId(), deployment.getTenantId(), List.of("performance-review", "reliability-review"));
-        var prior = new SkillPackageProperties.Review(root.resolve("original/AI-Skills"),
-            "4499d6bb568591959259eebb669261be41791e44", "2e8e6206760f6fb393435cb641ab3bb4d334ee85a6ca714407aac757c2b0895d",
-            "ProdUS", "Offline fixture", "synthetic-admin", "Four engineering methods",
-            deployment.getCustomerId(), deployment.getTenantId(), List.of(
-                "architecture-review", "maintainability-review", "control-evidence", "devops-review"));
-        var extra = new SkillPackageProperties.Review(root.resolve("expanded/AI-Skills"),
-            "1a2ce4ddbc87c2dd52feb440086a99ab560d1c3e", "0e83bffaabf5a0494c7797d5d48819a27702b8308a0edbf86c68a6a2c010ba25",
-            "ProdUS", "Offline fixture", "synthetic-admin", "Twenty additional methods",
-            deployment.getCustomerId(), deployment.getTenantId(), List.of("sql-query-review", "request-latency-review",
-                "code-size-review", "frontend-weight-review", "delivery-pipeline-review", "live-functions-review",
-                "feature-gaps-review", "api-contracts-review", "critical-flow-review", "data-integrity-review",
-                "business-rules-review", "test-gaps-review", "ai-code-cleanup-review", "error-recovery-review",
-                "observability-review", "env-config-review", "integrations-review", "ai-quality-review",
-                "payments-review", "resource-cost-review"));
-        var deployments = mock(DeploymentRepository.class);
-        when(deployments.findById(deployment.getId())).thenReturn(Optional.of(deployment));
-        var access = mock(DeploymentAccessService.class, RETURNS_DEEP_STUBS);
-        when(access.summarizeAccess(deployment).canAdmin()).thenReturn(true);
-        var existing = new ReviewedSkillCatalog(deployments, access, new SkillPackageProperties(List.of(base, prior)));
-        var merged = new ReviewedSkillCatalog(deployments, access, new SkillPackageProperties(List.of(base, prior, extra)));
-        var original = behavior.deepCopy();
-        var expanded = behavior.deepCopy();
-        for (var item : merged.options(deployment.getId())) {
-            var pin = ((ObjectNode) item).deepCopy().retain("targetKind", "target", "name", "version", "digest");
-            assertThat(pin.required("targetKind").asText()).isEqualTo("WORKER_PHASE");
-            var name = pin.required("name").asText();
-            if (base.approvedSkills().contains(name) || prior.approvedSkills().contains(name)) {
-                original.withArray(SkillBindings.FIELD).add(pin.deepCopy());
+    @Test void oldWorkerMethodListsCannotAuthorizeARelease() {
+        for (int count : List.of(6, 26)) {
+            var candidate = behavior.deepCopy();
+            var pins = candidate.putArray(SkillBindings.FIELD);
+            for (int i = 0; i < count; i++) {
+                pins.addObject().put("targetKind", "WORKER_PHASE").put("target", "PHASE_" + i)
+                    .put("name", "review-" + i).put("version", "1.0.0").put("digest", "a".repeat(64));
             }
-            expanded.withArray(SkillBindings.FIELD).add(pin);
+            assertThatThrownBy(() -> SkillBindings.validateDraft(candidate)).isInstanceOf(ResponseStatusException.class);
+            assertThatThrownBy(() -> publish(candidate)).isInstanceOf(ResponseStatusException.class);
         }
-        assertThat(original.required(SkillBindings.FIELD)).hasSize(6);
-        assertThat(expanded.required(SkillBindings.FIELD)).hasSize(26);
-        ReflectionTestUtils.setField(compiler, "skills", existing);
-        var first = publish(original);
-        assertThatThrownBy(() -> existing.resolve(deployment, expanded)).isInstanceOf(ResponseStatusException.class);
-        ReflectionTestUtils.setField(compiler, "skills", merged);
-        assertThat(publish(original).configHash()).isEqualTo(first.configHash());
-        var second = publish(expanded);
-        compiler.requireRuntimeArtifactCompatible(version(second));
-        var six = mapper.readTree(first.compositionProvenanceJson()).required(SkillBindings.RELEASE);
-        var all = mapper.readTree(second.compositionProvenanceJson()).required(SkillBindings.RELEASE);
-        assertThat(six.required("workerMethodMapDigest").asText()).isEqualTo("eb305c078bb85363adf23fac868dad8f8e88c7dd18420f77806f3d79cffbb3af");
-        assertThat(all.required("workerMethodMapDigest").asText()).isEqualTo("80276844fd92b93c77d5183db8b9b5b1755b26bfedd7cf4503490b41e7591b9a");
-        var before = mapper.readTree(first.behaviorConfigJson());
-        var after = mapper.readTree(second.behaviorConfigJson());
-        assertThat(after.at("/managedTasks/tasks")).hasSize(assessment == null ? 4 : 5);
-        for (String field : List.of("managedTasks", "workflowAssistance")) assertThat(after.required(field)).isEqualTo(before.required(field));
-        merged.verifyRelease(deployment, before, six);
-        merged.verifyRelease(deployment, after, all);
-        assertThatThrownBy(() -> merged.verifyRelease(deployment, after, six)).isInstanceOf(ResponseStatusException.class);
-        assertThatThrownBy(() -> merged.verifyRelease(deployment, before, all)).isInstanceOf(ResponseStatusException.class);
-        ReflectionTestUtils.setField(compiler, "skills", existing);
-        assertThat(publish(original).configHash()).isEqualTo(first.configHash());
-        assertThatThrownBy(() -> existing.verifyRelease(deployment, after, all)).isInstanceOf(ResponseStatusException.class);
     }
 
     private void export(DeploymentConfigCompiler.CompiledDeploymentVersion mixed, String name) throws Exception {

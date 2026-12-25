@@ -155,6 +155,23 @@ class WorkerEventsTest {
         assertThat(remotePending(state.put("jobId","job"))).isFalse();
     }
 
+    @Test void eachApplicationClosesOnlyItsOwnAdmissionsAcrossRestarts() {
+        var db = new JdbcDataSource();
+        db.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
+        var security = new DurableExecutionSecurity(mapper,"worker-restart-encryption-secret-0001","worker-restart-fingerprint-secret-0001");
+        var journal = new WorkerJournal(db, mapper, security);
+        var owners = Set.of("app:review", "app:search");
+        assertThatThrownBy(() -> journal.drainSubject("other", owners)).isInstanceOf(ResponseStatusException.class);
+        assertThat(journal.drainSubject("app:review", owners)).containsEntry("draining", false);
+        var restart = new WorkerJournal(db, mapper, security);
+        assertThat(restart.drainSubject("app:review", owners)).containsEntry("draining", false);
+        assertThatThrownBy(() -> restart.admit("first", state.put("applicationSubject", "app:review")))
+            .isInstanceOf(ResponseStatusException.class).hasMessageContaining("WORKER_RELEASE_DRAINING");
+        restart.admit("second", state.put("applicationSubject", "app:search"));
+        assertThat(journal.drainSubject("app:search", owners)).containsEntry("draining", true).containsEntry("pending", 1L);
+        assertThatThrownBy(() -> restart.admit("third", state)).isInstanceOf(ResponseStatusException.class);
+    }
+
     @Test void encryptedJournalSurvivesRestartAndCompetingConsumers() throws Exception {
         var db = new JdbcDataSource();
         db.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1");

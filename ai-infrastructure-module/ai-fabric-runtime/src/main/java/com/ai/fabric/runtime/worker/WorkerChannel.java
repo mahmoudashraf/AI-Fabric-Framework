@@ -66,31 +66,43 @@ final class WorkerChannel {
             throw new ResponseStatusException(UNAUTHORIZED, "WORKER_SIGNATURE_INVALID");
     }
 
-    JsonNode authorize(JsonNode state) {
-        var request = mapper.createObjectNode().put("version", 1);
+    ObjectNode authorizationRequest(JsonNode state) {
+        var request = mapper.createObjectNode().put("version", 2);
         for (String field : List.of("snapshotRef", "reviewGrantRef", "bindingId", "applicationSubject"))
             request.set(field, state.required(field));
-        var grant = post(destination.resolve("authorize"), request);
+        request.set("specialistId", state.required("specialistId"));
+        return request;
+    }
+
+    JsonNode authorize(JsonNode state) {
+        return validateGrant(state, post(destination.resolve("authorize"), authorizationRequest(state)));
+    }
+
+    JsonNode validateGrant(JsonNode state, JsonNode grant) {
         if (!grant.path("authorized").isBoolean() || !grant.path("authorized").booleanValue()
             || !state.required("snapshotRef").equals(grant.path("snapshotRef"))
             || !state.required("reviewGrantRef").equals(grant.path("reviewGrantRef")))
             throw new ResponseStatusException(FORBIDDEN, "WORKER_REVIEW_NOT_AUTHORIZED");
-        requireMethodMap(state, grant);
+        requireSameGrant(binding, state, grant);
+        return grant;
+    }
+
+    static void requireSameGrant(JsonNode binding, JsonNode state, JsonNode grant) {
+        // A legacy, mixed, retargeted or malformed grant cannot authorize a command or a resume.
+        if (!grant.isObject() || grant.size() != 6 || !grant.path("authorized").isBoolean()
+            || !grant.path("authorized").booleanValue() || !grant.path("expiresAt").isIntegralNumber()
+            || !grant.path("expiresAt").canConvertToLong() || !binding.required("bindingId").equals(state.path("bindingId"))
+            || !binding.required("applicationSubject").equals(state.path("applicationSubject"))
+            || !state.required("specialistId").equals(grant.path("specialistId"))
+            || !state.required("reviewGrantRef").equals(grant.path("reviewGrantRef"))
+            || !state.required("snapshotRef").equals(grant.path("snapshotRef")))
+            throw new ResponseStatusException(FORBIDDEN, "WORKER_SPECIALIST_DENIED");
         var refs = grant.path("evidenceScope");
         WorkerEvents.refs(state.has("scope") ? state.get("scope") : refs, refs);
         if (refs.isEmpty() || grant.path("expiresAt").asLong() <= Instant.now().toEpochMilli()
-            || state.has("scope") && (state.get("scope").size() != refs.size()
+            || state.has("scope") && (!state.get("scope").equals(refs)
                 || grant.path("expiresAt").asLong() < state.path("deadline").asLong()))
             throw new ResponseStatusException(FORBIDDEN, "WORKER_SCOPE_CHANGED");
-        return grant;
-    }
-    // Compare on every authenticated grant, including retries. Older releases have no map on either side.
-    static void requireMethodMap(JsonNode state, JsonNode grant) {
-        var expected = state.path("workerMethodMapDigest");
-        var actual = grant.path("workerMethodMapDigest");
-        if (expected.isMissingNode() && actual.isMissingNode()) return;
-        if (!expected.isTextual() || !expected.textValue().matches("[a-f0-9]{64}") || !expected.equals(actual))
-            throw new ResponseStatusException(FORBIDDEN, "WORKER_METHOD_MAP_CHANGED");
     }
 
     void deliver(ObjectNode entry) {

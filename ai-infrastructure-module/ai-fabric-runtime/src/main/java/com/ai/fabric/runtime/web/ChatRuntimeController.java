@@ -266,6 +266,8 @@ public class ChatRuntimeController {
         long authStartTime = System.currentTimeMillis();
         RuntimeResolvedIdentity identity = runtimeRequestAuthResolver.resolveVerifiedForChat(servletRequest);
         runtimeRequestAuthResolver.requireScope(identity, SCOPE_CHAT_QUERY, requestPath);
+        if (request.getSpecialistApprovals() != null && request.getApplicationTask() == null)
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST, "CANONICAL_ASSIGNMENT_REQUIRED");
         if (request.getApplicationTask() != null && (controlledTurn == null || request.getConfigurationWork() == null))
             throw new org.springframework.web.server.ResponseStatusException(HttpStatus.BAD_REQUEST, "APPLICATION_TASK_REQUIRES_CANONICAL_MESSAGE");
         if (request.getConfigurationWork() != null) {

@@ -19,7 +19,8 @@ record ConversationTeamCapabilities(List<Grant> grants, AIActionRegistry actions
 
     static ConversationTeamCapabilities published(WorkflowAssistanceBundle bundle, SpecialistRegistry specialists,
         AIActionRegistry actions, int order) {
-        var grants = bundle.profiles().values().stream().filter(profile -> profile.delegatedProfiles().isEmpty()).map(profile -> {
+        var grants = bundle.profiles().values().stream().filter(profile -> profile.delegatedProfiles().isEmpty()
+            && !bundle.externalIds().contains(profile.id())).map(profile -> {
             var capability = bundle.registered(profile, specialists).definition().executionProfile().requestedCapabilities();
             // These exact references grant the internal profile access, not additional applicant permissions.
             var scopes = new LinkedHashSet<>(profile.requiredScopes());

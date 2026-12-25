@@ -1,6 +1,8 @@
 package com.ai.fabric.runtime.worker;
 
+import ai.fabric.chat.control.JdbcConversationControlStore;
 import ai.fabric.execution.config.AIExecutionProperties;
+import ai.fabric.execution.state.JdbcDurableExecutionRepository;
 import ai.fabric.execution.gateway.AIExecutionGateway;
 import ai.fabric.execution.gateway.DurableAIExecutionGateway;
 import ai.fabric.execution.gateway.DurableGoalExecutionHost;
@@ -10,6 +12,7 @@ import ai.fabric.execution.specialist.client.SpecialistClientFactory;
 import ai.fabric.execution.specialist.manifest.*;
 import ai.fabric.intent.action.AIActionRegistry;
 import ai.fabric.intent.action.connector.*;
+import com.ai.fabric.runtime.budget.RuntimeBudgetTurnScopes;
 import com.ai.fabric.runtime.config.RuntimeCapabilityManifestService;
 import com.ai.fabric.runtime.specialist.assistance.SpecialistAssistanceBundle;
 import com.ai.fabric.runtime.specialist.assistance.SpecialistAssistanceConfiguration;
@@ -27,10 +30,12 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.test.util.TestPropertyValues;
 import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -39,12 +44,14 @@ import static org.mockito.Mockito.*;
 class ProdusJourneyRuntimeTest {
     private final ObjectMapper mapper = new ObjectMapper();
     private final Path exchange = Path.of(System.getProperty("produs.exchange"));
+    @TempDir Path brainDirectory;
     private final ConnectorActionCatalogService catalog = mock(ConnectorActionCatalogService.class);
     private final ActionConnectorExecutor transport = mock(ActionConnectorExecutor.class);
     private final DurableAIExecutionGateway gateway = mock(DurableAIExecutionGateway.class);
 
     @ParameterizedTest
-    @CsvSource({"publication.json,overview.json", "reviewed.json,reviewed-overview.json"})
+    @CsvSource({"publication.json,overview.json", "reviewed.json,reviewed-overview.json",
+        "conversation.json,conversation-overview.json"})
     void publishedWorkerAndJourneyTasksShareOneReadyRegistry(String source, String readback) throws Exception {
         var publication = mapper.readTree(exchange.resolve(source).toFile());
         var manifest = publication.required("manifest");
@@ -53,17 +60,25 @@ class ProdusJourneyRuntimeTest {
         var workflow = workflow(behavior.required("workflowAssistance"));
         var actions = publication.required("runtimeActions").required("actions");
         assertThat(workflow.workerActionPins()).hasSize(4);
-        assertThat(workflow.workerProfile().allowedActions()).hasSize(5).contains("worker_record_proposal");
+        assertThat(workflow.byId("repository-review").allowedActions()).hasSize(5).contains("worker_record_proposal");
         when(catalog.getCatalog()).thenReturn(connectorCatalog(actions));
         when(transport.hasMcpActionExecutor()).thenReturn(true);
 
         String before;
         try (var baseline = start(manifest, new ManagedTasksBundle(mapper, "", ""), workflow)) {
             before = managerHash(baseline, workflow);
+            assertThat(baseline.getBean(WorkflowAssistanceStatus.class).status())
+                .containsEntry("assignmentBound", false).containsEntry("checkpointStore", "UNAVAILABLE");
         }
         try (var mixed = start(manifest, tasks, workflow)) {
             assertThat(managerHash(mixed, workflow)).isNotBlank().isEqualTo(before);
             var registry = mixed.getBean(SpecialistRegistry.class);
+            if (source.equals("conversation.json")) {
+                assertThat(workflow.byId("adviser").allowedActions()).isEmpty();
+                assertThat(workflow.byId("manager").allowedActions()).isEmpty();
+                assertThat(workflow.team(registry).members()).hasSize(2);
+                assertThat(workflow.externalIds()).containsExactly("repository-review");
+            }
             assertThat(tasks.tasks()).hasSize(publication.at("/fixture/outputs").size());
             for (var task : tasks.tasks()) verifyTask(registry, task, publication.required("fixture"));
             verifyTechnicalCases(registry, tasks);
@@ -77,7 +92,8 @@ class ProdusJourneyRuntimeTest {
             var taskService = mixed.getBean(ManagedTaskService.class);
             var workerService = mixed.getBean(WorkflowAssistanceStatus.class);
             assertThat(taskService.ready()).isTrue();
-            assertThat(workerService.status()).containsEntry("ready", true).containsEntry("workerBound", true);
+            assertThat(workerService.status()).containsEntry("ready", true).containsEntry("workerBound", true)
+                .containsEntry("assignmentBound", true).containsEntry("checkpointStore", "BRAIN_CHAT_DATABASE");
             var overview = mapper.createObjectNode();
             if ("reviewed.json".equals(source) && Files.exists(exchange.resolve("requests.json"))) {
                 overview.put("taskClientFingerprint", ProdusJourneyWire.check(exchange, publication, registry, tasks,
@@ -86,6 +102,8 @@ class ProdusJourneyRuntimeTest {
 
             overview.set("managedTasks", mapper.valueToTree(taskService.status()));
             overview.set("workflowAssistance", mapper.valueToTree(workerService.status()));
+            assertThat(overview.at("/workflowAssistance/profiles").findValues("external")).isEmpty();
+            assertThat(workflow.worker("repository-review").has("revision")).isTrue();
             overview.set("capabilityManifest", mixed.getBean(RuntimeCapabilityManifestService.class).manifest());
 
             var drifted = actions.deepCopy();
@@ -103,7 +121,7 @@ class ProdusJourneyRuntimeTest {
         ((ObjectNode) tasks.at("/compiled/tasks/0/inputSchema")).put("additionalProperties", true);
         assertThatThrownBy(() -> tasks(tasks)).isInstanceOf(IllegalStateException.class);
         var workflow = behavior.required("workflowAssistance");
-        ((ObjectNode) workflow.at("/compiled/worker")).put("revision", 2);
+        ((ObjectNode) workflow.at("/compiled/profiles/1/external")).put("revision", 2);
         assertThatThrownBy(() -> workflow(workflow)).isInstanceOf(IllegalStateException.class);
     }
 
@@ -120,7 +138,7 @@ class ProdusJourneyRuntimeTest {
     }
 
     private String managerHash(AnnotationConfigApplicationContext context, WorkflowAssistanceBundle worker) {
-        return context.getBean(SpecialistRegistry.class).requireRegistered(worker.workerProfile().specialist()).contentHash();
+        return context.getBean(SpecialistRegistry.class).requireRegistered(worker.byId("repository-review").specialist()).contentHash();
     }
 
     @SuppressWarnings("unchecked")
@@ -185,6 +203,22 @@ class ProdusJourneyRuntimeTest {
             "AI_FABRIC_RUNTIME_TENANT_ID=tenant", "AI_FABRIC_RUNTIME_CUSTOMER_ID=customer",
             "PLATFORM_DEPLOYMENT_VERSION_ID=" + manifest.required("versionId").asText(),
             "loomai.mcp.target-profile-id=stage").applyTo(context);
+        context.registerBean(ai.fabric.config.OrchestrationProperties.class, () -> {
+            var config = new ai.fabric.config.OrchestrationProperties();
+            var limits = config.getAutonomy();
+            limits.setEnabled(true); limits.setDefaultEnabled(true); limits.setMaxElapsedSeconds(600);
+            limits.setMaxActionsPerSegment(8); limits.setMaxWritesPerSegment(3); limits.setMaxModelCallsPerSegment(12);
+            limits.setMaxCorrectionsPerSegment(3); limits.setSegmentSeconds(30);
+            limits.setMaxConsecutiveNoProgress(8); limits.setMaxConsecutivePlannerFailures(4);
+            return config;
+        });
+        context.registerBean(ai.fabric.intent.orchestration.pipeline.steps.ConversationalAutonomyStep.class,
+            () -> mock(ai.fabric.intent.orchestration.pipeline.steps.ConversationalAutonomyStep.class));
+        context.registerBean(ai.fabric.intent.orchestration.pipeline.steps.BoundedWorkflowStep.class, () -> {
+            var step = mock(ai.fabric.intent.orchestration.pipeline.steps.BoundedWorkflowStep.class);
+            when(step.getOrder()).thenReturn(20);
+            return step;
+        });
         context.registerBean(ObjectMapper.class, () -> mapper);
         context.registerBean(ManagedTasksBundle.class, () -> tasks);
         context.registerBean(WorkflowAssistanceBundle.class, () -> worker);
@@ -194,17 +228,28 @@ class ProdusJourneyRuntimeTest {
             () -> new ConnectorActionsRegistryContributor(new AIActionConnectorProperties(), catalog, transport));
         context.register(WorkerProposalContributor.class, AIActionRegistry.class, WorkflowRuntimeConfiguration.class,
             SpecialistAssistanceConfiguration.class, RuntimeCapabilityManifestService.class);
-        context.registerBean(SpecialistRegistry.class, () -> bootstrap(context, 1 + tasks.tasks().size()));
+        context.registerBean(SpecialistRegistry.class, () -> bootstrap(context, worker.profiles().size() + tasks.tasks().size()));
         context.registerBean(AIExecutionGateway.class, () -> gateway);
         context.registerBean(SpecialistClientFactory.class,
             () -> new DefaultSpecialistClientFactory(context.getBean(SpecialistRegistry.class), gateway, mapper));
-        context.registerBean(AuthoringPlatformClient.class, () -> mock(AuthoringPlatformClient.class));
+        context.registerBean(AuthoringPlatformClient.class, () -> {
+            var client = mock(AuthoringPlatformClient.class);
+            when(client.releaseId()).thenReturn(manifest.required("versionId").asText());
+            return client;
+        });
+        context.registerBean(RuntimeConfiguredWorkflowDispatcher.class, () -> mock(RuntimeConfiguredWorkflowDispatcher.class));
+        context.registerBean(RuntimeBudgetTurnScopes.class, () -> mock(RuntimeBudgetTurnScopes.class));
+        // Only the mixed runtime has the shared, persistent chat and execution store.
+        if (!tasks.tasks().isEmpty()) {
+            var database = new DriverManagerDataSource("jdbc:h2:file:" + brainDirectory.resolve("brain")
+                + ";MODE=PostgreSQL;DB_CLOSE_ON_EXIT=FALSE", "sa", "");
+            context.registerBean(DriverManagerDataSource.class, () -> database);
+            context.registerBean(JdbcConversationControlStore.class, () -> new JdbcConversationControlStore(database, mapper, true));
+            context.registerBean(JdbcDurableExecutionRepository.class, () -> new JdbcDurableExecutionRepository(database, true));
+        }
         context.registerBean(DurableGoalExecutionHost.class, () -> mock(DurableGoalExecutionHost.class));
         context.registerBean(WorkflowAssistanceStatus.WorkerReadiness.class, () -> new WorkflowAssistanceStatus.WorkerReadiness() {
             @Override public boolean ready(WorkflowAssistanceBundle candidate) { return candidate == worker; }
-            @Override public String methodMapDigest() {
-                return manifest.at("/compositionProvenance/skillRelease/workerMethodMapDigest").asText("");
-            }
         });
         context.register(WorkflowStatusTestConfiguration.class, ManagedTaskGuard.class, ManagedTaskConfiguration.class, ManagedTaskService.class);
         context.refresh();

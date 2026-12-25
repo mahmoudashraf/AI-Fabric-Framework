@@ -31,7 +31,7 @@ public final class WorkflowAssistanceBundle {
     public static final String APPLICATION_TASK = "APPLICATION_TASK";
     public static final String APPLICATION_SCOPE = "workflow:execute";
     static final String BUSINESS_CHAT = "BUSINESS_CHAT";
-    static final String EXTERNAL_WORKER = "EXTERNAL_WORKER";
+    private final Map<String, JsonNode> external = new LinkedHashMap<>();
     static final String WORKER_PROPOSAL = "worker_record_proposal";
     private static final Map<String, Integer> WORKER_LIMITS = Map.of(
         "revision", Integer.MAX_VALUE, "maxSteers", 1000, "maxCalls", 10000, "maxTokens", 100_000_000,
@@ -74,6 +74,10 @@ public final class WorkflowAssistanceBundle {
             for (var item : content.path("profiles")) {
                 String id = text(item, "id", 48); String name = text(item, "name", 120);
                 if (!id.matches("[a-z][a-z0-9]*(?:-[a-z0-9]+)*")) throw invalid();
+                boolean remote = "EXTERNAL".equals(item.path("execution").textValue());
+                if (remote != item.has("external") || !remote && item.has("execution")
+                    && !"INTERNAL".equals(item.path("execution").textValue())) throw invalid();
+                if (remote) external.put(id, item.path("external").deepCopy());
                 var specialist = SpecialistId.parse(text(item, "specialistRef", 128));
                 var scopes = new LinkedHashSet<String>();
                 if (!item.path("requiredScopes").isArray() || item.path("requiredScopes").size() > 64) throw invalid();
@@ -108,13 +112,13 @@ public final class WorkflowAssistanceBundle {
                 if (!task.matches("[A-Z][A-Z0-9_]{1,63}") || !profiles.containsKey(profile) || routes.putIfAbsent(task, profile) != null) throw invalid();
             }
             bindings = Map.copyOf(routes);
-            if (content.has("entryPoint") && !businessChat() && !externalWorker() && !applicationTask()) throw invalid();
+            if (content.has("entryPoint") && !businessChat() && !applicationTask()) throw invalid();
             if (managed()) {
                 if (!authoring() && !businessChat() || !content.at("/goal/enabled").asBoolean()
                     || content.at("/policy/maxModelCalls").asInt() < 3) throw invalid();
                 managedPolicy();
             } else if (!businessChat() && content.has("managerMode")) throw invalid();
-            if (!externalWorker() && (content.has("worker") || content.has("workerActionPins"))) throw invalid();
+            if (content.has("worker") || externalWorker() != content.has("workerActionPins") || externalWorker() && !businessChat()) throw invalid();
             if (!authoring() && !content.at("/goal/enabled").booleanValue()) throw invalid();
             if (applicationTask()) {
                 if (bindings.isEmpty() || !content.has("writeReceivers")
@@ -136,14 +140,27 @@ public final class WorkflowAssistanceBundle {
                         || !java.util.Collections.disjoint(profile.allowedActions(), AuthoringPlatformClient.WRITES)) throw invalid();
                 }
             } else if (!authoring() && !bindings.isEmpty()) throw invalid();
-            if (externalWorker()) validateWorker();
+            if (externalWorker()) {
+                var distinct = new java.util.HashSet<String>();
+                var commands = new java.util.HashSet<String>();
+                for (var id : external.keySet()) {
+                    validateWorker(id);
+                    if (!distinct.add(worker(id).path("bindingId").textValue())) throw invalid();
+                    for (var field : WORKER_COMMANDS)
+                        if (!commands.add(external.get(id).path(field).asText())) throw invalid();
+                }
+                for (var p : profiles.values())
+                    if (!external.containsKey(p.id()) && !java.util.Collections.disjoint(commands, p.allowedActions())) throw invalid();
+            }
             if (businessChat() || managed()) validateTeam();
         } catch (Exception failure) { throw invalid(); }
     }
     public boolean enabled() { return hash != null; }
     public boolean managed() { return content.has("managedTeam"); }
     private WorkflowTeamPolicy managedPolicy() {
-        if (!managed()) return WorkflowTeamPolicy.disabled();
+        if (!managed()) return assignmentChat()
+            ? new WorkflowTeamPolicy(true, 0, WorkflowTeamPolicy.Discovery.AUTOMATIC, false)
+            : WorkflowTeamPolicy.disabled();
         var options = content.path("managedTeam");
         if (!options.isObject() || options.size() != 4 || !options.path("version").isIntegralNumber()
             || options.path("version").asLong() != 1 || !options.path("continuityMinutes").isIntegralNumber()
@@ -169,33 +186,33 @@ public final class WorkflowAssistanceBundle {
     public Map<String, Profile> profiles() { return profiles; }
     public boolean authoring() { return enabled() && !content.has("entryPoint"); }
     public boolean applicationTask() { return APPLICATION_TASK.equals(content.path("entryPoint").textValue()); }
-    public String workScope() { return applicationTask() ? APPLICATION_SCOPE : "configuration:author"; }
+    public boolean assignmentChat() { return businessChat() && externalWorker(); }
+    public boolean backendWork() { return applicationTask() || assignmentChat(); }
+    public String workScope() { return backendWork() ? APPLICATION_SCOPE : "configuration:author"; }
     public String writeReceiver(String action) { return content.path("writeReceivers").path(action).textValue(); }
     public boolean writesAllowed(Profile profile) {
         return applicationTask() && profile.allowedActions().stream().anyMatch(action -> writeReceiver(action) != null);
     }
     public boolean businessChat() { return BUSINESS_CHAT.equals(content.path("entryPoint").textValue()); }
-    public boolean externalWorker() { return EXTERNAL_WORKER.equals(content.path("entryPoint").textValue()); }
-    public JsonNode worker() {
-        if (!externalWorker()) throw invalid();
-        return content.get("worker").deepCopy();
+    public boolean externalWorker() { return !external.isEmpty(); }
+    public Set<String> externalIds() { return Set.copyOf(external.keySet()); }
+    public JsonNode worker(String id) {
+        if (id == null || !external.containsKey(id)) throw invalid();
+        return external.get(id).deepCopy();
     }
     public JsonNode workerActionPins() {
         if (!externalWorker()) throw invalid();
         return content.get("workerActionPins").deepCopy();
     }
-    public Profile workerProfile() {
-        if (!externalWorker()) throw invalid();
-        return byId(defaultProfile);
-    }
-    // This artifact grants outbound delivery, command effects and finite run limits, not just presentation metadata.
-    private void validateWorker() {
-        var root = workerProfile();
-        var worker = content.path("worker");
+
+    // Each remote leaf gets only the reviewed commands; no other team member inherits them.
+    private void validateWorker(String id) {
+        var root = byId(id);
+        var worker = external.get(id);
         var pins = content.path("workerActionPins");
-        if (profiles.size() != 1 || !root.delegatedProfiles().isEmpty() || root.requiredScopes().contains("configuration:author")
+        if (defaultProfile.equals(id) || !root.delegatedProfiles().isEmpty() || root.requiredScopes().contains("configuration:author")
             || !worker.isObject() || worker.size() != WORKER_LIMITS.size() + WORKER_COMMANDS.size() + 5
-            || !pins.isObject() || pins.size() != WORKER_COMMANDS.size()
+            || !pins.isObject() || pins.size() != WORKER_COMMANDS.size() * external.size()
             || !content.at("/policy/maxWriteSteps").isIntegralNumber() || content.at("/policy/maxWriteSteps").intValue() < 1) throw invalid();
         for (var field : List.of("bindingId", "workerKeyId", "deliveryKeyId")) {
             if (!text(worker, field, 128).matches("[A-Za-z0-9][A-Za-z0-9._-]*")) throw invalid();
@@ -243,10 +260,12 @@ public final class WorkflowAssistanceBundle {
         var ceiling = new LinkedHashSet<String>();
         for (var id : manager.delegatedProfiles()) {
             var child = byId(id);
-            if (!child.delegatedProfiles().isEmpty() || child.allowedActions().isEmpty()
+            boolean conversationOnly = assignmentChat() && !external.containsKey(id)
+                && child.requiredScopes().equals(Set.of("specialist:" + child.specialist()));
+            if (!child.delegatedProfiles().isEmpty() || child.allowedActions().isEmpty() && !conversationOnly
                 || !manager.requiredScopes().contains("specialist:" + child.specialist())
-                || managed() && !manager.requiredScopes().containsAll(child.requiredScopes())) throw invalid();
-            ceiling.addAll(child.allowedActions());
+                || !external.containsKey(id) && managed() && !manager.requiredScopes().containsAll(child.requiredScopes())) throw invalid();
+            if (!external.containsKey(id)) ceiling.addAll(child.allowedActions());
         }
         if (!ceiling.equals(manager.allowedActions()) || ceiling.contains(WORKER_PROPOSAL)) throw invalid();
     }
@@ -272,7 +291,7 @@ public final class WorkflowAssistanceBundle {
                 || execution.workflowPolicy().maxWrites() != (pinned.isEmpty() ? 0 : content.at("/policy/maxWriteSteps").asInt()))
                 throw invalid();
         }
-        if (externalWorker() && (!capabilities.requestableReadActions().equals(Set.of(content.at("/worker/statusAction").textValue()))
+        if (external.containsKey(profile.id()) && (!capabilities.requestableReadActions().equals(Set.of(worker(profile.id()).path("statusAction").textValue()))
             || execution.workflowPolicy().maxWrites() < 1)) throw invalid();
         return registered;
     }
@@ -290,6 +309,9 @@ public final class WorkflowAssistanceBundle {
         var members = manager.delegatedProfiles().stream().map(id -> {
             var registration = definitions.get(id);
             var instructions = registration.definition().instructions();
+            if (external.containsKey(id))
+                return new ConversationTeam.Member(WorkflowDelegationProfile.external(id, hash + ":" + registration.contentHash(),
+                    instructions.promptOverlay()), instructions.objective());
             return new ConversationTeam.Member(new WorkflowDelegationProfile(id, registration.contentHash(),
                 instructions.promptOverlay(), byId(id).allowedActions().stream().sorted().toList()), instructions.objective());
         }).toList();
@@ -329,6 +351,8 @@ public final class WorkflowAssistanceBundle {
     }
 
     public Profile select(String task, String requestedProfile) {
+        if (assignmentChat() && "CONVERSATION".equals(task) && (requestedProfile == null || defaultProfile.equals(requestedProfile)))
+            return byId(defaultProfile);
         if ((!authoring() && !applicationTask()) || task == null || !task.matches("[A-Z][A-Z0-9_]{1,63}")
             || !bindings.containsKey(task) && (applicationTask() || !"CONFIGURATION".equals(task))) throw new IllegalArgumentException("WORKFLOW_TASK_UNAVAILABLE");
         String configured = managed() ? defaultProfile : bindings.getOrDefault(task, defaultProfile);

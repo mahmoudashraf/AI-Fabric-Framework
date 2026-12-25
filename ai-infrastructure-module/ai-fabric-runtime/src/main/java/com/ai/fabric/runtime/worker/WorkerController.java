@@ -32,7 +32,6 @@ final class WorkerController {
     private RuntimeResolvedIdentity caller(HttpServletRequest request, String permission) {
         var caller = auth.resolveVerifiedPrivateContext(request, "external review");
         auth.requireScope(caller, "worker:" + permission, "external review");
-        workers.requireOwner(caller);
         return caller;
     }
     private byte[] read(HttpServletRequest request, int limit) throws IOException {
@@ -50,8 +49,7 @@ final class WorkerController {
 
     @PostMapping("/releases/{releaseId}/drain")
     Object drain(HttpServletRequest request, @PathVariable("releaseId") String releaseId) {
-        caller(request, "drain");
-        return workers.beginDrain(releaseId);
+        return workers.beginDrain(releaseId, caller(request, "drain"));
     }
 
     @PostMapping("/runs")
@@ -65,22 +63,22 @@ final class WorkerController {
 
     @GetMapping({"/runs/{runId}", "/runs/{runId}/result"})
     Object status(HttpServletRequest request, @PathVariable("runId") String runId) {
-        caller(request, "read");
-        return json.convertValue(workers.view(runId, null), Map.class);
+        var target = workers.forRun(runId, caller(request, "read"));
+        return json.convertValue(target.view(runId, null), Map.class);
     }
 
     @GetMapping("/runs/{runId}/events")
     Object replay(HttpServletRequest request, @PathVariable("runId") String runId, @RequestParam(name = "after", defaultValue = "") String after) {
-        caller(request, "read");
-        return json.convertValue(workers.view(runId, after), Map.class);
+        var target = workers.forRun(runId, caller(request, "read"));
+        return json.convertValue(target.view(runId, after), Map.class);
     }
 
     @PostMapping("/runs/{runId}/{command:input|cancel}")
     @ResponseStatus(HttpStatus.ACCEPTED)
     Object control(HttpServletRequest request, @PathVariable("runId") String runId, @PathVariable("command") String command,
                    @RequestHeader("Idempotency-Key") String key) throws IOException {
-        caller(request, command);
-        return json.convertValue(workers.control(runId, command, key, parse(read(request, 16384))), Map.class);
+        var target = workers.forRun(runId, caller(request, command));
+        return json.convertValue(target.control(runId, command, key, parse(read(request, 16384))), Map.class);
     }
 
     @PostMapping("/bindings/{bindingId}/events")
@@ -90,9 +88,10 @@ final class WorkerController {
         for (String name : java.util.List.of("Key-Id", "Timestamp", "Nonce", "Signature"))
             if (java.util.Collections.list(request.getHeaders("X-LoomAI-" + name)).size() != 1)
                 throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
-        byte[] body = read(request, workers.maxBytes(bindingId));
-        workers.authenticate(bindingId, request.getHeader("X-LoomAI-Key-Id"), request.getHeader("X-LoomAI-Timestamp"),
+        var target = workers.forBinding(bindingId);
+        byte[] body = read(request, target.maxBytes(bindingId));
+        target.authenticate(bindingId, request.getHeader("X-LoomAI-Key-Id"), request.getHeader("X-LoomAI-Timestamp"),
             request.getHeader("X-LoomAI-Nonce"), request.getHeader("X-LoomAI-Signature"), body);
-        return json.convertValue(workers.event(parse(body)), Map.class);
+        return json.convertValue(target.event(parse(body)), Map.class);
     }
 }

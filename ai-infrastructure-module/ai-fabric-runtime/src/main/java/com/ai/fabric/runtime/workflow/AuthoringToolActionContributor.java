@@ -49,9 +49,7 @@ public final class AuthoringToolActionContributor implements AIActionRegistryCon
                 for (String field : List.of("offset", "limit")) schemas.put(field, AIActionParamSchema.builder().name(field).type(AIActionParamType.INTEGER).build());
             }
             if ("authoring_check_candidate".equals(name) || "authoring_update_draft".equals(name)) {
-                schemas.put("changes", AIActionParamSchema.builder().name("changes").type(AIActionParamType.ARRAY).required(true)
-                    .description("Structured changes following the selected resource's contracts: operation SET, REMOVE, UPSERT or REMOVE_ITEM; path; optional key; value. Read the context/contracts before proposing changes.")
-                    .items(AIActionParamSchema.builder().type(AIActionParamType.OBJECT).build()).build());
+                schemas.put("changes", changes());
                 required.add("changes");
             }
             if (write) {
@@ -95,6 +93,27 @@ public final class AuthoringToolActionContributor implements AIActionRegistryCon
             return ActionResult.builder().success(false).errorCode("AUTHORING_TOOL_OUTCOME_UNAVAILABLE").build();
         }
     }
+    private static AIActionParamSchema changes() {
+        var item = AIActionParamSchema.builder().type(AIActionParamType.OBJECT).required(true)
+            .requiredProperties(List.of("operation", "path"))
+            .properties(Map.of(
+                "operation", AIActionParamSchema.builder().type(AIActionParamType.STRING)
+                    .allowedValues(List.of("SET", "REMOVE", "UPSERT", "REMOVE_ITEM")).build(),
+                "path", AIActionParamSchema.builder().type(AIActionParamType.STRING)
+                    .description("JSON Pointer relative to the draft. The configuration response wrapper is not a path segment.").build(),
+                "key", AIActionParamSchema.builder().type(AIActionParamType.STRING)
+                    .requiredWhen(Map.of("operation", List.of("UPSERT", "REMOVE_ITEM")))
+                    .description("Stable item identity for named collection operations.").build(),
+                "value", AIActionParamSchema.builder().type(AIActionParamType.UNKNOWN)
+                    .requiredWhen(Map.of("operation", List.of("SET", "UPSERT")))
+                    .description("SET: JSON value. UPSERT: object matching key. For a preset selection set only the requested presetId string.").build()))
+            .example(Map.of("operation", "SET", "path", "/promptConfig/aiBehaviour/tone/presetId", "value", "warm"))
+            .build();
+        return AIActionParamSchema.builder().name("changes").type(AIActionParamType.ARRAY).required(true)
+            .description("Read the assigned context first. The example illustrates syntax only; use only requested, authorized fields.")
+            .items(item).build();
+    }
+
     private static AIActionParamSchema strings(String field) {
         return AIActionParamSchema.builder().name(field).type(AIActionParamType.ARRAY)
             .items(AIActionParamSchema.builder().type(AIActionParamType.STRING).build()).build();

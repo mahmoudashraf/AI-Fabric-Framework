@@ -75,13 +75,16 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
     public void setBudgetScopes(com.ai.fabric.runtime.budget.RuntimeBudgetTurnScopes scopes) { budgetScopes = scopes; }
     private record Invocation(ChatQueryRequest.ConfigurationWork work, RuntimeResolvedIdentity identity,
                               RuntimeConversationTurn turn, OrchestrationContext host, Instant deadline,
-                              WorkflowAssistanceBundle.Profile profile, String owner, GoalExecutionClaim goal) { }
+                              WorkflowAssistanceBundle.Profile profile, String owner, GoalExecutionClaim goal,
+                              ai.fabric.intent.orchestration.workflow.ExternalAssignmentHost assignments) { }
 
     AutoCloseable installSegment(ChatQueryRequest.ConfigurationWork work, RuntimeResolvedIdentity identity,
         RuntimeConversationTurn turn, OrchestrationContext host, Instant deadline,
-        WorkflowAssistanceBundle.Profile profile, GoalExecutionClaim claim) {
+        WorkflowAssistanceBundle.Profile profile, GoalExecutionClaim claim,
+        ai.fabric.intent.orchestration.workflow.ExternalAssignmentHost assignments) {
+        if (bundle.assignmentChat() != (assignments != null)) throw new SecurityException("ASSIGNMENT_HOST_REQUIRED");
         if (current.get() != null) throw new IllegalStateException("WORKFLOW_HOST_ALREADY_BOUND");
-        var invocation = new Invocation(work, identity, turn, host, deadline, profile, claim.leaseOwner(), claim);
+        var invocation = new Invocation(work, identity, turn, host, deadline, profile, claim.leaseOwner(), claim, assignments);
         current.set(invocation);
         return () -> {
             if (current.get() != invocation) throw new IllegalStateException("WORKFLOW_HOST_BINDING_LOST");
@@ -115,7 +118,7 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
             profile.specialist().toString(), snapshot.revision(), snapshot.sourceTurnCount(), snapshot.historyMessages(), snapshot.capturedAt());
         var snapshotRegistry = required(snapshots);
         var binding = snapshotRegistry.approve(new ConversationBinding(identity.ownerId(), body.getConversationId()), approved);
-        var invocation = new Invocation(work, identity, turn, host, deadline, profile, turn.lease().leaseId(), null);
+        var invocation = new Invocation(work, identity, turn, host, deadline, profile, turn.lease().leaseId(), null, null);
         current.set(invocation);
         try {
             var input = mapper.createObjectNode().put("query", body.getQuery());
@@ -170,7 +173,7 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
     public WorkflowAssistanceBundle.Profile validate(ChatQueryRequest body, RuntimeResolvedIdentity identity, RuntimeConversationTurn turn) {
         var work = Objects.requireNonNull(body.getConfigurationWork());
         var auth = identity.getAuthContext();
-        boolean application = bundle.applicationTask();
+        boolean application = bundle.backendWork();
         if (application) ApplicationTaskAuthority.requireCaller(auth, clock.instant());
         if (!(application ? !platform.enabled() && body.getApplicationTask() != null && body.getApplicationTask().equals(work.task())
                 && work.goalMode() && Objects.equals(work.authorityDeadline(), auth.getExpiresAt())
@@ -192,7 +195,7 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
         var registry = required(registries); var definition = registry.require(profile.specialist());
         if (application) {
             bundle.registered(profile, registry);
-            if (work.previewOnly() == bundle.writesAllowed(profile)) throw new SecurityException("APPLICATION_TASK_WRITE_MODE_INVALID");
+            if (work.previewOnly() == (bundle.assignmentChat() || bundle.writesAllowed(profile))) throw new SecurityException("APPLICATION_TASK_WRITE_MODE_INVALID");
         }
         if (!definition.executionProfile().workflowPolicy().enabled() || definition.inputAdapter().recordValidatedTurns())
             throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "CONFIGURED_AUTHORING_PROFILE_INVALID");
@@ -254,7 +257,9 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
             if (leaseWindow.isNegative() || leaseWindow.isZero()) throw new WorkflowAllowance.Stop("WORKFLOW_AUTHORITY_EXPIRED");
             if (leaseWindow.compareTo(segmentTimeout) < 0) segmentTimeout = leaseWindow;
         }
-        var effective = new WorkflowPolicy(true, published.maxActions(), invocation.work().previewOnly() ? 0 : published.maxWrites(),
+        // Assignment commands consume the published write allowance without granting the manager any local writes.
+        int maxWrites = bundle.assignmentChat() ? bundle.content().at("/policy/maxWriteSteps").intValue() : published.maxWrites();
+        var effective = new WorkflowPolicy(true, published.maxActions(), invocation.work().previewOnly() ? 0 : maxWrites,
             published.maxModelCalls(), invocation.work().maxCorrections(), segmentTimeout,
             invocation.goal() == null ? WorkflowGoalPolicy.disabled() : published.goal());
         var root = new BoundedWorkflowRunner.Request(workId, requestHash, authorityHash, registered.contentHash(),
@@ -268,7 +273,8 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
             metadata.put("authoringCancellationEpoch", invocation.work().cancellationEpoch()); metadata.put("authoringSegment", invocation.work().segment());
         }
         context.setMetadata(metadata);
-        var team = bundle.managed() ? bundle.authoringTeam(invocation.work().task(), required(registries)) : null;
+        var team = bundle.assignmentChat() ? bundle.team(required(registries))
+            : bundle.managed() ? bundle.authoringTeam(invocation.work().task(), required(registries)) : null;
         var continuity = team == null || conversations == null ? null : new ai.fabric.chat.control.ConversationWorkflowContinuity(
             conversations, invocation.turn().lease(), clock, record.createdAt(),
             security.canonicalHash(List.of(invocation.work().sessionId(), invocation.work().releaseId(),
@@ -292,7 +298,7 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
             public boolean requiresWriteBinding() { return bundle.applicationTask(); }
 
             public Permit authorizeWrite(String action, String operation, String connectorUrl, boolean lookup, String parameters) {
-                verify(root);
+                verifyBoundGuard(WorkflowBoundary.WRITE_PROOF);
                 var auth = invocation.identity().getAuthContext();
                 var settings = connectorSettings.getIfUnique();
                 String receiver = bundle.writeReceiver(action);
@@ -338,15 +344,27 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
                 if (hint != null) data.put("editorHintOnly", hint);
                 return data;
             }
+            public ai.fabric.intent.orchestration.workflow.ExternalAssignmentHost externalAssignments() {
+                return invocation.assignments();
+            }
             public List<WorkflowDelegationProfile> delegatedProfiles() {
-                if (team != null) return team.members().stream().map(ConversationTeam.Member::profile).toList();
+                if (team != null) return team.members().stream().map(ConversationTeam.Member::profile)
+                    .filter(p -> !p.external() || invocation.assignments() != null && invocation.assignments().eligible(p)).toList();
                 return invocation.goal() == null ? List.of() : bundle.delegationProfiles(invocation.profile().id(), registryForDelegation());
             }
             private SpecialistRegistry registryForDelegation() { return required(registries); }
             public void verifyDelegation(WorkflowDelegation delegation) {
-                verify(root);
+                checkAssignment(delegation, WorkflowBoundary.ASSIGNMENT_PROFILE);
+            }
+            private void checkAssignment(WorkflowDelegation delegation, WorkflowBoundary reason) {
+                verifyBoundGuard(reason);
                 if (delegatedProfiles().stream().noneMatch(profile -> profile.profileId().equals(delegation.profileId())))
                     throw new SecurityException("WORKFLOW_DELEGATION_PROFILE_DENIED");
+                if (bundle.externalIds().contains(delegation.profileId())) {
+                    if (!delegation.workReferences().isEmpty() || !delegation.sourceReferences().isEmpty())
+                        throw new SecurityException("EXTERNAL_ASSIGNMENT_SCOPE_DENIED");
+                    return;
+                }
                 var selected = bundle.byId(delegation.profileId());
                 if (!request.trustedExecutionContext().grantedScopes().containsAll(selected.requiredScopes())
                     || !java.util.stream.Stream.of(workId, invocation.work().turnId(), invocation.work().goalId())
@@ -358,7 +376,7 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
                     throw new SecurityException("WORKFLOW_DELEGATION_SOURCE_DENIED");
             }
             public void verifyDelegatedAction(WorkflowDelegation delegation, String action, Map<String, Object> parameters) {
-                verifyDelegation(delegation);
+                checkAssignment(delegation, WorkflowBoundary.ASSIGNMENT_ACTION);
                 if (!bundle.byId(delegation.profileId()).allowedActions().contains(action)
                     || !invocation.profile().allowedActions().contains(action)
                     || !request.trustedExecutionContext().grantedScopes().contains("action:" + action))
@@ -371,33 +389,39 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
                 verifyAndGetGuard(ignored);
             }
             public ai.fabric.intent.orchestration.control.OrchestrationTurnGuard verifyAndGetGuard(BoundedWorkflowRunner.Request ignored) {
-                return verifyBoundGuard(false);
+                return verifyBoundGuard(WorkflowBoundary.ORCHESTRATION);
             }
             // Older framework versions do not invoke this hook and retain live verification everywhere.
             public ai.fabric.intent.orchestration.control.OrchestrationTurnGuard verifyCheckpointAndGetGuard(BoundedWorkflowRunner.Request ignored) {
-                return verifyBoundGuard(true);
+                return verifyBoundGuard(WorkflowBoundary.LOOP);
             }
-            private ai.fabric.intent.orchestration.control.OrchestrationTurnGuard verifyBoundGuard(boolean checkpoint) {
+            public WorkflowExecution.BoundaryVerifier boundaryVerifier() {
+                return (work, boundary) -> {
+                    if (!root.equals(work)) throw new SecurityException("WORKFLOW_BINDING_CHANGED");
+                    return verifyBoundGuard(boundary);
+                };
+            }
+            private ai.fabric.intent.orchestration.control.OrchestrationTurnGuard verifyBoundGuard(WorkflowBoundary boundary) {
                 if (current.get() != invocation || !clock.instant().isBefore(invocation.deadline()))
                     throw new WorkflowAllowance.Stop("WORKFLOW_AUTHORITY_EXPIRED");
                 var guard = context.getOrchestrationTurnGuard();
-                if (checkpoint && invocation.goal() != null && guard instanceof com.ai.fabric.runtime.budget.RuntimeBudgetTurnScopes.Turn turn)
-                    turn.verifyCheckpoint();
+                if (invocation.goal() != null && guard instanceof com.ai.fabric.runtime.budget.RuntimeBudgetTurnScopes.Turn turn)
+                    turn.verifyBoundary(boundary);
                 else guard.verifyBeforeOrchestration();
                 return guard;
             }
             public String fingerprint(Map<String, Object> parameters) { return security.canonicalHash(parameters); }
             public BoundedWorkflowRunner.CompletionFinding validateCompletion(WorkflowCheckpoint checkpoint) {
-                if (bundle.applicationTask()) return null;
+                if (bundle.backendWork()) return null;
                 var save = AuthoringCompletionContract.validate(checkpoint, mapper);
                 if (save != null || invocation.goal() == null && team == null) return save;
-                verify(root);
+                verifyBoundGuard(WorkflowBoundary.COVERAGE);
                 var status = status(Map.of("limit", 1));
                 return AuthoringCompletionContract.coverage(status.path("result"), invocation.work().previewOnly());
             }
             public BoundedWorkflowRunner.CompletionFinding validateDelegatedCompletion(WorkflowCheckpoint checkpoint, WorkflowDelegation delegation) {
-                verifyDelegation(delegation);
-                return bundle.applicationTask() ? null : AuthoringCompletionContract.validate(checkpoint, mapper);
+                checkAssignment(delegation, WorkflowBoundary.ASSIGNMENT_RESULT);
+                return bundle.backendWork() ? null : AuthoringCompletionContract.validate(checkpoint, mapper);
             }
             public Map<String, Object> observation(AIActionMetaData metadata, ActionContext actionContext, GovernedActionInvocationOutcome outcome) {
                 if (bundle.applicationTask() && !metadata.getAccessMode().isReadOnly()) {
@@ -434,7 +458,7 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
                     && data.at("/result/committed").isBoolean() && !data.at("/result/committed").booleanValue();
             }
             public BoundedWorkflowRunner.Outcome reconcile(WorkflowCheckpoint.Step reserved) {
-                verify(root);
+                verifyBoundGuard(WorkflowBoundary.RECONCILE);
                 var metadata = required(actions).findMetadata(reserved.action()).orElseThrow(() -> new SecurityException("AUTHORING_RECEIPT_ACTION_UNKNOWN"));
                 if (metadata.getAccessMode() == null || reserved.write() == (metadata.getAccessMode() == ActionAccessMode.READ))
                     throw new SecurityException("AUTHORING_RECEIPT_ACTION_MISMATCH");
@@ -447,6 +471,9 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
                     return new BoundedWorkflowRunner.Outcome(WorkflowCheckpoint.Effect.REJECTED,
                         Map.of("code", "AUTHORING_READ_INTERRUPTED", "observationAvailable", false), "AUTHORING_READ_INTERRUPTED", true);
                 }
+                if (bundle.assignmentChat())
+                    return new BoundedWorkflowRunner.Outcome(WorkflowCheckpoint.Effect.OUTCOME_UNKNOWN,
+                        Map.of("code", "CONVERSATION_WRITE_INTERRUPTED"), "CONVERSATION_WRITE_INTERRUPTED", false);
                 if (bundle.applicationTask()) {
                     try {
                         var receipt = required(connectors).lookupWrite(reserved.action(), reserved.operationId(),

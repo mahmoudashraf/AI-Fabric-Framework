@@ -449,6 +449,7 @@ class RuntimeDurableGoalHostTest {
             var root = new RuntimeDurableGoalHost.Root(work, conversation, 1, work.turnId(), 0, receipt, pins, auth.getIssuer(), auth.getAudiences(), auth.getCustomerId());
             security = new DurableExecutionSecurity(mapper, "host-test-encryption-at-least-32-characters", "host-test-fingerprint-at-least-32-characters");
             when(platform.releaseId()).thenReturn("release");
+            when(platform.enabled()).thenReturn(true);
             var payload = new LinkedHashMap<String, Object>();
             payload.put("input", Map.of("query", "Original immutable query")); payload.put("principalId", identity.ownerId());
             payload.put("subjectType", "conversation"); payload.put("subjectId", conversation); payload.put("tenantId", "tenant"); payload.put("deploymentId", "deployment");
@@ -477,7 +478,7 @@ class RuntimeDurableGoalHostTest {
             when(snapshots.approve(any(), any())).thenAnswer(call -> call.getArgument(0));
             when(budgets.openGoalSegment(any(), eq(receipt), any())).thenAnswer(call -> { guard.set(call.getArgument(2)); return turn; });
             when(turn.providerDiagnostics()).thenReturn(new RuntimeBudgetTurnScopes.ProviderDiagnostics(List.of(), 0));
-            when(dispatcher.installSegment(any(), any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            when(dispatcher.installSegment(any(), any(), any(), any(), any(), any(), any(), org.mockito.ArgumentMatchers.isNull())).thenAnswer(call -> {
                 installed.set(call.getArgument(0)); return (AutoCloseable) () -> { };
             });
             host = new RuntimeDurableGoalHost(bundle, platform, dispatcher, provider(gateway), provider(repository),

@@ -36,6 +36,7 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
     private final String cleanupAction;
     private boolean cleanupVerified;
     private boolean cleanupUsed;
+    private Runnable assignmentGuard;
     private OrchestrationContext context;
     private AIExecutionRequest<?> request;
     private SpecialistDefinition<?,?> definition;
@@ -60,7 +61,7 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
         this(host, ref, null, snapshot, registry, specialists);
     }
 
-    private WorkerSession(WorkerRuntime host, String ref, GoalExecutionClaim claim, ObjectNode snapshot,
+    WorkerSession(WorkerRuntime host, String ref, GoalExecutionClaim claim, ObjectNode snapshot,
                           AIActionRegistry registry, SpecialistRegistry specialists) {
         this.host = host; this.claim = claim; this.snapshot = snapshot; this.registry = registry;
         this.specialists = specialists; this.ref = ref; binding = host.binding;
@@ -75,29 +76,49 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
     }
 
     void cleanup(TrustedExecutionContext source) {
-        var profile = host.bundle.workerProfile();
+        var profile = host.profile;
         var registered = specialists.requireRegistered(profile.specialist());
-        var record = host.repository.findById(snapshot.required("runId").textValue()).orElseThrow();
-        if (claim != null || WorkerRuntime.current() != this || !record.externalGoal() || !ref.equals(record.goalAuthorityReference())
-            || !registered.contentHash().equals(record.specialistContentHash())
-            || !host.security.accessFingerprint(source).equals(record.accessFingerprint())
+        boolean child = snapshot.has("parentGoalId");
+        var record = host.repository.findById(snapshot.required(child ? "parentGoalId" : "runId").textValue()).orElseThrow();
+        if (claim != null || WorkerRuntime.current() != this || (child
+            ? !record.assignmentParent() || !snapshot.required("parentAuthority").asText().equals(record.goalAuthorityReference())
+                || !registered.contentHash().equals(snapshot.required("profileHash").asText())
+            : !record.externalGoal() || !ref.equals(record.goalAuthorityReference())
+                || !registered.contentHash().equals(record.specialistContentHash())
+                || !host.security.accessFingerprint(source).equals(record.accessFingerprint()))
             || !profile.allowedActions().contains(cleanupAction) || !source.grantedScopes().contains("action:" + cleanupAction))
             throw new SecurityException("WORKER_CLEANUP_DENIED");
         invokeBoundAction(source, registered.definition(), cleanupAction);
     }
 
     private void invokeBoundAction(TrustedExecutionContext source, SpecialistDefinition<?,?> specialist, String action) {
+        invokeBoundAction(source, specialist, action, null, null);
+    }
+
+    void command(TrustedExecutionContext source, String kind, String op, Map<String,Object> params, Runnable verify) {
+        if (!snapshot.has("parentGoalId") || !Set.of("start", "status", "steer").contains(kind))
+            throw new SecurityException("WORKER_COMMAND_DENIED");
+        var registered = specialists.requireRegistered(host.profile.specialist());
+        if (!registered.contentHash().equals(snapshot.required("profileHash").asText())) throw new SecurityException();
+        assignmentGuard = verify;
+        observedThrough = snapshot.path("segmentWake").asInt();
+        verifyBeforeOrchestration();
+        invokeBoundAction(source, registered.definition(), binding.required(kind + "Action").textValue(), op, params);
+    }
+
+    private void invokeBoundAction(TrustedExecutionContext source, SpecialistDefinition<?,?> specialist, String action,
+                                   String operation, Map<String,Object> arguments) {
         String mode = specialist.executionProfile().mode();
         boolean cancel = "cancel".equals(kind(action));
         var context = OrchestrationContext.builder().userId(source.initiator().principalId()).mode(mode).position(mode)
-            .workflowOperationId(cancel ? cleanupCommand() : UUID.randomUUID().toString()).build();
+            .workflowOperationId(operation != null ? operation : cancel ? cleanupCommand() : UUID.randomUUID().toString()).build();
         if (claim != null) context.setOrchestrationTurnGuard(guard);
         var request = new OrchestrationRequest(claim == null ? "Reconcile worker shutdown." : "Verify final worker coverage.", context, source,
             ConversationPersistencePolicy.NEVER, null, null, null, OrchestrationRequestPurpose.SPECIALIST);
         var preflight = host.policies.getObject().process(PipelineContext.from(request));
         if (preflight.isShouldTerminate()) throw new SecurityException(claim == null ? "WORKER_CLEANUP_DENIED" : "WORKER_STATUS_DENIED");
         var effective = host.capabilities.getObject().resolve(specialist, preflight, source);
-        Map<String,Object> params = cancel ? Map.of("reason", CLEANUP_REASON) : Map.of();
+        Map<String,Object> params = arguments != null ? arguments : cancel ? Map.of("reason", CLEANUP_REASON) : Map.of();
         new DefaultGovernedActionInvocationService(registry).invoke(new GovernedActionInvocation(action, params,
             new ActionContext(preflight.getOrchestrationContext(), preflight), source, effective,
             ActionConfirmationState.NOT_CONFIRMED, List.of()));
@@ -106,7 +127,7 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
     public WorkflowExecution bind(String run, SpecialistDefinition<?,?> definition, AIExecutionRequest<?> request,
                                   OrchestrationContext context) {
         var record = lease();
-        if (!run.equals(claim.invocationId()) || !host.bundle.workerProfile().specialist().equals(definition.id())
+        if (!run.equals(claim.invocationId()) || !host.profile.specialist().equals(definition.id())
             || !definition.id().equals(request.specialistId())
             || !record.specialistContentHash().equals(specialists.requireRegistered(definition.id()).contentHash())
             || !record.accessFingerprint().equals(host.security.accessFingerprint(request.trustedExecutionContext()))
@@ -137,7 +158,11 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
     private DurableExecutionRecord lease() {
         if (claim == null) throw new SecurityException("WORKER_CLEANUP_ONLY");
         var r = host.repository.findById(claim.invocationId()).orElseThrow();
-        if (WorkerRuntime.current() != this || !r.externalGoal() || !ref.equals(r.goalAuthorityReference())
+        if (assignmentGuard != null) assignmentGuard.run();
+        if (WorkerRuntime.current() != this || (assignmentGuard == null
+            ? !r.externalGoal() || !ref.equals(r.goalAuthorityReference())
+            : !r.assignmentParent() || !r.invocationId().equals(snapshot.required("parentGoalId").textValue())
+                || !r.goalAuthorityReference().equals(snapshot.required("parentAuthority").textValue()))
             || r.status() != ExecutionHandleStatus.RUNNING || !claim.leaseOwner().equals(r.leaseOwner())
             || r.attemptCount() != claim.attemptCount() || r.leaseUntil() == null || !Instant.now().isBefore(r.leaseUntil())
             || !Instant.now().isBefore(r.deadline())) throw new SecurityException("WORKER_STALE_CLAIM");
@@ -149,7 +174,7 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
     }
     public void verifyBeforeOrchestration() { lease(); active(host.journal.read(ref)); }
     public void verifyBeforeAction(AIActionMetaData meta, ActionContext action) {
-        if (!host.bundle.workerProfile().allowedActions().contains(meta.getName())) throw new SecurityException();
+        if (!host.profile.allowedActions().contains(meta.getName())) throw new SecurityException();
         verifyBeforeOrchestration();
     }
     public void verifyBeforeResultCommit() { verifyBeforeOrchestration(); }
@@ -257,7 +282,7 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
             || row.path("wake").asInt() > snapshot.path("segmentWake").asInt()) return row;
         String status = binding.required("statusAction").textValue();
         var source = request.trustedExecutionContext();
-        if (!host.bundle.workerProfile().allowedActions().contains(status)
+        if (!host.profile.allowedActions().contains(status)
             || !definition.executionProfile().requestedCapabilities().requestableReadActions().contains(status)
             || !source.grantedScopes().contains("action:" + status)
             || registry.findMetadata(status).orElseThrow().getAccessMode() != ActionAccessMode.READ)
@@ -475,6 +500,9 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
                     wire.set("evidenceScope",row.required("scope"));
                 }
                 case "steer" -> {
+                    if (assignmentGuard != null && (!snapshot.required("jobRevision").equals(row.path("jobRevision"))
+                        || !snapshot.required("wake").equals(row.path("wake")) || !needsManagerDecision(row, binding)))
+                        throw new SecurityException("WORKER_DECISION_STALE");
                     // Only a refusal before recording any intent is safe to replan.
                     if (row.has("terminalSequence") || row.path("steers").asInt() >= binding.path("maxSteers").asInt()
                         || awaitingDecisionResult(row))

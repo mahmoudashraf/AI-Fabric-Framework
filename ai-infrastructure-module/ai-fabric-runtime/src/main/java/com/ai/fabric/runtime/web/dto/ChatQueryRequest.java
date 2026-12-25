@@ -30,6 +30,10 @@ public class ChatQueryRequest {
     /** Explicit published task name. Only accepted through canonical backend messages. */
     @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
     private String applicationTask;
+    /** Opaque references. The application signs a message-specific scope for each grant. */
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+    private List<SpecialistApproval> specialistApprovals;
+    public record SpecialistApproval(String specialistId, String reviewGrantRef, String snapshotRef, String objective) {}
     public record ConfigurationWork(String sessionId, String turnId, String task, String profileId,
                                     String releaseId, String bundleHash, boolean previewOnly, int maxCorrections,
                                     boolean goalMode, String authorityReference, String goalId, java.time.Instant authorityDeadline,

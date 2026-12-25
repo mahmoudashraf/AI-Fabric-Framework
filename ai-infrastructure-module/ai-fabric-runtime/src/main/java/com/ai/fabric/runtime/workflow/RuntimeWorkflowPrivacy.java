@@ -35,7 +35,7 @@ public class RuntimeWorkflowPrivacy {
         this.jdbc = new JdbcTemplate(source); this.transactions = new TransactionTemplate(transactions);
         this.protectedHistory = protectedHistory;
     }
-    public boolean applicationTasksEnabled() { return bundle != null && bundle.applicationTask(); }
+    public boolean applicationTasksEnabled() { return bundle != null && bundle.backendWork(); }
 
     public void erase(RuntimeResolvedIdentity identity, String conversationId) {
         var auth = identity.getAuthContext();

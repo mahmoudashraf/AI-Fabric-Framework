@@ -32,29 +32,33 @@ class ConversationTeamBindingTest {
         assertThat(guard.process(input).isShouldTerminate()).isTrue();
     }
 
-    @Test void entryPointsDoNotDefaultToAuthoringWhenMisspelledOrMixed() {
+    @Test void entryPointsDoNotDefaultToAuthoringWhenMisspelledOrMixed() throws Exception {
         var original = (ObjectNode) fixture().path("compiled");
         assertThatThrownBy(() -> bundle(original.deepCopy().put("entryPoint", "OTHER"))).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> bundle(original.deepCopy().put("managerMode", "DELEGATE_ONLY"))).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> bundle(original.deepCopy().put("entryPoint", "BUSINESS_CHAT"))).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> bundle(original).worker()).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> bundle(original).workerProfile()).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> bundle(original).worker("manager")).isInstanceOf(IllegalStateException.class);
+        assertThat(bundle(original).externalIds()).isEmpty();
     }
 
     private static ObjectNode workerArtifact() {
         var content = MAPPER.createObjectNode().put("contractVersion", WorkflowAssistanceBundle.CONTRACT)
-            .put("entryPoint", "EXTERNAL_WORKER").put("defaultProfileId", "manager");
+            .put("entryPoint", "BUSINESS_CHAT").put("managerMode","DELEGATE_ONLY").put("defaultProfileId", "manager");
         content.putArray("taskBindings");
         content.putObject("goal").put("enabled", true);
         content.putObject("policy").put("maxWriteSteps", 3);
         var resource = content.putArray("resources").addObject().put("kind", "SpecialistPromptProfile");
-        resource.putObject("metadata").put("name", "workflow-manager");
+        resource.putObject("metadata").put("name", "workflow-review");
         resource.putObject("spec").put("constraints", "Review approved evidence.");
-        var profile = content.putArray("profiles").addObject().put("id", "manager").put("name", "Manager")
-            .put("specialistRef", "workflow-manager@1");
-        var scopes = profile.putArray("requiredScopes").add("specialist:workflow-manager@1").add("action:worker_record_proposal");
+        var manager = content.putArray("profiles").addObject().put("id","manager").put("name","Manager")
+            .put("specialistRef","workflow-manager@1");
+        manager.putArray("requiredScopes").add("specialist:workflow-manager@1").add("specialist:workflow-review@1");
+        manager.putArray("delegatedProfiles").add("review");
+        var profile = content.withArray("profiles").addObject().put("id", "review").put("name", "Reviewer")
+            .put("specialistRef","workflow-review@1").put("execution", "EXTERNAL");
+        var scopes = profile.putArray("requiredScopes").add("specialist:workflow-review@1").add("action:worker_record_proposal");
         var names = profile.putArray("allowedActions").add("worker_record_proposal");
-        var worker = content.putObject("worker").put("bindingId", "reviews").put("revision", 1)
+        var worker = profile.putObject("external").put("bindingId", "reviews").put("revision", 1)
             .put("applicationSubject", "app:review").put("workerKeyId", "event").put("deliveryKeyId", "delivery")
             .put("deliveryUrl", "https://app.example.org/review/events").put("maxSteers", 2).put("maxCalls", 15)
             .put("maxTokens", 10000).put("maxCostMicros", 100000).put("maxEvents", 100).put("maxEventBytes", 32768)
@@ -72,32 +76,43 @@ class ConversationTeamBindingTest {
         return content;
     }
 
-    @Test void workerIsOneIsolatedGoalWithImmutablePins() throws Exception {
+    @Test void workerIsAnIsolatedTeamMemberWithImmutablePins() throws Exception {
         var worker = bundle(workerArtifact());
         assertThat(worker.externalWorker()).isTrue();
-        assertThat(worker.businessChat()).isFalse();
+        assertThat(worker.businessChat()).isTrue();
         assertThat(worker.authoring()).isFalse();
-        assertThat(worker.workerProfile().allowedActions()).hasSize(5);
-        ((ObjectNode) worker.worker()).remove("deliveryKeyId");
+        assertThat(worker.byId("review").allowedActions()).hasSize(5);
+        ((ObjectNode) worker.worker("review")).remove("deliveryKeyId");
         ((ObjectNode) worker.workerActionPins()).removeAll();
-        assertThat(worker.worker().get("deliveryKeyId").textValue()).isEqualTo("delivery");
+        assertThat(worker.worker("review").get("deliveryKeyId").textValue()).isEqualTo("delivery");
         assertThat(worker.workerActionPins()).hasSize(4);
         assertThatThrownBy(() -> worker.select("CONFIGURATION", null)).hasMessage("WORKFLOW_TASK_UNAVAILABLE");
-        assertThatThrownBy(() -> worker.team(null)).isInstanceOf(IllegalStateException.class);
+        assertThat(worker.byId("manager").allowedActions()).isEmpty();
         var platform = mock(AuthoringPlatformClient.class);
         when(platform.enabled()).thenReturn(true);
         assertThat(new AuthoringToolActionContributor(worker, platform, MAPPER).getHandlers()).isEmpty();
     }
 
+    @Test void malformedOrRetiredWorkerCannotAcquireAuthorityUnderANewHash() {
+        var retired = workerArtifact().put("entryPoint", "EXTERNAL_WORKER");
+        assertInvalid(retired);
+        var mixed = workerArtifact();
+        mixed.withObject("/profiles/1/external").putArray("workerCapabilities").add("RETIRED");
+        assertInvalid(mixed);
+        var wrong = workerArtifact();
+        wrong.withObject("/profiles/1").put("execution", "INTERNAL");
+        assertInvalid(wrong);
+    }
+
     @Test void rehashedWorkerStillNeedsValidAuthorityPinsAndLimits() {
         var content = workerArtifact();
-        content.withObject("/worker").put("maxCostMicros", 0);
+        content.withObject("/profiles/1/external").put("maxCostMicros", 0);
         assertInvalid(content);
         content = workerArtifact();
-        content.withObject("/worker").put("workerKeyId", "delivery");
+        content.withObject("/profiles/1/external").put("workerKeyId", "delivery");
         assertInvalid(content);
         content = workerArtifact();
-        content.withObject("/worker").put("deliveryUrl", "https://user@example.org/events");
+        content.withObject("/profiles/1/external").put("deliveryUrl", "https://user@example.org/events");
         assertInvalid(content);
         content = workerArtifact();
         content.withObject("/workerActionPins/remote_start").put("connectionRevision", 2);
@@ -106,7 +121,7 @@ class ConversationTeamBindingTest {
         content.withObject("/workerActionPins").remove("remote_status");
         assertInvalid(content);
         content = workerArtifact();
-        content.withArray("/profiles/0/requiredScopes").add("configuration:author");
+        content.withArray("/profiles/1/requiredScopes").add("configuration:author");
         assertInvalid(content);
         content = workerArtifact();
         content.withArray("taskBindings").addObject().put("task", "CONFIGURATION").put("profileId", "manager");
@@ -121,7 +136,7 @@ class ConversationTeamBindingTest {
         var bundle = bundle(workerArtifact());
         var beans = new StaticListableBeanFactory();
         var specialists = mock(SpecialistRegistry.class);
-        var root = bundle.workerProfile();
+        var root = bundle.byId("review");
         var registered = mock(RegisteredSpecialist.class, RETURNS_DEEP_STUBS);
         when(specialists.requireRegistered(root.specialist())).thenReturn(registered);
         when(registered.source()).thenReturn(SpecialistDefinitionSource.MANIFEST);
@@ -171,9 +186,12 @@ class ConversationTeamBindingTest {
             beans.getBeanProvider(RuntimeBudgetTurnScopes.class));
         assertThat(status.status()).containsEntry("workerBound", false).containsEntry("ready", false);
         beans.addBean("worker", (WorkflowAssistanceStatus.WorkerReadiness) candidate -> candidate == bundle);
-        assertThat(status.status()).containsEntry("workerBound", true).containsEntry("ready", true)
-            .containsEntry("contentHash", bundle.contentHash()).doesNotContainKeys("worker", "workerActionPins", "teamBound");
+        // The isolated host can be ready without a conversation guard, but the team must not be.
+        assertThat(beans.getBean(WorkflowRuntimeConfiguration.WorkerSupport.class).ready(bundle, specialists)).isTrue();
+        assertThat(status.status()).containsEntry("workerBound", false).containsEntry("teamBound", false)
+            .containsEntry("contentHash", bundle.contentHash()).doesNotContainKeys("worker", "workerActionPins");
         when(definitions.getFirst().execution()).thenReturn(Map.of());
+        assertThat(beans.getBean(WorkflowRuntimeConfiguration.WorkerSupport.class).ready(bundle, specialists)).isFalse();
         assertThat(status.status()).containsEntry("workerBound", false).containsEntry("autonomousEnabled", false);
     }
 }

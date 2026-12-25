@@ -10,6 +10,10 @@ import ai.fabric.intent.orchestration.OrchestrationContextMetadataKeys;
 import ai.fabric.intent.orchestration.capability.EffectiveCapabilityProfile;
 import ai.fabric.intent.orchestration.pipeline.steps.OrchestrationPolicyResolutionStep;
 import ai.fabric.intent.orchestration.workflow.WorkflowExecution;
+import ai.fabric.intent.orchestration.workflow.WorkflowDelegation;
+import ai.fabric.intent.orchestration.workflow.WorkflowGoalProgress;
+import ai.fabric.intent.orchestration.workflow.ExternalAssignmentHost;
+import com.ai.fabric.runtime.web.dto.ChatQueryRequest.SpecialistApproval;
 import ai.fabric.intent.orchestration.workflow.WorkflowAllowance;
 import ai.fabric.intent.orchestration.workflow.WorkflowModelCallScope;
 import com.ai.fabric.budget.ProviderBudgetLedger.*;
@@ -42,7 +46,7 @@ class WorkerJourneyTest {
         .put("startAction","start").put("steerAction","steer").put("statusAction","status").put("cancelAction","cancel")
         .put("maxEvents",20).put("maxEventBytes",8192).put("retentionSeconds",300).put("gapSeconds",5)
         .put("maxTokens",10000).put("maxCostMicros",10000);
-    private final ObjectNode input = mapper.createObjectNode().put("bindingRef","private")
+    private final ObjectNode input = mapper.createObjectNode().put("specialistId","review")
         .put("reviewGrantRef","grant").put("snapshotRef","snapshot").put("objective","Review retry coverage.");
     private final AtomicReference<GoalExecutionRequest> goal = new AtomicReference<>();
     private final AIExecutionGateway gateway = mock(DurableAIExecutionGateway.class);
@@ -61,6 +65,8 @@ class WorkerJourneyTest {
         .callerType(RuntimeAuthCallerType.TRUSTED_BACKEND).expiresAt(deadline).grantedScopes(List.of("worker:start","action:status","action:cancel"))
         .build()).build();
     private WorkerRuntime runtime;
+    private final ObjectNode grant = mapper.createObjectNode().put("specialistId", "review")
+        .put("authorized",true).put("reviewGrantRef","grant").put("snapshotRef","snapshot");
 
     @SuppressWarnings("unchecked")
     private static <T> ObjectProvider<T> provide(T instance) {
@@ -70,25 +76,53 @@ class WorkerJourneyTest {
         return result;
     }
 
-    @Test void authorizationMustPinTheSameReviewedMethodsOnBothSides() {
-        var state = mapper.createObjectNode();
-        var grant = mapper.createObjectNode();
-        WorkerChannel.requireMethodMap(state, grant);
-        state.put("workerMethodMapDigest", "a".repeat(64));
-        assertThatThrownBy(() -> WorkerChannel.requireMethodMap(state, grant)).isInstanceOf(ResponseStatusException.class);
-        grant.put("workerMethodMapDigest", "a".repeat(64));
-        WorkerChannel.requireMethodMap(state, grant);
-        grant.put("workerMethodMapDigest", "b".repeat(64));
-        assertThatThrownBy(() -> WorkerChannel.requireMethodMap(state, grant)).isInstanceOf(ResponseStatusException.class);
-        state.remove("workerMethodMapDigest");
-        assertThatThrownBy(() -> WorkerChannel.requireMethodMap(state, grant)).isInstanceOf(ResponseStatusException.class);
+    @Test void authorizationPinsTheSpecialistAndRejectsLegacyAndMixedFields() {
+        binding.put("deliveryUrl", "https://example.org/events");
+        var state = input.deepCopy().put("bindingId","private").put("applicationSubject","test-service");
+        var channel = new WorkerChannel(mapper, binding, "e".repeat(32), "d".repeat(32));
+        var request = channel.authorizationRequest(state);
+        assertThat(request.size()).isEqualTo(6);
+        assertThat(request.path("version").asInt()).isEqualTo(2);
+        assertThat(request.path("specialistId").asText()).isEqualTo("review");
+        assertThat(request.has("objective") || request.has("workerCapabilities")).isFalse();
+        grant.put("expiresAt", deadline.toEpochMilli()).putArray("evidenceScope").add("e1");
+        channel.validateGrant(state, grant);
+        state.putArray("scope").add("e1");
+        for (var invalid : List.of(mapper.createObjectNode(), grant.deepCopy().put("workerCapability", "ANY"),
+                grant.deepCopy().putNull("specialistId"), grant.deepCopy().put("specialistId", "other"),
+                grant.deepCopy().put("workerMethodMapDigest", "a".repeat(64)))) {
+            assertThatThrownBy(() -> channel.validateGrant(state, invalid)).isInstanceOf(ResponseStatusException.class);
+        }
     }
 
-    private WorkerRuntime open() {
+    @Test void duplicateStartMustRetainOriginalEvidenceAndCoverOriginalDeadline() {
+        withStartedWorker(() -> {
+            grant.putArray("evidenceScope").add("other");
+            assertThatThrownBy(() -> runtime.start(owner, "key", input))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("WORKER_EVIDENCE_OUT_OF_SCOPE");
+            grant.putArray("evidenceScope").add("e1");
+            grant.put("expiresAt", System.currentTimeMillis() + 1000);
+            assertThatThrownBy(() -> runtime.start(owner, "key", input))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("WORKER_SCOPE_CHANGED");
+            verify(budget, times(1)).recordVerifiedWorkerIngress(owner);
+        });
+    }
+
+    @Test void changedSelectionBlocksReplayAndResumptionBeforeModelOrTool() {
+        withStartedWorker(() -> {
+            grant.put("specialistId", "other");
+            assertThatThrownBy(() -> runtime.start(owner, "key", input)).isInstanceOf(ResponseStatusException.class);
+            assertThatThrownBy(() -> runtime.prepareSubmission(goal.get())).isInstanceOf(ResponseStatusException.class);
+            verify(budget, times(1)).recordVerifiedWorkerIngress(owner);
+        });
+    }
+
+    private WorkerRuntime open() { return openRegistry().member("review"); }
+    private WorkerRuntime openRegistry() {
         var env = new MockEnvironment().withProperty("AI_FABRIC_RUNTIME_TENANT_ID","tenant")
             .withProperty("AI_FABRIC_RUNTIME_CUSTOMER_ID","customer").withProperty("AI_FABRIC_RUNTIME_DEPLOYMENT_ID","deployment")
-            .withProperty("PLATFORM_DEPLOYMENT_VERSION_ID","v1").withProperty("LOOMAI_WORKER_EVENT_SECRET","e".repeat(32))
-            .withProperty("LOOMAI_WORKER_DELIVERY_SECRET","d".repeat(32));
+            .withProperty("PLATFORM_DEPLOYMENT_VERSION_ID","v1").withProperty("LOOMAI_WORKER_EVENT_SECRET",mapper.createObjectNode().put("review","e".repeat(32)).toString())
+            .withProperty("LOOMAI_WORKER_DELIVERY_SECRET",mapper.createObjectNode().put("review","d".repeat(32)).toString());
         var security = new DurableExecutionSecurity(mapper,"worker-restart-encryption-secret-0001","worker-restart-fingerprint-secret-0001");
         return new WorkerRuntime(bundle,mapper,env,provide((DataSource) db),provide(records),provide(security),
             provide(gateway),provide(budget),provide(new RuntimeBudgetTurnScopes(budget)),provide(registry),
@@ -112,6 +146,10 @@ class WorkerJourneyTest {
     }
 
     private ActionResult reply(Map<String,Object> args, String status, int revision) {
+        return reply(args, status, revision, 3);
+    }
+
+    private ActionResult reply(Map<String,Object> args, String status, int revision, int watermark) {
         var payload = new LinkedHashMap<String,Object>();
         for (String k : List.of("version","commandId","runId","delegationId")) payload.put(k,args.get(k));
         payload.put("status",status);
@@ -120,7 +158,7 @@ class WorkerJourneyTest {
         if (status.equals("completed")) {
             payload.put("coverage",List.of("e1"));
             payload.put("events",List.of());
-            payload.put("eventWatermark",3);
+            payload.put("eventWatermark",watermark);
             payload.put("jobState","completed");
         }
         return ActionResult.builder().success(true)
@@ -144,7 +182,7 @@ class WorkerJourneyTest {
     private void withStartedWorker(Runnable journey) {
         when(registry.findMetadata(anyString())).thenReturn(Optional.of(AIActionMetaData.builder().name("test").build()));
         db.setURL("jdbc:h2:mem:" + UUID.randomUUID() + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
-        var grant = mapper.createObjectNode().put("expiresAt",deadline.toEpochMilli());
+        grant.put("expiresAt",deadline.toEpochMilli());
         grant.putArray("evidenceScope").add("e1");
         var scope = new Scope("customer","deployment","target","staging","test","none");
         var limits = new Limits(1,10000,1000000);
@@ -161,13 +199,14 @@ class WorkerJourneyTest {
         when(record.deadline()).thenReturn(deadline);
         when(record.attemptCount()).thenReturn(1);
         when(bundle.externalWorker()).thenReturn(true);
-        when(bundle.worker()).thenReturn(binding);
+        when(bundle.externalIds()).thenReturn(Set.of("review"));
+        when(bundle.worker("review")).thenReturn(binding);
         when(bundle.contentHash()).thenReturn("artifact");
         var configuration = mapper.createObjectNode();
         configuration.putObject("goal").put("maxElapsedSeconds",300);
         configuration.putObject("policy").put("maxCorrections",2);
         when(bundle.content()).thenReturn(configuration);
-        when(bundle.workerProfile()).thenReturn(new WorkflowAssistanceBundle.Profile("review","review",specialist,
+        when(bundle.byId("review")).thenReturn(new WorkflowAssistanceBundle.Profile("review","review",specialist,
             Set.of("action:status","action:cancel"),Set.of("start","steer","status","cancel","worker_record_proposal"),List.of()));
         when(gateway.submitGoal(any())).thenAnswer(call -> {
             GoalExecutionRequest request = call.getArgument(0);
@@ -175,7 +214,10 @@ class WorkerJourneyTest {
             assertThat(runtime.prepareSubmission(request)).isEqualTo(request.request());
             return new ExecutionHandle("run",ExecutionDurability.values()[0],ExecutionHandleStatus.QUEUED,deadline,deadline,null);
         });
-        try (var ignored = mockConstruction(WorkerChannel.class,(channel,c) -> when(channel.authorize(any())).thenReturn(grant))) {
+        try (var ignored = mockConstruction(WorkerChannel.class,(channel,c) -> when(channel.authorize(any())).thenAnswer(call -> {
+            WorkerChannel.requireSameGrant(binding,call.getArgument(0),grant);
+            return grant;
+        }))) {
             runtime = open();
             var started = runtime.start(owner,"key",input);
             assertThat(started.path("runId").asText()).isEqualTo("run");
@@ -213,6 +255,10 @@ class WorkerJourneyTest {
 
     // Keep the actual governed invocation, authorization and journal. Replace only the policy setup and MCP transport.
     private void cleanupTools(BiFunction<String,Map<String,Object>,ActionResult> transport) {
+        governedTools(false, transport);
+    }
+
+    private void governedTools(boolean chat, BiFunction<String,Map<String,Object>,ActionResult> transport) {
         var definition = mock(SpecialistDefinition.class, RETURNS_DEEP_STUBS);
         when(definition.id()).thenReturn(specialist);
         when(definition.executionProfile().mode()).thenReturn("workflow");
@@ -222,16 +268,17 @@ class WorkerJourneyTest {
         when(record.accessFingerprint()).thenReturn(runtime.security.accessFingerprint(goal.get().request().trustedExecutionContext()));
         when(policies.process(any())).thenAnswer(call -> call.getArgument(0));
         when(capabilities.resolve(any(),any(),any())).thenReturn(new EffectiveCapabilityProfile("review","workflow",false,
-            Set.of(),Set.of("status","cancel"),Set.of("status"),Set.of("cancel"),null,null,"profile"));
+            Set.of(),chat ? Set.of("status","cancel","start","steer") : Set.of("status","cancel"),Set.of("status"),
+            chat ? Set.of("cancel","start","steer") : Set.of("cancel"),null,null,"profile"));
         var pins = mapper.createObjectNode();
         when(bundle.workerActionPins()).thenReturn(pins);
-        for (String action : List.of("cancel","status")) {
+        for (String action : chat ? List.of("cancel","status","start","steer") : List.of("cancel","status")) {
             boolean read = action.equals("status");
             var pin = pins.putObject(action).put("connectionId","connection").put("connectionRevision",1).put("serverRef","server")
                 .put("toolName",action).put("toolSchemaHash","hash").put("targetProfileId","target");
             var mode = read ? ActionAccessMode.READ : ActionAccessMode.WRITE_ONLY;
             var meta = AIActionMetaData.builder().name(action).accessMode(mode).anonymousAllowed(false)
-                .confirmationRequired(false).requiredParameters(read ? Set.of() : Set.of("reason")).build();
+                .confirmationRequired(false).requiredParameters(read ? Set.of() : action.equals("cancel") ? Set.of("reason") : Set.of("instruction")).build();
             var handler = mock(AIActionHandler.class);
             when(registry.findHandler(action)).thenReturn(Optional.of(handler));
             when(registry.findMetadata(action)).thenReturn(Optional.of(meta));
@@ -247,12 +294,93 @@ class WorkerJourneyTest {
                 session.verifyActionConfig(action,pin);
                 return session.execute(action,mode,call.getArgument(0),ctx,(key,args) -> {
                     assertThat(key).isEqualTo(read ? null : args.get("commandId"));
-                    assertThat(args).containsEntry("runId","run").containsEntry("reviewGrantRef","grant")
+                    if (chat) {
+                        assertThat(args).containsEntry("reviewGrantRef","grant-chat").containsEntry("snapshotRef","snapshot");
+                        assertThat(args.get("runId")).isNotEqualTo("parent");
+                    } else assertThat(args).containsEntry("runId","run").containsEntry("reviewGrantRef","grant")
                         .containsEntry("snapshotRef","snapshot").containsEntry("delegationId",goal.get().request().trustedExecutionContext().correlationId());
                     return transport.apply(action,args);
                 });
             });
         }
+    }
+
+    @Test void chatDispatchUsesApprovedObjectiveAndSeparateJobRechecksScopeAndConsumesGrantOnce() {
+        withStartedWorker(() -> {
+            binding.put("revision", 1);
+            grant.put("reviewGrantRef","grant-chat");
+            when(bundle.byId("review")).thenReturn(new WorkflowAssistanceBundle.Profile("review","review",specialist,
+                Set.of("action:status","action:cancel","action:start","action:steer"),
+                Set.of("start","steer","status","cancel","worker_record_proposal"), List.of()));
+            var host = openRegistry();
+            var calls = new ArrayList<String>();
+            var job = new AtomicReference<Map<String,Object>>();
+            governedTools(true, (name, args) -> {
+                calls.add(name);
+                if (name.equals("start")) {
+                    assertThat(args).containsEntry("instruction", "Approved task");
+                    job.set(args);
+                    return reply(args,"accepted",1);
+                }
+                if (name.equals("steer")) {
+                    assertThat(args).containsEntry("expectedJobRevision", 1).containsEntry("instruction", "Use approved evidence");
+                    return reply(args, "applied", 2);
+                }
+                assertThat(name).isEqualTo("status");
+                return reply(args,"completed",2,2);
+            });
+            var parent = new GoalExecutionClaim("parent","team-assignment-test","lease",deadline,1,false,false);
+            when(records.findById("parent")).thenReturn(Optional.of(record));
+            when(record.invocationId()).thenReturn("parent");
+            when(record.assignmentParent()).thenReturn(true);
+            when(record.externalGoal()).thenReturn(false);
+            when(record.goalAuthorityReference()).thenReturn(parent.authorityReference());
+            when(record.leaseOwner()).thenReturn("lease");
+            var user = RuntimeResolvedIdentity.builder().authContext(RuntimeAuthContext.builder().subjectId("customer-a")
+                .subjectType(RuntimeAuthSubjectType.END_USER).tenantId("tenant").customerId("customer").deploymentId("deployment")
+                .authMode(RuntimeAuthMode.PRIVATE_RUNTIME_BACKEND_MEDIATED).callerType(RuntimeAuthCallerType.TRUSTED_BACKEND)
+                .issuer("issuer").audiences(List.of("test")).expiresAt(deadline).build()).build();
+            var approvals = List.of(new SpecialistApproval("review","grant-chat","snapshot","Approved task"));
+            var port = host.assignments(parent, user, approvals, 0, () -> {});
+            var delegation = new WorkflowGoalProgress.Delegation("parent:step:2",
+                new WorkflowDelegation("review","Not approved for transfer",null,null), "artifact:" + "a".repeat(64));
+            assertThat(port.advance(delegation).state()).isEqualTo(ExternalAssignmentHost.State.PENDING);
+            assertThat(port.advance(delegation).state()).isEqualTo(ExternalAssignmentHost.State.PENDING);
+            assertThat(calls).containsExactly("start");
+            var question = event(1,"input_required").put("runId",(String)job.get().get("runId"))
+                .put("delegationId",(String)job.get().get("delegationId"));
+            question.withObject("/data").put("respondingToCommandId", (String)job.get().get("commandId"));
+            host.member("review").event(question);
+            assertThat(port.advance(delegation).state()).isEqualTo(ExternalAssignmentHost.State.INPUT_REQUIRED);
+            assertThat(port.advance(delegation).state()).isEqualTo(ExternalAssignmentHost.State.INPUT_REQUIRED);
+            var resumed = host.assignments(parent, user, approvals, 2, () -> {});
+            var decision = resumed.advance(delegation);
+            assertThat(decision.state()).isEqualTo(ExternalAssignmentHost.State.DECISION);
+            assertThat(resumed.steer(delegation, decision, "Use approved evidence", List.of("e1")).state())
+                .isEqualTo(ExternalAssignmentHost.State.PENDING);
+            assertThatThrownBy(() -> resumed.steer(delegation, decision, "Replay", List.of("e1")))
+                .isInstanceOf(SecurityException.class);
+            var event = event(2,"completed").put("runId",(String)job.get().get("runId"))
+                .put("delegationId",(String)job.get().get("delegationId"));
+            host.member("review").event(event);
+            var result = resumed.advance(delegation);
+            assertThat(result.state()).isEqualTo(ExternalAssignmentHost.State.COMPLETED);
+            assertThat(result.evidence()).contains("evidence-1");
+            assertThat(calls).containsExactly("start","steer","status");
+            assertThatThrownBy(() -> host.forRun((String)job.get().get("runId"), owner)).isInstanceOf(ResponseStatusException.class);
+            assertThatThrownBy(() -> runtime.start(owner, "duplicate", input.deepCopy().put("reviewGrantRef","grant-chat")))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("GRANT_ALREADY_USED");
+            var expected = Map.of(delegation.operationId(), "review");
+            assertThatThrownBy(() -> host.verifyAssignmentDelivery(record, Map.of("another-operation", "review")))
+                .isInstanceOf(SecurityException.class);
+            host.verifyAssignmentDelivery(record, expected);
+            grant.put("specialistId","different");
+            assertThatThrownBy(() -> host.verifyAssignmentDelivery(record, expected)).isInstanceOf(ResponseStatusException.class);
+            assertThatThrownBy(() -> port.advance(delegation)).isInstanceOf(ResponseStatusException.class);
+            assertThat(calls).containsExactly("start","steer","status");
+            verify(budget, times(1)).recordVerifiedWorkerIngress(owner);
+            host.stop();
+        });
     }
 
     @Test void lostCancelResponseUsesStatusAcrossRestartAndNeverRepeatsTheWrite() {
@@ -277,7 +405,7 @@ class WorkerJourneyTest {
             assertThat(calls).containsExactly("cancel");
             localTerminal(ExecutionHandleStatus.CANCELLED);
             tick();
-            assertThat(runtime.beginDrain("v1")).containsEntry("pending",1L);
+            assertThat(openRegistry().beginDrain("v1", owner)).containsEntry("pending",1L);
             assertThat(runtime.view("run",null).path("remoteCancellation").asText()).isEqualTo("unconfirmed");
             runtime.stop();
             runtime = open();
@@ -304,7 +432,7 @@ class WorkerJourneyTest {
             });
             localTerminal(ExecutionHandleStatus.FAILED);
             tick();
-            assertThat(runtime.beginDrain("v1")).containsEntry("pending",1L);
+            assertThat(openRegistry().beginDrain("v1", owner)).containsEntry("pending",1L);
             tick();
             assertThat(calls).containsExactly("status","cancel");
             assertThat(runtime.view("run",null).path("remoteCancellation").asText()).isEqualTo("confirmed");
@@ -318,7 +446,7 @@ class WorkerJourneyTest {
             localTerminal(ExecutionHandleStatus.CANCELLED);
             tick();
             tick();
-            assertThat(runtime.beginDrain("v1")).containsEntry("pending",0L);
+            assertThat(openRegistry().beginDrain("v1", owner)).containsEntry("pending",0L);
             verifyNoInteractions(capabilities,policies);
         });
     }
@@ -332,7 +460,7 @@ class WorkerJourneyTest {
             tick();
             tick();
             assertThat(runtime.view("run",null).path("remoteCancellation").asText()).isEqualTo("not_started");
-            assertThat(runtime.beginDrain("v1")).containsEntry("pending",0L);
+            assertThat(openRegistry().beginDrain("v1", owner)).containsEntry("pending",0L);
             verifyNoInteractions(capabilities,policies);
         });
     }
@@ -372,7 +500,7 @@ class WorkerJourneyTest {
             tick();
             assertThat(calls).containsExactly("cancel","status");
             assertThat(runtime.view("run",null).path("remoteCancellation").asText()).isEqualTo("unconfirmed");
-            assertThat(runtime.beginDrain("v1")).containsEntry("pending",1L);
+            assertThat(openRegistry().beginDrain("v1", owner)).containsEntry("pending",1L);
         });
     }
 
@@ -385,7 +513,7 @@ class WorkerJourneyTest {
             tick();
             verifyNoInteractions(capabilities,policies);
             assertThat(runtime.view("run",null).path("remoteCancellation").asText()).isEqualTo("unconfirmed");
-            assertThat(runtime.beginDrain("v1")).containsEntry("pending",1L);
+            assertThat(openRegistry().beginDrain("v1", owner)).containsEntry("pending",1L);
         });
     }
 
@@ -398,7 +526,7 @@ class WorkerJourneyTest {
             localTerminal(ExecutionHandleStatus.CANCELLED);
             for (int i = 0; i < 9; i++) tick();
             verify(capabilities,times(6)).resolve(any(),any(),any());
-            assertThat(runtime.beginDrain("v1")).containsEntry("pending",1L);
+            assertThat(openRegistry().beginDrain("v1", owner)).containsEntry("pending",1L);
             assertThatThrownBy(() -> runtime.event(event(1,"cancelled").put("jobId","wrong")))
                 .isInstanceOf(ResponseStatusException.class);
             assertThat(runtime.event(event(1,"cancelled")).path("disposition").asText()).isEqualTo("late");
@@ -683,6 +811,82 @@ class WorkerJourneyTest {
         var e = event(sequence,"observation");
         e.withObject("/data").put("decisionRequired",true).put("respondingToCommandId",op);
         return e;
+    }
+
+    @Test void mixedTopicsUseOneGrantAndTheOriginalDeploymentMap() {
+        sourceSequence(List.of("SK_CACHE_POLICY","PERFORMANCE","SK_RENDER_BUDGET"),false);
+    }
+
+    @Test void sixWorkerOwnedTopicsReconcileAndSaveOneProposal() {
+        sourceSequence(studioTopics(),false);
+    }
+
+    @Test void anotherWorkerDecisionCannotAuthorizeASeventhSteer() {
+        sourceSequence(studioTopics(),true);
+    }
+
+    private List<String> studioTopics() {
+        return List.of("SK_CACHE_POLICY","SK_RENDER_BUDGET","SK_CATALOG_LOAD","SK_LIST_FILTER",
+            "SK_JOB_TIMING","SK_REPORT_EXPORT");
+    }
+
+    private void sourceSequence(List<String> areas, boolean askForExtra) {
+        // Topic and skill selection stay with the receiver.
+        binding.put("maxSteers",6).put("maxCalls",32);
+        input.put("objective","Approved sequence: OVERVIEW, " + String.join(", ",areas));
+        var brief = Map.<String,Object>of("instruction","Review only the current topic","evidenceRefs",List.of("e1"));
+        withStartedWorker(() -> {
+            remoteStart(true);
+            for (int i = 0; i < areas.size(); i++) {
+                int sequence = i + 1;
+                var observation = mapper.createObjectNode().put("topic",i == 0 ? "OVERVIEW" : areas.get(i-1));
+                observation.set("remainingTopics",mapper.valueToTree(areas.subList(i,areas.size())));
+                var request = decision(sequence,"run:step:" + sequence);
+                request.withObject("/data").put("text",observation.toString());
+                runtime.event(request);
+                segment(sequence+1,false,AIExecutionStatus.WAITING_EXTERNAL,session -> {
+                    var context = session.directiveContext();
+                    assertThat(context).containsEntry("managerDecisionRequired",true).containsEntry("appliedSteers",sequence-1);
+                    assertThat(mapper.valueToTree(context).at("/untrustedWorkerObservations/0/text").asText())
+                        .isEqualTo(observation.toString());
+                    session.execute("steer",ActionAccessMode.WRITE_ONLY,brief,action(sequence+1),(id,args) -> {
+                        assertThat(args).containsEntry("reviewGrantRef","grant").containsEntry("snapshotRef","snapshot")
+                            .containsEntry("jobId","job").containsEntry("expectedJobRevision",sequence)
+                            .doesNotContainKeys("topic","remainingTopics","skill","methodDigest");
+                        return reply(args,"applied",sequence+1);
+                    });
+                });
+            }
+            int last = areas.size()+1;
+            var row = runtime.journal.read(goal.get().authorityReference());
+            assertThat(row.path("specialistId").asText()).isEqualTo("review");
+            assertThat(row.has("workerMethodMapDigest")).isFalse();
+            assertThat(row.path("steers").asInt()).isEqualTo(areas.size());
+            if (askForExtra) {
+                runtime.event(decision(last,"run:step:" + last));
+                segment(last+1,false,AIExecutionStatus.WAITING_EXTERNAL,session -> {
+                    assertThat(session.directiveContext()).doesNotContainKey("managerDecisionRequired");
+                    var refused = session.execute("steer",ActionAccessMode.WRITE_ONLY,brief,action(last+1),
+                        (id,args) -> { throw new AssertionError("extra steer sent"); });
+                    assertThat(refused.getData().toMap()).containsEntry("committed",false).containsEntry("steeringAllowed",false);
+                });
+                return;
+            }
+            var terminal = event(last,"completed");
+            terminal.withObject("/data").put("text",mapper.valueToTree(Map.of(
+                "topic",areas.get(areas.size()-1),"remainingTopics",List.of())).toString());
+            runtime.event(terminal);
+            segment(last+1,false,AIExecutionStatus.SUCCEEDED,session -> {
+                session.execute("status",ActionAccessMode.READ,Map.of(),action(last+1),
+                    (id,args) -> reply(args,"completed",last,last));
+                assertThat(session.directiveContext()).containsEntry("coverageReconciled",true);
+                session.propose(Map.of("status","provisional","summary","Check the cited observations",
+                    "evidenceRefs",List.of("e1")),action(last+2));
+                assertThat(session.validateCompletion(null)).isNull();
+            });
+            assertThat(runtime.journal.read(goal.get().authorityReference()).path("proposals").size()).isEqualTo(1);
+            verify(budget,times(1)).recordVerifiedWorkerIngress(owner);
+        });
     }
 
     @Test void workerDecisionResumesSameGoalUntilSteeredAndIgnoresOldResponses() {

@@ -138,7 +138,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         Instant deadline = clock.instant().plus(policy.goal().maxElapsed());
         var root = new Root(work, body.getConversationId(), user.sequence(), work.turnId(), turn.lease().controlEpoch(), receipt, null,
             auth.getIssuer(), auth.getAudiences(), auth.getCustomerId(),
-            bundle.applicationTask() ? ApplicationTaskAuthority.capture(auth, null) : null);
+            bundle.backendWork() ? new ApplicationTaskAuthority(auth.ownerId(), auth.getSessionId(), null, body.getSpecialistApprovals(), 0) : null);
         installRoot(root, trusted(identity, body.getConversationId()));
         var input = mapper.createObjectNode().put("query", body.getQuery());
         ExecutionHandle handle;
@@ -176,6 +176,17 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         }
     }
 
+    @Override public boolean acceptsAssignments(GoalExecutionRequest submission) {
+        if (!bundle.assignmentChat() || !submission.assignmentParent()) return false;
+        var request = submission.request();
+        var trusted = request.trustedExecutionContext();
+        var root = lookupRoot(trusted, submission.authorityReference());
+        var auth = root.application().restore(root, trusted, clock.instant()).getAuthContext();
+        ApplicationTaskAuthority.verifyApprovals(bundle, platform.releaseId(), auth, root.conversationId(),
+            root.interactionKey(), mapper.valueToTree(request.input()).required("query").textValue(), root.application().approvals());
+        return workers.getObject().ready(bundle);
+    }
+
     @Override public AIExecutionRequest<?> prepareSubmission(GoalExecutionRequest submission) {
         if (submission.externalGoal()) return workers.getObject().prepareSubmission(submission);
         var request = submission.request();
@@ -183,7 +194,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         var work = root.work();
         var trusted = request.trustedExecutionContext();
         var profile = bundle.select(work.task(), work.profileId());
-        if (!work.goalMode() || !submission.authorityReference().equals(work.authorityReference())
+        if (submission.assignmentParent() != bundle.assignmentChat() || !work.goalMode() || !submission.authorityReference().equals(work.authorityReference())
             || !work.goalId().equals(work.authorityReference()) || request.conversationBinding() != null
             || root.budgetReceipt() == null || root.userSequence() < 1 || !root.interactionKey().equals(work.turnId())
             || !root.interactionKey().equals(request.idempotencyKey()) || !profile.specialist().equals(request.specialistId())
@@ -198,6 +209,44 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         var input = mapper.createObjectNode().put("query", query.textValue());
         return new AIExecutionRequest<>(request.specialistId(), input, trusted, null,
             request.deadline(), request.idempotencyKey());
+    }
+
+    private record Admission(RuntimeResolvedIdentity identity, JsonNode lease, WorkflowSegmentGuard.Strategy strategy) { }
+
+    /** Select only from the verified bundle and protected root, never from a client mode. */
+    private Admission openAuthority(Root initial, ConfigurationWork requestedWork, TrustedExecutionContext expected, String workId) {
+        if (!platform.releaseId().equals(requestedWork.releaseId()) || !bundle.contentHash().equals(requestedWork.bundleHash()))
+            throw denied();
+        if (bundle.backendWork()) {
+            if (initial.application() == null || platform.enabled()) throw denied();
+            if (store == null || !store.ready()) throw denied();
+            var published = bundle.select(requestedWork.task(), requestedWork.profileId());
+            bundle.registered(published, required(registries));
+            if (!expected.grantedScopes().containsAll(published.requiredScopes())) throw denied();
+            var identity = initial.application().restore(initial, expected, clock.instant());
+            var local = mapper.createObjectNode().put("validUntil", requestedWork.authorityDeadline().toString());
+            local.putObject("sourceVersions");
+            if (initial.application().clarification() != null)
+                local.putObject("directive").put("query", initial.application().clarification());
+            return new Admission(identity, local, WorkflowSegmentGuard.Strategy.DELEGATED);
+        }
+        if (!bundle.authoring() || initial.application() != null || !platform.enabled()) throw denied();
+        var lease = platform.renew(requestedWork, workId);
+        var identity = renewedIdentity(initial, requestedWork, lease, expected, workId);
+        if (!lease.has("workflowAuthority"))
+            return new Admission(identity, lease, WorkflowSegmentGuard.Strategy.CONTINUOUS);
+        if (!bundle.managed() || !"RENEWABLE_V1".equals(lease.path("workflowAuthority").textValue())) throw denied();
+        return new Admission(identity, lease, WorkflowSegmentGuard.Strategy.RENEWABLE);
+    }
+
+    private Runnable issuer(Admission admission, Root root, ConfigurationWork work, TrustedExecutionContext expected, String workId) {
+        if (admission.strategy() == WorkflowSegmentGuard.Strategy.DELEGATED) return null;
+        return () -> {
+            var refreshed = openAuthority(root, work, expected, workId);
+            if (refreshed.strategy() != admission.strategy()) throw denied();
+            if (!root.sourceVersions().equals(refreshed.lease().path("sourceVersions")))
+                throw new ResponseStatusException(CONFLICT, "AUTHORING_SOURCE_VERSION_CHANGED");
+        };
     }
 
     @Override public AIExecutionResult<?> executeSegment(GoalExecutionClaim claim, AIExecutionRequest<?> persisted,
@@ -216,24 +265,9 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
             if ("RUNNING".equals(checkpoint.path("state").asText())) segment = Math.max(1, segment - 1);
             ConfigurationWork requestedWork = initial.work().renewed(state.path("requestRevision").asLong(initial.work().requestRevision()),
                 state.path("cancellationEpoch").asLong(initial.work().cancellationEpoch()), segment, initial.work().authorityDeadline());
-            JsonNode lease;
-            RuntimeResolvedIdentity identity;
-            if (initial.application() != null) {
-                if (store == null || !store.ready() || !platform.releaseId().equals(requestedWork.releaseId())
-                    || !bundle.contentHash().equals(requestedWork.bundleHash()) || platform.enabled()) throw denied();
-                var published = bundle.select(requestedWork.task(), requestedWork.profileId());
-                bundle.registered(published, required(registries));
-                if (!persisted.trustedExecutionContext().grantedScopes().containsAll(published.requiredScopes())) throw denied();
-                identity = initial.application().restore(initial, persisted.trustedExecutionContext(), clock.instant());
-                var local = mapper.createObjectNode().put("validUntil", requestedWork.authorityDeadline().toString());
-                local.putObject("sourceVersions");
-                if (initial.application().clarification() != null)
-                    local.putObject("directive").put("query", initial.application().clarification());
-                lease = local;
-            } else {
-                lease = platform.renew(requestedWork, claim.invocationId());
-                identity = renewedIdentity(initial, requestedWork, lease, persisted.trustedExecutionContext(), claim.invocationId());
-            }
+            var admission = openAuthority(initial, requestedWork, persisted.trustedExecutionContext(), claim.invocationId());
+            var identity = admission.identity();
+            var lease = admission.lease();
             Root root = admitSources(initial, requestedWork, scope, claim, lease.path("sourceVersions"));
             ConfigurationWork work = requestedWork.renewed(requestedWork.requestRevision(), requestedWork.cancellationEpoch(),
                 requestedWork.segment(), Instant.parse(lease.path("validUntil").asText()));
@@ -250,67 +284,39 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
             context.getMetadata().put("authoringSourceVersions", mapper.convertValue(effectiveSources(root.sourceVersions(), lease), Map.class));
             if (lease.path("directive").isObject()) context.getMetadata().put("authoringGoalDirective",
                 mapper.convertValue(lease.path("directive"), Map.class));
-            var delegate = turn.guard();
-            var segmentOpen = new java.util.concurrent.atomic.AtomicBoolean(true);
-            var authorityFailure = new java.util.concurrent.atomic.AtomicReference<String>();
-            var guard = new RuntimeBudgetTurnScopes.SegmentGuard() {
-                public void verifyCheckpoint() {
-                    if (!segmentOpen.get()) throw new OrchestrationControlException("AUTHORING_SEGMENT_RELEASED", "The segment lease was released.");
-                    if (!clock.instant().isBefore(segmentDeadline))
-                        throw new ai.fabric.intent.orchestration.workflow.WorkflowAllowance.Stop("WORKFLOW_AUTHORITY_EXPIRED");
-                    delegate.verifyBeforeOrchestration();
-                    var latest = state(scope, root.controlEpoch());
-                    if (!claim.invocationId().equals(latest.path("workId").asText())
-                        || work.requestRevision() != latest.path("requestRevision").asLong()
-                        || work.cancellationEpoch() != latest.path("cancellationEpoch").asLong()
-                        || !turn.lease().leaseId().equals(latest.path("segmentLease").path("leaseId").asText())
-                        || Set.of("PAUSED", "CANCELLED").contains(latest.path("state").asText()))
-                        throw new OrchestrationControlException("AUTHORING_GOAL_FENCED", "Work authority changed.");
-                }
-                public void verifyBeforeOrchestration() {
-                    verifyCheckpoint();
-                    // Application authority is bounded by the signed expiry and the canonical fence above.
-                    if (root.application() != null) return;
-                    try {
-                        var renewed = platform.renew(work, claim.invocationId());
-                        renewedIdentity(root, work, renewed, persisted.trustedExecutionContext(), claim.invocationId());
-                        if (!root.sourceVersions().equals(renewed.path("sourceVersions")))
-                            throw new ResponseStatusException(CONFLICT, "AUTHORING_SOURCE_VERSION_CHANGED");
-                    }
-                    catch (ResponseStatusException denied) {
-                        String code = denied.getStatusCode().value() == 401 ? "AUTHORING_REAUTHENTICATION_REQUIRED" : "AUTHORING_AUTHORITY_UNAVAILABLE";
-                        authorityFailure.compareAndSet(null, code);
-                        throw new OrchestrationControlException(code, "Current authoring authority must be restored before work continues.");
-                    }
-                    catch (IllegalStateException unavailable) {
-                        authorityFailure.compareAndSet(null, "AUTHORING_AUTHORITY_UNAVAILABLE");
-                        throw new OrchestrationControlException("AUTHORING_AUTHORITY_UNAVAILABLE", "Current authoring authority is unavailable.");
-                    }
-                }
-                public void verifyBeforeAction(ai.fabric.intent.action.AIActionMetaData metadata, ai.fabric.intent.action.ActionContext action) {
-                    verifyBeforeOrchestration(); delegate.verifyBeforeAction(metadata, action);
-                }
-                public void verifyBeforeResultCommit() { verifyBeforeOrchestration(); delegate.verifyBeforeResultCommit(); }
-            };
+            var guard = new WorkflowSegmentGuard(clock, segmentDeadline, turn.guard(), () -> {
+                var latest = state(scope, root.controlEpoch());
+                if (!claim.invocationId().equals(latest.path("workId").asText())
+                    || work.requestRevision() != latest.path("requestRevision").asLong()
+                    || work.cancellationEpoch() != latest.path("cancellationEpoch").asLong()
+                    || !turn.lease().leaseId().equals(latest.path("segmentLease").path("leaseId").asText())
+                    || Set.of("PAUSED", "CANCELLED").contains(latest.path("state").asText()))
+                    throw new OrchestrationControlException("AUTHORING_GOAL_FENCED", "Work authority changed.");
+            }, admission.strategy(), issuer(admission, root, work, persisted.trustedExecutionContext(), claim.invocationId()));
             context.setOrchestrationTurnGuard(guard);
             var snapshot = turn.conversationSnapshot();
             var approved = new ApprovedConversationSnapshot(snapshot.interactionTurnId(), snapshot.ownerId(), snapshot.conversationId(),
                 profile.specialist().toString(), snapshot.revision(), snapshot.sourceTurnCount(), snapshot.historyMessages(), snapshot.capturedAt());
             var registry = required(snapshots);
             var binding = registry.approve(new ConversationBinding(identity.ownerId(), root.conversationId()), approved);
-            try (var budget = root.application() == null
+            try (var budget = admission.strategy() != WorkflowSegmentGuard.Strategy.DELEGATED
                 ? required(budgets).openGoalSegment(identity, root.budgetReceipt(), guard)
                 : required(budgets).openApplicationSegment(identity, root.budgetReceipt(), guard)) {
                 context.setOrchestrationTurnGuard(budget);
-                try (var installed = dispatcher.installSegment(work, identity, turn, context, segmentDeadline, profile, claim)) {
+                if (bundle.assignmentChat())
+                    ApplicationTaskAuthority.verifyApprovals(bundle, platform.releaseId(), identity.getAuthContext(), root.conversationId(),
+                        root.interactionKey(), mapper.valueToTree(persisted.input()).required("query").textValue(), root.application().approvals());
+                var remote = bundle.assignmentChat() ? workers.getObject().assignments(claim, identity, root.application().approvals(),
+                    root.application().clarificationRevision(), budget::verifyBeforeOrchestration) : null;
+                try (var installed = dispatcher.installSegment(work, identity, turn, context, segmentDeadline, profile, claim, remote)) {
                     var auth = identity.getAuthContext();
                     var liveCaller = new ExecutionCallerIdentity(auth.getSubjectType().name(), auth.getAuthMode().name(), auth.getCallerType().name(),
                         auth.getSessionId(), auth.getCustomerId(), auth.getIssuer(), auth.getAudiences(), auth.getExpiresAt());
                     var result = execute.apply(new AIExecutionRequest<>(persisted.specialistId(), persisted.input(),
                         trusted(identity, root.conversationId()).withCallerIdentity(liveCaller), binding,
                         min(persisted.deadline(), claim.deadline()), persisted.idempotencyKey()));
-                    if (authorityFailure.get() != null && pauseAuthorityCheckpoint(claim, authorityFailure.get()))
-                        result = paused(claim, persisted, authorityFailure.get());
+                    if (guard.failure() != null && pauseAuthorityCheckpoint(claim, guard.failure()))
+                        result = paused(claim, persisted, guard.failure());
                     var diagnostics = new LinkedHashMap<>(result.diagnostics());
                     diagnostics.put("providerDiagnostics", budget.providerDiagnostics());
                     diagnostics.put("authoringRequestRevision", work.requestRevision());
@@ -318,7 +324,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
                     return new AIExecutionResult<>(result.invocationId(), result.specialistId(), result.status(), result.output(),
                         result.evidence(), diagnostics, result.failure(), result.startedAt(), result.completedAt(), result.actionProposal(), result.needsUserInput());
                 }
-            } finally { segmentOpen.set(false); registry.release(binding); }
+            } finally { guard.close(); registry.release(binding); }
             } finally { releaseSegmentLease(root, scope, turn.lease()); }
         } catch (ai.fabric.intent.orchestration.workflow.WorkflowAllowance.Stop failure) {
             return "WORKFLOW_AUTHORITY_EXPIRED".equals(failure.code()) && clock.instant().isBefore(claim.deadline())
@@ -336,6 +342,9 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
     public ChatQueryResponse find(RuntimeResolvedIdentity identity, String conversationId, String workId) {
         var record = owned(identity, conversationId, workId);
         var snapshot = required(gateways).find(workId, trusted(identity, conversationId)).orElseThrow(RuntimeDurableGoalHost::missing);
+        if (record.assignmentParent() && snapshot.handle().status() == ExecutionHandleStatus.SUCCEEDED) {
+            verifyAssignmentResult(record, persistedRoot(record));
+        }
         return projection(snapshot, record, conversationId);
     }
 
@@ -362,7 +371,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
             : "DIRECTIVE".equals(control.command()) && !"PAUSED".equals(prior.path("state").asText());
         if (root.application() == null && ("RESUME".equals(control.command()) || directiveResumes)) {
             var work = root.work().renewed(control.requestRevision(), control.cancellationEpoch(), Math.max(1, control.segment()), root.work().authorityDeadline());
-            renewedIdentity(root, work, platform.renew(work, workId), trusted(identity, conversationId), workId);
+            openAuthority(root, work, trusted(identity, conversationId), workId);
         }
         var gateway = required(gateways);
         var trusted = trusted(identity, conversationId);
@@ -390,7 +399,8 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
                     String hint = control.directive() == null ? root.application().clarification() : mapper.valueToTree(control.directive()).path("query").textValue();
                     var renewed = new Root(work, root.conversationId(), root.userSequence(), root.interactionKey(), root.controlEpoch(),
                         root.budgetReceipt(), root.sourceVersions(), root.issuer(), root.audiences(), root.customerId(),
-                        ApplicationTaskAuthority.capture(auth, hint));
+                        new ApplicationTaskAuthority(auth.ownerId(), auth.getSessionId(), hint, root.application().approvals(),
+                            control.directive() == null ? root.application().clarificationRevision() : control.requestRevision()));
                     var roots = new LinkedHashMap<>(mapper.convertValue(values.get(ROOTS), new TypeReference<Map<String, Object>>() {}));
                     roots.put(work.goalId(), required(securities).protect(Map.of("root", mapper.valueToTree(renewed)),
                         "canonical-goal-root:" + work.goalId()));
@@ -432,7 +442,23 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
     }
 
     @Override public boolean beforeExternalCommit(GoalExecutionClaim claim, AIExecutionResult<?> result) {
+        if (!claim.externalGoal()) {
+            if (!bundle.assignmentChat()) throw denied();
+            return workers.getObject().beforeAssignmentCommit(claim, result);
+        }
         return workers.getObject().beforeExternalCommit(claim, result);
+    }
+
+    private void verifyAssignmentResult(DurableExecutionRecord record, Root root) {
+        if (!clock.instant().isBefore(root.work().authorityDeadline())) throw denied();
+        var expected = new LinkedHashMap<String, String>();
+        for (var step : checkpoint(record).path("steps")) {
+            if (!"WORKFLOW_ASSIGNMENT".equals(step.path("code").asText())) continue;
+            String action = step.required("action").textValue();
+            if (action.startsWith("profile:") && bundle.externalIds().contains(action.substring(8)))
+                expected.put(step.required("operationId").textValue(), action.substring(8));
+        }
+        workers.getObject().verifyAssignmentDelivery(record, expected);
     }
 
     @Override public void executionUpdated(ExecutionSnapshot snapshot, String authorityReference) {
@@ -447,6 +473,10 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         catch (ResponseStatusException revoked) { return; }
         if (!authorityReference.equals(root.work().authorityReference())) throw denied();
         String lifecycle = lifecycle(snapshot.handle().status(), workflow(snapshot));
+        if (record.assignmentParent()) {
+            workers.getObject().updateAssignments(record);
+            if (record.status() == ExecutionHandleStatus.SUCCEEDED) verifyAssignmentResult(record, root);
+        }
         if (!updateState(root, record, lifecycle)) return;
         if (!Set.of("COMPLETE", "FAILED", "BLOCKED").contains(lifecycle) || snapshot.result() == null) return;
         JsonNode output = mapper.valueToTree(snapshot.result().output());
@@ -590,7 +620,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         var auth = identity.getAuthContext();
         if (!auth.getGrantedScopes().contains(bundle.workScope()) || auth.getCallerType() != RuntimeAuthCallerType.TRUSTED_BACKEND
             || auth.getAuthMode() != RuntimeAuthMode.PRIVATE_RUNTIME_BACKEND_MEDIATED || auth.getSubjectType() != RuntimeAuthSubjectType.END_USER
-            || !bundle.applicationTask() && !identity.ownerId().startsWith("authoring:")) throw missing();
+            || !bundle.backendWork() && !identity.ownerId().startsWith("authoring:")) throw missing();
         var record = required(repositories).findById(workId).orElseThrow(RuntimeDurableGoalHost::missing);
         if (!record.goalExecution() || !required(securities).sameFingerprint(record.accessFingerprint(),
             required(securities).accessFingerprint(trusted(identity, conversationId)))) throw missing();
@@ -598,7 +628,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         if (Boolean.TRUE.equals(payload.get("erased")) || !"conversation".equals(payload.get("subjectType"))
             || !conversationId.equals(payload.get("subjectId")) || !identity.ownerId().equals(payload.get("principalId"))) throw missing();
         required(conversations).status(new ConversationScope(auth.getTenantId(), auth.getDeploymentId(), conversationId, identity.ownerId()));
-        if (bundle.applicationTask()) {
+        if (bundle.backendWork()) {
             Root root = persistedRoot(record);
             root.application().verifyOwner(root, auth, clock.instant());
         }
@@ -636,7 +666,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         var root = mapper.convertValue(required(securities).unprotect(stored.textValue(), "canonical-goal-root:" + authority).get("root"), Root.class);
         if (!authority.equals(root.work().goalId()) || !authority.equals(root.work().authorityReference())
             || !root.conversationId().equals(scope.conversationId()) || !root.ownerId().equals(scope.ownerId())
-            || (root.application() != null) != bundle.applicationTask()
+            || (root.application() != null) != bundle.backendWork()
             || root.controlEpoch() != control.controlEpoch()) throw denied();
         return root;
     }
@@ -752,19 +782,24 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
             : questions.isEmpty() ? "RESUME_AFTER_REMEDIATION" : "ANSWER_AND_RESUME" : "VIEW_RESULT");
         goal.put("segment", checkpoint.path("goal").path("segmentNumber").asInt(1));
         goal.put("usage", checkpoint.path("usage")); goal.put("nextEligibleAt", record.nextEligibleAt());
-        if (bundle.managed()) {
+        if (bundle.managed() || record.assignmentParent()) {
             var assignments = new java.util.ArrayList<Map<String, String>>();
             for (var step : checkpoint.path("steps")) {
                 if (!"WORKFLOW_ASSIGNMENT".equals(step.path("code").asText())) continue;
                 String action = step.path("action").asText();
                 if (!action.startsWith("profile:") || !bundle.profiles().containsKey(action.substring(8))) continue;
-                assignments.add(Map.of("profile", action.substring(8), "state", step.at("/observation/state").asText("ACTIVE")));
+                String id = action.substring(8);
+                String phase = step.at("/observation/state").asText("ACTIVE");
+                if (record.assignmentParent()) {
+                    assignments.add(Map.of("profile", id, "state", phase, "execution",
+                        bundle.externalIds().contains(id) ? "EXTERNAL" : "INTERNAL"));
+                } else assignments.add(Map.of("profile", id, "state", phase));
             }
             goal.put("assignments", assignments.stream().skip(Math.max(0, assignments.size() - 24)).toList());
             goal.put("reviewedByManager", "COMPLETE".equals(state) && workflow.path("reviewedByManager").asBoolean());
         }
         var output = snapshot.result() == null ? mapper.createObjectNode() : mapper.valueToTree(snapshot.result().output());
-        if (bundle.applicationTask()) {
+        if (bundle.backendWork()) {
             Root root = persistedRoot(record);
             var current = state(scopeFromRoot(record, root), root.controlEpoch());
             goal.put("requestRevision", record.invocationId().equals(current.path("workId").asText())
@@ -774,7 +809,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
             String answer = reviewPending ? null : output.path("answer").asText(null);
             if ((answer == null || answer.isBlank()) && "WAITING_FOR_INPUT".equals(state)) answer = message;
             goal.put("answer", answer);
-            if (!bundle.applicationTask()) {
+            if (!bundle.backendWork()) {
                 goal.put("workflow", reviewPending ? workflow : snapshot.result().diagnostics().get("workflow"));
                 goal.put("providerDiagnostics", snapshot.result().diagnostics().get("providerDiagnostics"));
             }

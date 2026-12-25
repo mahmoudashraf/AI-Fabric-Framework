@@ -12,6 +12,48 @@ import org.springframework.web.server.ResponseStatusException;
 import static org.assertj.core.api.Assertions.*;
 
 class ApplicationTaskAuthorityTest {
+    @Test void internalOnlyIsExplicitSignedAndCannotAuthorizeAnExternalAssignment() {
+        var bundle = org.mockito.Mockito.mock(WorkflowAssistanceBundle.class);
+        org.mockito.Mockito.when(bundle.externalIds()).thenReturn(java.util.Set.of("review"));
+        var owner = RuntimeAuthContext.builder().subjectId("owner").subjectType(RuntimeAuthSubjectType.END_USER)
+            .tenantId("tenant").deploymentId("brain").customerId("customer").build();
+        var auth = owner.toBuilder().grantedScopes(List.of(
+            ApplicationTaskAuthority.internalScope(owner, "release", "chat", "key", "Explain"))).build();
+        ApplicationTaskAuthority.verifyApprovals(bundle, "release", auth, "chat", "key", "Explain", List.of());
+        assertThatThrownBy(() -> ApplicationTaskAuthority.verifyApprovals(bundle, "release", auth, "chat", "key",
+            "Explain", null)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> ApplicationTaskAuthority.verifyApprovals(bundle, "release", auth, "chat", "key",
+            "Explain", List.of(new ChatQueryRequest.SpecialistApproval("review", "grant", "snapshot", "Inspect"))))
+            .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> ApplicationTaskAuthority.verifyApprovals(bundle, "release", auth, "chat", "other",
+            "Explain", List.of())).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> ApplicationTaskAuthority.verifyApprovals(bundle, "release", auth, "chat", "key",
+            "Different", List.of())).isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test void conversationAssignmentCannotCrossOwnerMessageSnapshotOrRelease() {
+        var bundle = org.mockito.Mockito.mock(WorkflowAssistanceBundle.class);
+        org.mockito.Mockito.when(bundle.externalIds()).thenReturn(java.util.Set.of("review"));
+        var grant = new ChatQueryRequest.SpecialistApproval("review", "grant", "snapshot", "Inspect file");
+        var identity = RuntimeAuthContext.builder().subjectId("owner").subjectType(RuntimeAuthSubjectType.END_USER)
+            .tenantId("tenant").deploymentId("brain").customerId("customer").build();
+        var signature = ApplicationTaskAuthority.approvalScope(identity, "release", "chat", "key", "Review", grant);
+        var auth = identity.toBuilder().grantedScopes(List.of(signature)).build();
+        ApplicationTaskAuthority.verifyApprovals(bundle, "release", auth, "chat", "key", "Review", List.of(grant));
+        for (var wrong : List.of(auth.toBuilder().subjectId("other").build(), auth.toBuilder().tenantId("different").build(),
+                auth.toBuilder().customerId("different").build(), auth.toBuilder().deploymentId("different").build(), identity))
+            assertThatThrownBy(() -> ApplicationTaskAuthority.verifyApprovals(bundle, "release", wrong, "chat", "key", "Review",
+                List.of(grant))).isInstanceOf(ResponseStatusException.class);
+        for (var changed : List.of(List.of(grant, grant), List.of(new ChatQueryRequest.SpecialistApproval("review", "grant", "other", "Inspect file")),
+                List.of(new ChatQueryRequest.SpecialistApproval("review", "grant", "snapshot", "Other objective"))))
+            assertThatThrownBy(() -> ApplicationTaskAuthority.verifyApprovals(bundle, "release", auth, "chat", "key", "Review",
+                changed)).isInstanceOf(ResponseStatusException.class);
+        for (var field : List.of("release", "chat", "key", "Review"))
+            assertThatThrownBy(() -> ApplicationTaskAuthority.verifyApprovals(bundle, "release".replace(field, "x"), auth,
+                "chat".replace(field, "x"), "key".replace(field, "x"), "Review".replace(field, "x"), List.of(grant)))
+                .isInstanceOf(ResponseStatusException.class);
+    }
+
     @Test void trustedGrantIsScopedToOneOwnerAndExpiresWithoutMintingAnotherCredential() throws Exception {
         var compiled = (ObjectNode) WorkflowAssistanceBundleTest.MAPPER.readTree(
             new ClassPathResource("application-task-compiler-fixture.json").getContentAsByteArray());

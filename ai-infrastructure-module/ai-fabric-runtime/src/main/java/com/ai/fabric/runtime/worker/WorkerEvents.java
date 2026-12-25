@@ -150,9 +150,11 @@ final class WorkerEvents {
         var event = s.path("events").path(s.path("wake").asText()).path("event");
         var data = event.path("data");
         String command = data.path("respondingToCommandId").textValue();
-        if (!"observation".equals(event.path("type").asText()) || !data.path("decisionRequired").isBoolean()
-            || !data.path("decisionRequired").booleanValue() || command == null
-            || !command.equals(s.path("lastAppliedCommand").textValue())) return false;
+        boolean observation = "observation".equals(event.path("type").asText()) && data.path("decisionRequired").isBoolean()
+            && data.path("decisionRequired").booleanValue();
+        boolean clarified = s.has("parentGoalId") && "input_required".equals(event.path("type").asText())
+            && s.path("wake").equals(s.path("clarifiedSequence"));
+        if ((!observation && !clarified) || command == null || !command.equals(s.path("lastAppliedCommand").textValue())) return false;
         var receipt = s.path("receipts").path(command);
         return s.has("jobId") && s.get("jobId").equals(event.path("jobId"))
             && s.get("jobId").equals(receipt.path("jobId")) && s.has("jobRevision")

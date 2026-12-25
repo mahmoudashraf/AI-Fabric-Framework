@@ -19,8 +19,8 @@ public class SpecialistAssistanceConfiguration {
         ManagedTasksBundle tasks, com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle workflows) {
         var official = new DefaultSpecialistManifestLoader(mapper);
         if (!bundle.enabled() && !tasks.enabled() && !workflows.enabled()) return official;
-        if (tasks.enabled() && workflows.externalWorker()) {
-            var root = workflows.workerProfile();
+        if (tasks.enabled()) for (var id : workflows.externalIds()) {
+            var root = workflows.byId(id);
             var reserved = root.allowedActions();
             for (var task : tasks.tasks()) {
                 if (task.specialistRef().equals(root.specialist().toString())

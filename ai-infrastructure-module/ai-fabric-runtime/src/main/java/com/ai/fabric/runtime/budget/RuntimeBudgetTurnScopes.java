@@ -296,6 +296,10 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
     /** A durable segment with a local, revocable fence in addition to full live authorization. */
     public interface SegmentGuard extends OrchestrationTurnGuard {
         void verifyCheckpoint();
+        default void verifyBoundary(ai.fabric.intent.orchestration.workflow.WorkflowBoundary boundary) {
+            if (boundary.checkpoint()) verifyCheckpoint();
+            else verifyBeforeOrchestration();
+        }
     }
 
     public final class Turn implements OrchestrationTurnGuard, AutoCloseable {
@@ -344,6 +348,12 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
             segment.verifyCheckpoint();
         }
 
+        public void verifyBoundary(ai.fabric.intent.orchestration.workflow.WorkflowBoundary boundary) {
+            verifyBudget();
+            if (delegate instanceof SegmentGuard segment) segment.verifyBoundary(boundary);
+            else if (delegate != null) delegate.verifyBeforeOrchestration();
+        }
+
         private void verifyBudget() {
             requireOwnerScope();
             try { budgets.requireActive(); }
@@ -359,6 +369,12 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
         public void verifyBeforeAction(AIActionMetaData metadata, ActionContext context) {
             // Budget admission is not authority to revoke an already-authorized nonpaid action.
             if (delegate != null) delegate.verifyBeforeAction(metadata, context);
+        }
+
+        @Override
+        public void afterAction(AIActionMetaData metadata, ActionContext context,
+                ai.fabric.intent.action.invocation.GovernedActionInvocationOutcome outcome) {
+            if (delegate != null) delegate.afterAction(metadata, context, outcome);
         }
 
         @Override

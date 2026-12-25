@@ -43,6 +43,10 @@ final class WorkerJournal {
                 ref varchar(128) primary key, invocation varchar(160) unique,
                 payload text not null, due bigint not null, purge_after bigint not null)
             """);
+        db.execute("alter table loomai_worker_run add column if not exists parent_id varchar(160)");
+        db.execute("create index if not exists loomai_worker_parent on loomai_worker_run(parent_id)");
+        db.execute("create table if not exists loomai_worker_grant (digest varchar(128) primary key, expires bigint not null)");
+        db.execute("create table if not exists loomai_worker_drain (release_id varchar(160) not null, subject_digest varchar(128) not null, primary key(release_id, subject_digest))");
         db.execute("create index if not exists loomai_worker_due on loomai_worker_run(due)");
         db.execute("create table if not exists loomai_worker_nonce (digest varchar(128) primary key, expires bigint not null)");
         db.execute("create table if not exists loomai_worker_release (release_id varchar(160) primary key, draining boolean not null)");
@@ -79,6 +83,22 @@ final class WorkerJournal {
             "select draining from loomai_worker_release where release_id=? for update", Boolean.class, releaseId));
     }
 
+    // A service may close only its own admissions. Hold the release lock through
+    // both its vote and the all-subject check, just as for new job admission.
+    Map<String,Object> drainSubject(String subject, java.util.Set<String> subjects) {
+        if (!subjects.contains(subject)) throw missing();
+        return tx.execute(status -> {
+            if (draining()) return drainStatus(false);
+            var closed = db.queryForList("select subject_digest from loomai_worker_drain where release_id=?", String.class, releaseId);
+            var fingerprint = security.canonicalHash(subject);
+            if (!closed.contains(fingerprint)) {
+                db.update("insert into loomai_worker_drain(release_id, subject_digest) values (?,?)", releaseId, fingerprint);
+                closed.add(fingerprint);
+            }
+            return drainStatus(subjects.stream().map(security::canonicalHash).allMatch(closed::contains));
+        });
+    }
+
     Map<String,Object> drainStatus(boolean begin) {
         return tx.execute(txStatus -> {
             if (begin) db.update("update loomai_worker_release set draining=true where release_id=?", releaseId);
@@ -103,6 +123,11 @@ final class WorkerJournal {
             .stream().findFirst().orElseThrow(WorkerJournal::missing);
     }
 
+    List<String> assignments(String parent) {
+        return db.query("select ref from loomai_worker_run where parent_id=? order by ref",
+            (rs, n) -> rs.getString(1), parent);
+    }
+
     void admit(String ref, ObjectNode state) {
         tx.executeWithoutResult(txStatus -> {
             // Serialize admission with the irreversible release drain, including across replicas.
@@ -112,9 +137,23 @@ final class WorkerJournal {
                     throw new ResponseStatusException(CONFLICT, "WORKER_REQUEST_CONFLICT");
                 return;
             }
-            if (closed) throw new ResponseStatusException(CONFLICT, "WORKER_RELEASE_DRAINING");
-            db.update("insert into loomai_worker_run(ref,payload,due,purge_after) values (?,?,?,?)",
-                ref, encode(ref, state), Instant.now().plusSeconds(15).getEpochSecond(), Long.MAX_VALUE);
+            if (closed || state.has("applicationSubject") && db.queryForObject(
+                "select count(*) from loomai_worker_drain where release_id=? and subject_digest=?", Integer.class,
+                releaseId, security.canonicalHash(state.required("applicationSubject").textValue())) != 0)
+                throw new ResponseStatusException(CONFLICT, "WORKER_RELEASE_DRAINING");
+            if (state.has("grantExpiry")) {
+                // One approval cannot start a second job through either entry point.
+                var grant = security.canonicalHash(List.of(state.required("deployment"), state.required("tenant"),
+                    state.required("applicationSubject"), state.required("reviewGrantRef")));
+                db.update("delete from loomai_worker_grant where expires<=?", System.currentTimeMillis());
+                try {
+                    db.update("insert into loomai_worker_grant(digest,expires) values (?,?)", grant, state.required("grantExpiry").asLong());
+                } catch (org.springframework.dao.DuplicateKeyException replay) {
+                    throw new ResponseStatusException(CONFLICT, "WORKER_GRANT_ALREADY_USED");
+                }
+            }
+            db.update("insert into loomai_worker_run(ref,payload,due,purge_after,parent_id) values (?,?,?,?,?)",
+                ref, encode(ref, state), Instant.now().plusSeconds(15).getEpochSecond(), Long.MAX_VALUE, state.path("parentGoalId").textValue());
         });
     }
 

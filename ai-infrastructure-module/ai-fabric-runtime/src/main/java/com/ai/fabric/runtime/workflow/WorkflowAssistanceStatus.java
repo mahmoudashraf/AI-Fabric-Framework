@@ -16,7 +16,6 @@ public class WorkflowAssistanceStatus implements HealthIndicator {
     public interface WorkerReadiness {
         boolean ready(WorkflowAssistanceBundle bundle);
         default Map<String,Object> drainStatus() { return Map.of(); }
-        default String methodMapDigest() { return ""; }
     }
     @org.springframework.beans.factory.annotation.Autowired
     private BrainWorkflowStore store;
@@ -47,8 +46,13 @@ public class WorkflowAssistanceStatus implements HealthIndicator {
         if (!bundle.enabled()) return Map.of("enabled", false, "ready", !platform.enabled());
         var registry = registries.getIfAvailable();
         var content = bundle.content();
+        // Management readback proves the published hash without publishing private receiver routes.
+        com.fasterxml.jackson.databind.JsonNode profiles = content.path("profiles").deepCopy();
+        for (var profile : profiles) {
+            if (profile instanceof com.fasterxml.jackson.databind.node.ObjectNode item) item.remove("external");
+        }
         var result = new java.util.LinkedHashMap<String, Object>(Map.of("enabled", true, "contractVersion", WorkflowAssistanceBundle.CONTRACT,
-            "contentHash", bundle.contentHash(), "profiles", mapper.convertValue(content.path("profiles"), Object.class),
+            "contentHash", bundle.contentHash(), "profiles", mapper.convertValue(profiles, Object.class),
             "policy", mapper.convertValue(content.path("policy"), Object.class),
             "taskBindings", mapper.convertValue(content.path("taskBindings"), Object.class)));
         if (bundle.applicationTask()) {
@@ -65,6 +69,7 @@ public class WorkflowAssistanceStatus implements HealthIndicator {
                 catch (RuntimeException mismatch) { ready = false; }
             }
             result.put("entryPoint", WorkflowAssistanceBundle.APPLICATION_TASK);
+            result.put("workflowAuthority", "DELEGATED");
             result.put("checkpointStore", shared ? "BRAIN_CHAT_DATABASE" : "UNAVAILABLE");
             result.put("protectedWrites", ready && content.has("writeReceivers"));
             result.put("ready", ready);
@@ -79,11 +84,19 @@ public class WorkflowAssistanceStatus implements HealthIndicator {
             boolean bound = registry != null && !platform.enabled() && bound(registry);
             result.put("entryPoint", content.get("entryPoint").textValue());
             result.put(business ? "teamBound" : "workerBound", bound);
-            if (!business && workers.getIfUnique() != null) {
+            if (bundle.externalWorker()) {
+                result.put("workerBound", bound);
+                boolean chatStore = store != null && store.ready();
+                result.put("assignmentBound", bound && chatStore && dispatchers != null && dispatchers.getIfUnique() != null
+                    && budgets != null && budgets.getIfUnique() != null && !platform.releaseId().isBlank());
+                result.put("checkpointStore", chatStore ? "BRAIN_CHAT_DATABASE" : "UNAVAILABLE");
+            }
+            if (bundle.externalWorker() && workers.getIfUnique() != null) {
                 var host = workers.getIfUnique().hosts().getIfUnique();
                 if (host != null) {
                     result.put("workerDrain", host.drainStatus());
-                    if (!host.methodMapDigest().isEmpty()) result.put("workerMethodMapDigest", host.methodMapDigest());
+                    result.put("workerBound", bound);
+                    result.put("externalSpecialists", bundle.externalIds().stream().sorted().toList());
                 }
             }
             result.put("ready", bound);
@@ -107,6 +120,8 @@ public class WorkflowAssistanceStatus implements HealthIndicator {
             publishedGoal |= definition != null && definition.executionProfile().workflowPolicy().goalMode();
         }
         result.put("ready", ready);
+        result.put("workflowAuthorityCapabilities", bundle.managed() && platform.enabled()
+            ? List.of("CONTINUOUS", "RENEWABLE_V1") : List.of("CONTINUOUS"));
         boolean autonomous = ready && publishedGoal && durable() && budgets.getIfAvailable() != null;
         result.put("autonomousEnabled", autonomous);
         result.put("autonomousUnavailableReason", autonomous ? "" : !publishedGoal ? "PUBLISHED_GOAL_POLICY_DISABLED" : "DURABLE_GOAL_HOST_UNAVAILABLE");
@@ -124,7 +139,8 @@ public class WorkflowAssistanceStatus implements HealthIndicator {
         try {
             if (bundle.businessChat()) {
                 var guard = teams.getIfUnique();
-                return guard != null && guard.capabilities().ready() && guard.team().equals(bundle.team(registry));
+                return guard != null && guard.capabilities().ready() && guard.team().equals(bundle.team(registry))
+                    && (!bundle.externalWorker() || workers.getIfUnique() != null && durable() && workers.getIfUnique().ready(bundle, registry));
             }
             var worker = workers.getIfUnique();
             return worker != null && durable() && worker.ready(bundle, registry);

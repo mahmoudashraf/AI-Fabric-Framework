@@ -77,10 +77,15 @@ public class WorkflowRuntimeConfiguration {
         boolean ready(WorkflowAssistanceBundle bundle, SpecialistRegistry registry) {
             var host = hosts.getIfUnique();
             if (host == null || target.isBlank()) return false;
-            var root = bundle.workerProfile();
+            for (var id : bundle.externalIds()) if (!readyProfile(bundle, registry, id)) return false;
+            return host.ready(bundle);
+        }
+
+        private boolean readyProfile(WorkflowAssistanceBundle bundle, SpecialistRegistry registry, String id) {
+            var root = bundle.byId(id);
             bundle.registered(root, registry);
             var pins = bundle.workerActionPins();
-            String status = bundle.worker().get("statusAction").textValue();
+            String status = bundle.worker(id).get("statusAction").textValue();
             for (var name : root.allowedActions()) {
                 var metadata = active.findMetadata(name).orElse(null);
                 var handler = active.findHandler(name).orElse(null);
@@ -95,7 +100,7 @@ public class WorkflowRuntimeConfiguration {
                     || definition.accessMode() != metadata.getAccessMode() || definition.requiresConfirmation() || definition.anonymousAllowed()
                     || !matches(pins.get(name), mapper.valueToTree(definition.execution()))) return false;
             }
-            return host.ready(bundle);
+            return true;
         }
 
         private boolean matches(JsonNode pin, JsonNode execution) {

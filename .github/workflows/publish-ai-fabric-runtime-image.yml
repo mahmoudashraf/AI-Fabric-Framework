@@ -45,6 +45,18 @@ jobs:
           java-version: '21'
           cache: maven
 
+      - name: Set up Node for the conversation publisher fixture
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.3'
+
+      - name: Verify the matching publisher and prepare database tests
+        run: |
+          docker info --format '{{.ServerVersion}}'
+          echo 'JAVA_TOOL_OPTIONS=-Dapi.version=1.44' >> "$GITHUB_ENV"
+          mvn -B -ntp -f Platfrom/backend/pom.xml \
+            -Dtest=ProdusJourneyPublicationTest,ExternalWorkerReleaseTest,ExternalWorkerBindingTest,TaskClientPropertiesTest test
+
       - name: Verify and install private provider accounting modules
         run: mvn -B -ntp -f ai-fabric-product/pom.xml -pl ai-fabric-provider-budget-openai -am install
 
@@ -76,6 +88,20 @@ jobs:
         run: >-
           mvn -B -ntp -f ai-infrastructure-module/pom.xml -pl ai-fabric-runtime,ai-infrastructure-generic-rest-connector -am
           -Dloomai.ragas.python="${RUNNER_TEMP}/loomai-ragas/bin/python" test
+
+      - name: Require real database migration and conversation team qualification
+        working-directory: ai-infrastructure-module/ai-fabric-runtime/target/surefire-reports
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          for suite, required in (
+              ("RuntimeAdminOverviewControllerTest", "actualPostgresV19ToV20OverviewReportsOnlyAppliedBudgetProtocolIds"),
+              ("workflow.ConversationTeamIntegrationTest", "compilerArtifactBindsToRegisteredChatTeamWithoutAuthoring"),
+          ):
+              report = ET.parse(f"TEST-com.ai.fabric.runtime.{suite}.xml").getroot()
+              if int(report.attrib["skipped"]) or not any(t.get("name") == required for t in report.findall("testcase")):
+                  raise SystemExit(f"Missing mandatory release test: {required}")
+          PY
 
   publish:
     name: Build and publish immutable runtime image
