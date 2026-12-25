@@ -15,10 +15,14 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Offline, text-only import. Nothing under the inspected repository, user home or externalReferences is loaded. */
 public final class ProdusSkillPackage {
@@ -41,16 +45,34 @@ public final class ProdusSkillPackage {
         "control-evidence", new Target("WORKER_PHASE", "CONTROLS", "SOURCE"),
         "devops-review", new Target("WORKER_PHASE", "DEVOPS", "SOURCE"),
         "maintainability-review", new Target("WORKER_PHASE", "MAINTAINABILITY", "SOURCE"));
+    private static final Map<String, Target> IMPROVEMENTS = Map.of(
+        "sql-query-review", new Target("WORKER_PHASE", "SQL_QUERIES", "SOURCE"),
+        "request-latency-review", new Target("WORKER_PHASE", "REQUEST_LATENCY", "SOURCE"),
+        "code-size-review", new Target("WORKER_PHASE", "CODE_SIZE", "SOURCE"),
+        "frontend-weight-review", new Target("WORKER_PHASE", "FRONTEND_WEIGHT", "SOURCE"),
+        "delivery-pipeline-review", new Target("WORKER_PHASE", "DELIVERY_PIPELINE", "SOURCE"));
+    private static final Map<String, Target> PRODUCT = Stream.of(
+        "LIVE_FUNCTIONS", "FEATURE_GAPS", "API_CONTRACTS", "CRITICAL_FLOW", "DATA_INTEGRITY",
+        "BUSINESS_RULES", "TEST_GAPS", "AI_CODE_CLEANUP", "ERROR_RECOVERY", "OBSERVABILITY",
+        "ENV_CONFIG", "INTEGRATIONS", "AI_QUALITY", "PAYMENTS", "RESOURCE_COST")
+        .collect(Collectors.toUnmodifiableMap(
+            phase -> phase.toLowerCase(Locale.ROOT).replace('_', '-') + "-review",
+            phase -> new Target("WORKER_PHASE", phase, "SOURCE")));
+    private static final List<Map<String, Target>> EXTENSIONS = List.of(ENGINEERING, IMPROVEMENTS, PRODUCT);
 
     static int maxBindings() {
-        return BASE.size() + ENGINEERING.size();
+        return BASE.size() + EXTENSIONS.stream().mapToInt(Map::size).sum();
     }
 
+    // A grant pins an entire map, not the subset selected for this job.
     static boolean completeWorkerMap(Set<String> targets) {
         if (targets.isEmpty()) return true;
-        if (!targets.contains("PERFORMANCE") || !targets.contains("RELIABILITY")) return false;
-        return targets.size() == 2 || targets.size() == 2 + ENGINEERING.size()
-            && ENGINEERING.values().stream().allMatch(method -> targets.contains(method.code()));
+        var required = new HashSet<>(Set.of("PERFORMANCE", "RELIABILITY"));
+        for (var extension : EXTENSIONS) {
+            if (targets.size() <= required.size()) break;
+            extension.values().forEach(method -> required.add(method.code()));
+        }
+        return required.equals(targets);
     }
 
     private ProdusSkillPackage() {}
@@ -79,7 +101,10 @@ public final class ProdusSkillPackage {
             // Retain the original catalogue's attribution for existing deployment receipts.
             // A new release must supply the complete extension, never arbitrary extra files.
             var supported = new java.util.TreeMap<>(BASE);
-            if (catalog.path("skills").size() == maxBindings()) supported.putAll(ENGINEERING);
+            for (var extension : EXTENSIONS) {
+                if (catalog.path("skills").size() <= supported.size()) break;
+                supported.putAll(extension);
+            }
             require(catalog.path("skills").size() == supported.size());
             List<Method> methods = new ArrayList<>();
             for (String name : supported.keySet()) {

@@ -14,6 +14,8 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -115,6 +117,52 @@ class ReviewedSkillCatalogTest {
         assertThatThrownBy(() -> both.resolve("d", all)).hasMessageContaining("all six");
         var partial = SkillFixtures.review(temp.resolve("partial"), "owner", "tenant", "0.1.0", additions.subList(0, 1));
         assertThat(catalog(partial).options("d")).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {11, 26})
+    void largerMapsAreOptInAndExistingGrantsKeepTheirOwnDigest(int size) throws Exception {
+        var names = new java.util.ArrayList<>(List.of("architecture-review", "maintainability-review",
+            "devops-review", "control-evidence"));
+        var improvements = List.of("sql-query-review", "request-latency-review", "code-size-review",
+            "frontend-weight-review", "delivery-pipeline-review");
+        var product = List.of("live-functions-review", "feature-gaps-review", "api-contracts-review",
+            "critical-flow-review", "data-integrity-review", "business-rules-review", "test-gaps-review",
+            "ai-code-cleanup-review", "error-recovery-review", "observability-review", "env-config-review",
+            "integrations-review", "ai-quality-review", "payments-review", "resource-cost-review");
+        if (size == 26) names.addAll(improvements);
+        var additions = size == 26 ? product : improvements;
+        var existing = SkillFixtures.review(temp.resolve("existing"), "owner", "tenant", "0.1.0", names);
+        var previous = catalog(review, existing);
+        var original = SkillFixtures.behavior(existing, true);
+        var prior = previous.resolve("d", original).receipt(original);
+        names.addAll(additions);
+        var extended = SkillFixtures.review(temp.resolve("extended"), "owner", "tenant", "0.1.0", names);
+        // Only the additional approvals come from the new package.
+        var extra = new SkillPackageProperties.Review(extended.sourceDirectory(), extended.revision(),
+            extended.catalogDigest(), extended.publisher(), extended.license(), extended.approvedBy(),
+            extended.evaluation(), extended.customerId(), extended.tenantId(), additions);
+        var all = catalog(review, existing, extra);
+        all.verifyRelease(deployment, original, prior);
+        assertThat(all.resolve("d", original).receipt(original)).isEqualTo(prior);
+        var candidate = SkillFixtures.behavior(extended, true);
+        assertThatThrownBy(() -> previous.resolve("d", candidate)).hasMessageContaining("not approved");
+        var receipt = all.resolve("d", candidate).receipt(candidate);
+        assertThat(receipt.path("workerMethods")).hasSize(size);
+        assertThat(receipt.path("workerMethodMapDigest")).isNotEqualTo(prior.path("workerMethodMapDigest"));
+        all.verifyRelease(deployment, candidate, receipt);
+        assertThatThrownBy(() -> all.verifyRelease(deployment, candidate, prior)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> all.verifyRelease(deployment, original, receipt)).isInstanceOf(ResponseStatusException.class);
+        var pins = candidate.path(SkillBindings.FIELD);
+        for (int i = 0; i < pins.size(); i++) {
+            if (!"WORKER_PHASE".equals(pins.get(i).path("targetKind").asText())) continue;
+            var partial = candidate.deepCopy();
+            partial.withArray(SkillBindings.FIELD).remove(i);
+            assertThatThrownBy(() -> all.resolve("d", partial)).hasMessageContaining("all 26");
+        }
+        var incomplete = SkillFixtures.review(temp.resolve("incomplete"), "owner", "tenant", "0.1.0",
+            names.subList(0, names.size() - 1));
+        assertThat(catalog(incomplete).options("d")).isEmpty();
     }
 
     @Test void pinsCannotOverrideTheExecutorOrTheJourneyContract() {

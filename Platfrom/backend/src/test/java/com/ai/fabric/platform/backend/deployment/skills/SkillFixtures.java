@@ -41,6 +41,26 @@ public final class SkillFixtures {
                 case "maintainability-review" -> binding.put("sourcePhase", "MAINTAINABILITY");
                 case "devops-review" -> binding.put("sourcePhase", "DEVOPS");
                 case "control-evidence" -> binding.put("sourcePhase", "CONTROLS");
+                case "sql-query-review" -> binding.put("sourcePhase", "SQL_QUERIES");
+                case "request-latency-review" -> binding.put("sourcePhase", "REQUEST_LATENCY");
+                case "code-size-review" -> binding.put("sourcePhase", "CODE_SIZE");
+                case "frontend-weight-review" -> binding.put("sourcePhase", "FRONTEND_WEIGHT");
+                case "delivery-pipeline-review" -> binding.put("sourcePhase", "DELIVERY_PIPELINE");
+                case "live-functions-review" -> binding.put("sourcePhase", "LIVE_FUNCTIONS");
+                case "feature-gaps-review" -> binding.put("sourcePhase", "FEATURE_GAPS");
+                case "api-contracts-review" -> binding.put("sourcePhase", "API_CONTRACTS");
+                case "critical-flow-review" -> binding.put("sourcePhase", "CRITICAL_FLOW");
+                case "data-integrity-review" -> binding.put("sourcePhase", "DATA_INTEGRITY");
+                case "business-rules-review" -> binding.put("sourcePhase", "BUSINESS_RULES");
+                case "test-gaps-review" -> binding.put("sourcePhase", "TEST_GAPS");
+                case "ai-code-cleanup-review" -> binding.put("sourcePhase", "AI_CODE_CLEANUP");
+                case "error-recovery-review" -> binding.put("sourcePhase", "ERROR_RECOVERY");
+                case "observability-review" -> binding.put("sourcePhase", "OBSERVABILITY");
+                case "env-config-review" -> binding.put("sourcePhase", "ENV_CONFIG");
+                case "integrations-review" -> binding.put("sourcePhase", "INTEGRATIONS");
+                case "ai-quality-review" -> binding.put("sourcePhase", "AI_QUALITY");
+                case "payments-review" -> binding.put("sourcePhase", "PAYMENTS");
+                case "resource-cost-review" -> binding.put("sourcePhase", "RESOURCE_COST");
             }
         }
         Files.writeString(root.resolve("catalog.json"), catalog.toString());

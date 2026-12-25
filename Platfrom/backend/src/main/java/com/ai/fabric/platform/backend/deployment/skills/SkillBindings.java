@@ -76,7 +76,8 @@ public final class SkillBindings {
         // ProdUS SOURCE grants pin one complete map. A partial map cannot be admitted by that worker.
         var phases = sorted.values().stream().filter(pin -> !pin.task()).map(Pin::target).collect(Collectors.toSet());
         require(ProdusSkillPackage.completeWorkerMap(phases),
-            "Select both PERFORMANCE and RELIABILITY, all six engineering methods, or no worker methods.");
+            "Select both PERFORMANCE and RELIABILITY, all six engineering methods, all eleven improvement methods, "
+                + "all 26 source methods, or no worker methods.");
         return List.copyOf(sorted.values());
     }
 
