@@ -21,8 +21,10 @@ import { useDeploymentWorkspace } from '../workspace/DeploymentWorkspaceContext'
 import { useBrainEditor, useBrainWorkspace } from './BrainWorkspaceContext'
 import { BrainPageHeader, brainPaneSx } from './BrainPageLayout'
 import { editSchemaField, fieldTypes, managedTasksConfigIdentity, newTask, parseTaskSchema, readTasksEditor, TASK_LIMIT,
-  taskBehaviorPatch, taskCodeValid, taskErrors, taskRuntimeExample, tasksErrors,
+  taskBehaviorPatch, taskCodeValid, taskErrors, taskRuntimeExample, taskSkillBlock, taskSkillErrors, tasksErrors,
   tasksIdentity, taskTestBlock, type TaskEditor, type TasksEditor } from './managedTasks'
+import { SkillBindingField } from './SkillBindingField'
+import { setSkill, skillAccessMessage, skillBlock, skillOptions } from './skillBindings'
 
 type View = 'outcome' | 'resources' | 'try' | 'use'
 const jsonSx = { fontFamily: 'monospace', fontSize: 12, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', m: 0 } as const
@@ -57,9 +59,15 @@ export function BrainTasksPage() {
     ?? editor.tasks.find(task => task.code === routeCode) ?? (!routeCode ? editor.tasks[0] : undefined)
   const referenceMode = Boolean(selected?.specialistRef?.trim())
   const specialist = catalogue?.specialists.find(item => item.ref === selected?.specialistRef)
+  const options = skillOptions(catalogue?.skillOptions)
+  const pins = editor.skillBindings ?? []
+  const selectedPin = pins.find(pin => pin.target === selected?.code)
+  const canBind = canEdit && workspace?.access.canAdmin === true
+  const skillError = pins.length && !canBind ? skillAccessMessage : taskSkillErrors(editor)[0] ?? skillBlock(pins, options)
 
   function adopt(value: DeploymentDraftResponse, selectedCode = selected?.code) {
     try {
+      if (value.deploymentId !== brainId) throw new Error('The saved draft belongs to a different Brain.')
       const next = readTasksEditor(value.behaviorConfig)
       setEditor(next); setBaseline(tasksIdentity(next)); setLoaded(value); setLoadError(null)
       setSelectedKey(next.tasks.find(task => task.code === selectedCode)?.key ?? null); setConflicting(null); localEdits.current = false
@@ -71,9 +79,11 @@ export function BrainTasksPage() {
     retry: false,
     mutationFn: async () => {
       if (!canEdit || !loaded) throw new Error('Draft editing permission is required.')
+      if (skillError) throw new Error(skillError)
       const current = await fetchDeploymentDraft(brainId)
       // revisionNumber identifies the draft, not each save. This pre-read catches existing
       // task edits; the shared draft API still has a read/PUT race, not an atomic CAS contract.
+      if (current.deploymentId !== brainId) throw new Error('The saved draft belongs to a different Brain.')
       if (current.id !== loaded.id || current.revisionNumber !== loaded.revisionNumber
         || managedTasksConfigIdentity(current.behaviorConfig) !== managedTasksConfigIdentity(loaded.behaviorConfig)) {
         setConflicting(current)
@@ -85,6 +95,7 @@ export function BrainTasksPage() {
       adopt(value); client.setQueryData(['deployment-draft', brainId], value)
       void client.invalidateQueries({ queryKey: ['deployment-workspace', brainId] })
       void client.invalidateQueries({ queryKey: ['deployment-validation'] })
+      void client.invalidateQueries({ queryKey: ['deployment-config-diff-center', brainId] })
     },
   })
   const [discardError, setDiscardError] = useState<string | null>(null)
@@ -202,7 +213,7 @@ export function BrainTasksPage() {
   const busy = save.isPending || discarding || execute.isPending || decide.isPending
   const locked = !canEdit || !loaded || busy
   useBrainEditor({ dirty, busy,
-    canSave: canEdit && dirty && errors.length === 0 && !conflicting && !loadError,
+    canSave: canEdit && dirty && errors.length === 0 && !skillError && !conflicting && !loadError,
     save: canEdit ? () => save.mutateAsync().catch(() => undefined) : undefined,
     discard: canEdit ? discard : undefined,
     message: !canEdit ? 'Read-only task configuration' : dirty ? 'Unsaved task changes' : save.isSuccess ? 'Draft saved; apply an update to use it' : 'Editing shared draft; applied tasks are tested separately',
@@ -234,6 +245,11 @@ export function BrainTasksPage() {
         <Typography variant="caption" color="text.secondary">{editor.tasks.length} / {TASK_LIMIT} tasks · Uses this Brain's AI model · Existing action policies</Typography>
       </Stack>
       {editor.enabled && editor.tasks.length === 0 && <Alert severity="info" sx={{ mt: 1 }}>Add at least one task before saving Managed Tasks as enabled.</Alert>}
+      {skillError && !resourceLoading && <Alert severity="warning" sx={{ mt: 1 }}>{skillError}</Alert>}
+      {pins.filter(pin => !editor.tasks.some(task => task.code === pin.target)).map(pin =>
+        <SkillBindingField key={pin.target} kind="TASK" target={pin.target} binding={pin} options={options}
+          disabled={locked || !canBind} loading={resourceLoading} blocked="This task is missing." onRefresh={() => void resources.refetch()}
+          onChange={() => change({ ...editor, skillBindings: setSkill(pins, pin.target, null) })} />)}
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: '235px minmax(0, 1fr)' }, flex: 1, minHeight: 0 }}>
         <Box component="nav" aria-label="Tasks" sx={{ ...brainPaneSx, borderRight: { md: 1 }, borderBottom: { xs: 1, md: 0 }, borderColor: 'divider', pr: { md: 2 }, py: 1, maxHeight: { xs: 180, md: 'none' } }}>
           {!editor.tasks.length && <Typography color="text.secondary" variant="body2" sx={{ py: 2 }}>No tasks yet. Add one to define what your service needs.</Typography>}
@@ -250,7 +266,7 @@ export function BrainTasksPage() {
           {!selected ? <Typography variant="body2" color="text.secondary" sx={{ py: 3 }}>{routeCode ? 'This task is not in the saved draft. Select another task, or add one.' : 'Define a reusable task, then publish and apply it through Updates.'}</Typography> : <>
             <Stack direction="row" gap={1} alignItems="center" sx={{ mb: 1 }}>
               <Typography component="h2" variant="subtitle1" fontWeight={650} sx={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{selected.name || 'New task'}</Typography>
-              <Tooltip title="Remove task from draft"><span><IconButton aria-label="Remove task" disabled={locked} onClick={() => setRemove(true)}><DeleteOutline fontSize="small" /></IconButton></span></Tooltip>
+              <Tooltip title="Remove task from draft"><span><IconButton aria-label="Remove task" disabled={locked || !!selectedPin && !canBind} onClick={() => setRemove(true)}><DeleteOutline fontSize="small" /></IconButton></span></Tooltip>
             </Stack>
             <Tabs value={view} onChange={(_, value) => { setView(value); execute.reset(); setCopied(false) }} variant="scrollable" scrollButtons="auto" aria-label="Task sections" sx={{
               mb: 2, borderBottom: 1, borderColor: 'divider', flexShrink: 0,
@@ -263,10 +279,13 @@ export function BrainTasksPage() {
                 {!canEdit && <Alert severity="info">You can view tasks. Changes require draft editing permission.</Alert>}
                 <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: '1fr 1fr' }, gap: 2 }}>
                   <TextField required label="Task name" size="small" value={selected.name} disabled={locked} inputProps={{ maxLength: 120 }} onChange={e => patch({ name: e.target.value })} placeholder="Assess a support request" />
-                  <TextField required label="Task code" size="small" value={selected.code} disabled={locked} inputProps={{ maxLength: 40 }} onChange={e => patch({ code: e.target.value })} placeholder="assess-request" helperText="Start with a lowercase letter; use lowercase letters, numbers and single hyphens. Used in your API URL." />
+                  <TextField required label="Task code" size="small" value={selected.code} disabled={locked || !!selectedPin && editor.tasks.filter(task => task.code === selected.code).length === 1} inputProps={{ maxLength: 40 }} onChange={e => patch({ code: e.target.value })} placeholder="assess-request" helperText="Start with a lowercase letter; use lowercase letters, numbers and single hyphens. Used in your API URL." />
                 </Box>
+                {selectedPin && <Alert severity="info" action={<Button disabled={busy} onClick={() => setView('resources')}>Resources</Button>}>
+                  {selectedPin.name} · {selectedPin.version} applies to every call to {selectedPin.target}. Remove the binding before changing the code or specialist.
+                </Alert>}
                 <TextField required label="Purpose" size="small" value={selected.description} disabled={locked} inputProps={{ maxLength: 500 }} onChange={e => patch({ description: e.target.value })} multiline minRows={2} helperText="What should this task help your service decide or produce?" />
-                <TextField select label="Existing specialist (optional)" size="small" value={selected.specialistRef ?? ''} disabled={locked}
+                <TextField select label="Existing specialist (optional)" size="small" value={selected.specialistRef ?? ''} disabled={locked || !!selectedPin}
                   onChange={e => patch({ specialistRef: e.target.value })}>
                   <MenuItem value="">Task-authored instructions and contracts</MenuItem>
                   {catalogue?.specialists.map(item => <MenuItem key={item.ref} value={item.ref} disabled={resourceDisabled}>{item.name}</MenuItem>)}
@@ -306,6 +325,10 @@ export function BrainTasksPage() {
                 {resourceLoading && <CircularProgress size={20} aria-label="Loading task resources" />}
                 {resourceError && <Alert severity="error">{resourceError} Saved selections are retained; no resource authority was inferred.</Alert>}
                 {referenceMode && !specialist && <Alert severity="warning">Inherited resources are unavailable. The specialist reference is retained.</Alert>}
+                <SkillBindingField key={selected.key} kind="TASK" target={selected.code} binding={selectedPin} options={options}
+                  disabled={locked || !canBind} loading={resourceLoading} onRefresh={() => void resources.refetch()}
+                  blocked={!canBind ? skillAccessMessage : taskSkillBlock(selected, editor.enabled)}
+                  onChange={next => change({ ...editor, skillBindings: setSkill(pins, selected.code, next) })} />
                 <ResourceSelection label="Knowledge sources" values={referenceMode ? specialist?.vectorSpaces ?? [] : selected.vectorSpaces}
                   options={catalogue?.knowledgeCollections.map(source => ({ code: source.id, label: source.name })) ?? []}
                   available={Boolean(catalogue)} disabled={locked || referenceMode} onChange={vectorSpaces => patch({ vectorSpaces })} />
@@ -422,9 +445,10 @@ export function BrainTasksPage() {
     </>}
     <Dialog open={remove} onClose={() => setRemove(false)} maxWidth="xs" fullWidth>
       <DialogTitle>Remove {selected?.name || 'this task'}?</DialogTitle>
-      <DialogContent>This removes the task from your draft only. The applied version keeps working until you explicitly apply an update.</DialogContent>
+      <DialogContent>This removes the task{selectedPin ? ` and its ${selectedPin.name} ${selectedPin.version} skill binding` : ''} from your draft only. The applied version keeps working until you explicitly apply an update.</DialogContent>
       <DialogActions><Button onClick={() => setRemove(false)}>Cancel</Button><Button color="error" variant="contained" disabled={locked} onClick={() => {
-        change({ ...editor, tasks: editor.tasks.filter(task => task.key !== selected?.key) }); setSelectedKey(null); setRemove(false)
+        change({ ...editor, tasks: editor.tasks.filter(task => task.key !== selected?.key),
+          skillBindings: selectedPin ? setSkill(pins, selectedPin.target, null) : pins }); setSelectedKey(null); setRemove(false)
         navigate({ pathname: href('tasks').split('?')[0], search: location.search })
       }}>Remove task</Button></DialogActions>
     </Dialog>

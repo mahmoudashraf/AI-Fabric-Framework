@@ -12,6 +12,7 @@ import SettingsOutlined from '@mui/icons-material/SettingsOutlined'
 import type { AIWorkspaceInstallationSummary } from '../../api/platformApi'
 import { engageCheckStep, engageNextStep, engageState, engageStepPath, engageReadinessInfo, type engageConnectionInfo, type EngageStep } from './engagePresentation'
 import { safeCustomerAppUrl } from './customerResourceModels'
+import { specialistChatUrl, specialistChatProfile } from '../../pages/aiWorkspaceReviewedProfiles'
 import { deploymentTerm } from '../../deploymentTerminology'
 
 export function EngageInspector({ app, source, connection, navigation, notices, technicalDetails, onClose }: {
@@ -28,7 +29,8 @@ export function EngageInspector({ app, source, connection, navigation, notices, 
   ] satisfies Array<{ id: EngageStep; label: string; Icon: typeof LinkRounded; description: string }>
   const commands = { connection: 'Connect your Brain', appearance: 'Customize your workspace', delivery: embedded ? 'Set up website installation' : 'Set up app address', readiness: 'Review launch checks' }
   const outstanding = app.readinessChecks.filter(check => check.status !== 'PASSED')
-  const appUrl = safeCustomerAppUrl(app.appUrl)
+  const specialist = app.connectionProfileCode === specialistChatProfile
+  const appUrl = specialist ? specialistChatUrl(app) : safeCustomerAppUrl(app.appUrl)
   const controls = new URL(engageStepPath(app, 'readiness', source), 'https://console.invalid')
   controls.searchParams.delete('appSection'); controls.searchParams.set('editorSection', 'advanced')
   const alternate = new URLSearchParams({ appTool: 'create', resourceKind: 'app', resourceId: app.installationId, sourceInstallationId: app.installationId, delivery: embedded ? 'standalone' : 'embedded' })
@@ -61,8 +63,8 @@ export function EngageInspector({ app, source, connection, navigation, notices, 
           <Box sx={{ flex: 1, minWidth: 0 }}><Typography fontSize={15} fontWeight={650}>{index + 1}. {label}</Typography><Typography variant="body2" color="text.secondary" sx={{ fontSize: 13 }}>{description}</Typography></Box><ArrowForwardRounded fontSize="small" />
         </Button>{outstanding.filter(check => engageCheckStep(check) === id).map((check, checkIndex) => <Typography key={`${check.code}:${checkIndex}`} variant="body2" sx={{ ml: 4.75, mb: 1, pl: 1.25, borderLeft: 2, borderColor: check.status === 'BLOCKED' ? 'warning.main' : 'divider', overflowWrap: 'anywhere' }}>{check.message}</Typography>)}</Box>)}
       </Stack>
-      <Button component={RouterLink} to={`/ai-workspaces?${alternate}`} startIcon={embedded ? <OpenInNewRounded /> : <LanguageRounded />}>{embedded ? 'Add standalone app' : 'Add website widget'}</Button>
-      {app.status === 'ACTIVE' && appUrl && <Button component="a" href={appUrl} target="_blank" rel="noopener noreferrer" startIcon={<OpenInNewRounded />}>Open app</Button>}
+      {!specialist && <Button component={RouterLink} to={`/ai-workspaces?${alternate}`} startIcon={embedded ? <OpenInNewRounded /> : <LanguageRounded />}>{embedded ? 'Add standalone app' : 'Add website widget'}</Button>}
+      {app.status === 'ACTIVE' && appUrl && <Button component="a" href={appUrl} target="_blank" rel="noopener noreferrer" startIcon={<OpenInNewRounded />}>{specialist ? 'Open signed-in chat' : 'Open app'}</Button>}
       <Button component={RouterLink} to={`${controls.pathname}${controls.search}`} startIcon={<SettingsOutlined />}>App controls</Button>
       <Divider />
       <Box component="details"><Typography component="summary" fontWeight={650} sx={{ cursor: 'pointer', minHeight: 34 }}>Technical details</Typography><Stack spacing={2.5} sx={{ pt: 2 }}>{technicalDetails}</Stack></Box>

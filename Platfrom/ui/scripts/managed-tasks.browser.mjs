@@ -15,7 +15,12 @@ const task = { code: 'assess-request', name: 'Assess a request', description: 'R
   inputSchema: { type: 'object', properties: { message: { type: 'string', minLength: 2 } }, required: ['message'], additionalProperties: false },
   outputMode: 'JSON', outputSchema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] },
   vectorSpaces: [], readActions: [], writeActions: [], confirmationMode: 'CALLER', deadlineSeconds: 45, maxOutputTokens: 1200 }
+const taskSkill = { targetKind: 'TASK', target: 'journey-interpret', name: 'market-fit-assessment', version: '0.1.0', digest: 'a'.repeat(64) }
 const resources = {
+  skillOptions: [taskSkill, { ...taskSkill, version: '0.2.0', digest: 'c'.repeat(64) }].map(pin => ({
+    ...pin, publisher: 'Fixture', description: 'Compare evidence.', inputScope: 'Approved evidence', requiredCapabilities: [], sizeBytes: 1024,
+    renderedText: 'NOT_FOR_DRAFT',
+  })),
   reviewAvailable: true,
   knowledgeCollections: [{ id: 'document', name: 'Approved guide' }],
   actions: [{ id: 'read_account', name: 'Read account', accessMode: 'READ', confirmationRequired: false },
@@ -51,11 +56,15 @@ function fixture(options = {}) {
   if (options.executedWrite || options.unknownWrite) saved.behaviorConfig.managedTasks.tasks[0].writeActions = ['update_account']
   if (options.humanReview) Object.assign(saved.behaviorConfig.managedTasks.tasks[0], { writeActions: ['update_account'], confirmationMode: 'HUMAN_REVIEW' })
   if (options.twoTasks) saved.behaviorConfig.managedTasks.tasks.push({ ...structuredClone(task), code: 'other-task', name: 'Other task' })
+  if (options.skills) {
+    saved.behaviorConfig.managedTasks.tasks[0].code = taskSkill.target
+    if (options.pinned) saved.behaviorConfig.skillBindings = [options.pinned]
+  }
   return { saved, options, failSave: false, changed: false, failExecute: false, canonicalFailure: false,
     appliedVersion: 'v1', appliedHash: 'tasks-hash', metadataReads: 0, resources: { ...structuredClone(resources), reviewAvailable: !options.noReview } }
 }
 function workspace(state) {
-  return { access: { canEdit: !state.options.readonly, canOperate: !state.options.noOperate, canAdmin: true },
+  return { access: { canEdit: !state.options.readonly, canOperate: !state.options.noOperate, canAdmin: !state.options.noAdmin },
     deployment: { id: 'brain', name: 'Service intelligence', binding: { customerId: 'customer' }, deploymentPolicy: null },
     draft: { id: 'draft', revisionNumber: state.saved.revisionNumber },
     lifecycle: { savedDraftMatchesLatestPublished: !state.changed && !state.options.newer,
@@ -87,6 +96,9 @@ function handle(state, method, url, body) {
   const send = (body, status = 200) => ({ body, status })
   if (path === '/api/deployments/brain/draft') return send(state.saved)
   if (path === '/api/deployments/brain/workspace') return send(workspace(state))
+  if (path === '/api/configuration-assistant/status') return send({ enabled: false, ready: false })
+  if (path === '/api/platform/auth/session') return send({ authenticated: true, authenticationMode: 'SUPABASE',
+    actorId: 'fixture', customerId: 'customer', role: state.options.customer ? 'CUSTOMER_ADMIN' : 'OPERATOR' })
   if (path === '/api/deployment-provider/target-profiles' || path === '/api/deployments/brain/target-profiles') return send([
     { id: 'target', name: 'Customer staging', environmentName: 'staging', active: true, defaultForRuntime: true },
     ...(state.options.twoTargets ? [{ id: 'target2', name: 'Customer production', environmentName: 'production', active: true }] : []),
@@ -188,6 +200,7 @@ async function run(name, verify, options = {}) {
   const page = await context.newPage()
   if (options.clock) await page.clock.install()
   page.setDefaultTimeout(20000)
+  page.setDefaultNavigationTimeout(60000)
   const state = fixture(options), calls = [], errors = [], unexpected = []
   page.on('pageerror', error => errors.push(error.message))
   await page.route('**/*', route => new URL(route.request().url()).origin === base ? route.continue() : (unexpected.push(route.request().url()), route.abort()))
@@ -199,7 +212,9 @@ async function run(name, verify, options = {}) {
     await route.fulfill({ status: response.status, contentType: 'application/json', body: JSON.stringify(response.body) })
   })
   try {
-    await page.goto(`${base}/smart-brains/brain/tasks${options.empty ? '' : '/assess-request'}?targetProfileId=target&theme=${options.theme ?? 'dark'}${options.customer ? '&customer=1' : ''}`)
+    await page.goto(`${base}/smart-brains/brain/tasks${options.empty ? '' : '/' + state.saved.behaviorConfig.managedTasks.tasks[0].code}?targetProfileId=target&theme=${options.theme ?? 'dark'}${options.customer ? '&customer=1' : ''}`)
+    // Build with AI opens on entry. Its modal drawer hides the task editor on narrow screens.
+    await page.getByRole('button', { name: 'Close assistant', exact: true }).click()
     await page.getByRole('heading', { name: 'Managed Tasks', exact: true }).waitFor()
     await page.getByRole('switch', { name: 'Enable Managed Tasks' }).waitFor()
     await verify({ page, state, calls })
@@ -225,6 +240,59 @@ async function fillTask(page) {
 }
 try {
   browser = await chromium.launch()
+  await run('skill binding consent, exact selection, save and removal', async ({ page, calls, state }) => {
+    await page.getByRole('tab', { name: 'Resources' }).click()
+    const choose = page.getByRole('combobox', { name: /Task skill version/ })
+    const save = page.getByRole('button', { name: 'Save draft', exact: true })
+    await choose.click()
+    assert.equal(await page.getByRole('option', { name: /performance-review/ }).count(), 0)
+    await page.getByRole('option', { name: /0\.1\.0/ }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByText(/every call to journey-interpret/).waitFor()
+    await dialog.getByText(/1024 bytes/).waitFor()
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    assert.equal(await save.isDisabled(), true)
+    await choose.click()
+    await page.getByRole('option', { name: /0\.2\.0/ }).click()
+    await dialog.getByRole('button', { name: 'Bind version' }).click()
+    assert.equal(saves(calls).length, 0)
+    await save.click()
+    await page.getByText(/Draft saved; apply an update/).waitFor()
+    assert.deepEqual(state.saved.behaviorConfig.skillBindings, [{ ...taskSkill, version: '0.2.0', digest: 'c'.repeat(64) }])
+    assert.equal(state.saved.behaviorConfig.managedTasks.tasks[0].instructions, task.instructions)
+    await page.getByRole('tab', { name: 'Outcome' }).click()
+    assert.equal(await page.getByRole('textbox', { name: /Task code/ }).isDisabled(), true)
+    await page.getByRole('tab', { name: 'Resources' }).click()
+    await page.getByRole('button', { name: 'Remove skill from journey-interpret' }).click()
+    await dialog.getByRole('button', { name: 'Remove binding' }).click()
+    await save.click()
+    await page.getByText(/Draft saved; apply an update/).waitFor()
+    assert.deepEqual(state.saved.behaviorConfig.skillBindings, undefined)
+    assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => call.method), ['PUT', 'PUT'])
+  }, { skills: true, customer: true })
+  await run('skill binding unavailable versions stay visible and removable', async ({ page, calls }) => {
+    await page.getByRole('tab', { name: 'Resources' }).click()
+    await page.getByText(/selected skill version is unavailable/).waitFor()
+    await page.getByText(/0\.0\.4 \(unavailable\)/).waitFor()
+    await page.getByRole('button', { name: 'Remove skill from journey-interpret' }).click()
+    await page.getByRole('button', { name: 'Remove binding' }).click()
+    await page.getByRole('button', { name: 'Save draft', exact: true }).click()
+    await page.getByText(/Draft saved; apply an update/).waitFor()
+    assert.deepEqual(saves(calls)[0].body.behaviorConfig.skillBindings, undefined)
+  }, { skills: true, pinned: { ...taskSkill, version: '0.0.4' }, viewport: { width: 390, height: 844 } })
+  for (const permission of ['readonly', 'noAdmin']) await run(`skill binding remains read only: ${permission}`, async ({ page, calls }) => {
+    await page.getByRole('tab', { name: 'Resources' }).click()
+    await page.getByText('Compare evidence.').waitFor()
+    assert.equal(await page.getByRole('combobox', { name: /Task skill version/ }).isDisabled(), true)
+    assert.equal(await page.getByRole('button', { name: 'Remove skill from journey-interpret' }).isDisabled(), true)
+    assert.equal(calls.some(call => call.method !== 'GET'), false)
+  }, { skills: true, pinned: taskSkill, [permission]: true })
+  await run('skill binding empty for an unrelated task', async ({ page, calls }) => {
+    await page.getByRole('tab', { name: 'Resources' }).click()
+    await page.getByText('No approved skills for this task.').waitFor()
+    assert.equal(await page.getByRole('combobox', { name: /Task skill version/ }).count(), 0)
+    assert.equal(calls.some(call => call.method !== 'GET'), false)
+  })
   await run('create save and discard with the real Brain shell', async ({ page, calls, state }) => {
     assert.equal(saves(calls).length, 0); assert.equal(appliedReads(calls).length, 0); assert.equal(executions(calls).length, 0)
     await page.getByRole('switch', { name: 'Enable Managed Tasks' }).check()

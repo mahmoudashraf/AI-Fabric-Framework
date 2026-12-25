@@ -295,7 +295,14 @@ async function bootstrapPrivateAdapter(
   manifest: AIWorkspaceInstallationManifest,
   browserSessionId: string,
 ) {
-  const response = await fetch(normalizeHttpsUrl(connection.adapter.bootstrapUrl, "adapter bootstrap URL"), {
+  const specialist = connection.profileCode === "private-specialist-chat";
+  const endpoint = normalizeHttpsUrl(connection.adapter.bootstrapUrl, "adapter bootstrap URL");
+  if (specialist && (endpoint !== window.location.origin + "/api/engage/bootstrap"
+      || connection.adapter.credentials !== "include" || manifest.delivery.mode !== "embedded")) {
+    throw new Error("Private specialist site does not match this installation.");
+  }
+  const response = await fetch(endpoint, {
+    ...(specialist ? { redirect: "error" as const, mode: "same-origin" as const, cache: "no-store" as const } : {}),
     method: "POST",
     credentials: connection.adapter.credentials,
     headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -312,8 +319,27 @@ async function bootstrapPrivateAdapter(
     throw new Error("Private adapter returned an unsupported contract.");
   }
   const chatBaseUrl = normalizeHttpsUrl(result.chatBaseUrl, "adapter chatBaseUrl");
-  const routes = validateRoutes(result.routes);
   const defaultHeaders = validateEphemeralHeaders(result.defaultHeaders);
+  if (specialist !== (result.features?.specialistConversations === true)) {
+    throw new Error("The private adapter does not match the approved profile.");
+  }
+  if (specialist) {
+    // An authenticated adapter owns the conversation; do not probe unrelated chat or history routes.
+    const conversations = result.routes?.conversationsUrl;
+    if (new URL(connection.adapter.bootstrapUrl).origin !== window.location.origin
+      || new URL(chatBaseUrl).origin !== window.location.origin || result.fetchCredentials !== "include"
+      || !defaultHeaders?.["X-CSRF-Token"] || typeof conversations !== "string"
+      || !/^\/api\/(?:[A-Za-z0-9_-]+\/)*conversations$/.test(conversations)
+      || result.routes.conversationMessageUrlTemplate !== conversations + "/{conversationId}/messages") {
+      throw new Error("Specialist conversations require the signed-in private adapter.");
+    }
+    return {
+      chatBaseUrl, defaultHeaders, fetchCredentials: "include" as const,
+      specialistConversations: true, probeShellConfigOnOpen: false, runtimeAuth: { probeAuthContextOnOpen: false },
+      runtimeRoutes: { conversationMessageUrlTemplate: absoluteTemplateUrl(chatBaseUrl, result.routes.conversationMessageUrlTemplate) },
+    };
+  }
+  const routes = validateRoutes(result.routes);
   const conversationsEnabled = result.features?.conversations !== false;
   return {
     chatBaseUrl,

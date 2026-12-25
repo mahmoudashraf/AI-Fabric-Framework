@@ -1,3 +1,4 @@
+import { SpecialistBar } from "../Chat/SpecialistBar";
 import { Composer } from "../Chat/Composer";
 
 import type { MaxModeController } from "@/hooks/useMaxModeController";
@@ -38,6 +39,7 @@ export function MaxModeComposerBar({ controller }: { controller: MaxModeControll
 
   return (
     <Composer
+      specialistBar={<SpecialistBar controller={controller} />}
       placeholder={getWidgetConfig().host?.companionPlaceholder}
       attachedItems={attachedItems}
       onRemoveAttachment={removeNonAiAttachmentByIndex}
@@ -59,6 +61,7 @@ export function MaxModeComposerBar({ controller }: { controller: MaxModeControll
       onInputFocusChange={(focused) => setIsInputFocused(focused)}
       chatInputRef={chatInputRef}
       isLoading={isLoading}
+      sendDisabled={controller.specialist?.enabled && !controller.specialist.canSend}
       currentPosition={currentPosition}
       currentMode={currentMode}
       availableModes={controller.handoverBlocksAi ? [currentMode] : allowedConversationModes}

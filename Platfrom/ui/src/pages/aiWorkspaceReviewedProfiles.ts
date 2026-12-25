@@ -5,6 +5,18 @@ import type {
   SaveAIWorkspaceInstallationRequest,
 } from '../api/platformApi'
 
+export const specialistChatProfile = 'private-specialist-chat'
+
+export function specialistChatUrl(app: AIWorkspaceInstallationSummary | null) {
+  if (!app || app.connectionProfileCode !== specialistChatProfile || app.connectionMode !== 'backend-mediated-private-runtime'
+    || app.deliveryMode !== 'embedded' || app.status !== 'ACTIVE' || !app.ready || !app.releaseId
+    || !app.assignmentRevision || app.allowedOrigins.length !== 1) return null
+  try {
+    const site = new URL(app.allowedOrigins[0])
+    return site.protocol === 'https:' && site.origin === app.allowedOrigins[0] ? site.origin + '/engage' : null
+  } catch { return null }
+}
+
 export type ReviewedWorkspaceProfile = {
   id: string
   label: string

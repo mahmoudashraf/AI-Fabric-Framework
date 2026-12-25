@@ -23,7 +23,8 @@ const navigation = await loadModule('../src/brain/brainNavigation.ts')
 const presentation = await loadModule('../src/brain/brainReleasePresentation.ts', { './brainNavigation': navigation })
 const versionView = await loadModule('../src/brain/BrainReleaseVersions.tsx', { './brainReleasePresentation': presentation })
 const autonomy = await loadModule('../src/brain/conversationalAutonomy.ts')
-const previews = await loadModule('../src/brain/brainChangePreview.ts', { '../aiBehaviourProfiles': profiles, './conversationalAutonomy': autonomy })
+const skills = await loadModule('../src/brain/skillBindings.ts')
+const previews = await loadModule('../src/brain/brainChangePreview.ts', { '../aiBehaviourProfiles': profiles, './conversationalAutonomy': autonomy, './skillBindings': skills, '../assistant/externalWorker': await loadModule('../src/assistant/externalWorker.ts') })
 const previewView = await loadModule('../src/brain/BrainChangeComparison.tsx')
 const deploymentPolicy = await loadModule('../src/developer/deploymentPolicy.ts')
 const revisions = await readFile(new URL('../src/pages/RevisionsPage.tsx', import.meta.url), 'utf8')
@@ -98,6 +99,25 @@ test('compares all ten sections with the selected target immutable manifest', ()
   for (const key of ['knowledgeSourceConfig', 'shellConfig', 'marketplaceDatasetConfig', 'behaviorConfig']) {
     const changedDraft = { ...draft, [key]: { enabled: true } }
     assert.equal(exports.buildUpdateChanges(changedDraft, manifest, 'v12').find(item => item.key === key).changed, true)
+  }
+})
+
+test('a task-only skill change stays visible even when an aggregate reports matching settings', () => {
+  const pin = { targetKind: 'TASK', target: 'journey-plan', name: 'remediation-planning', version: '0.1.0', digest: 'a'.repeat(64) }
+  const before = { ...manifest, behaviorConfig: { skillBindings: [pin] } }
+  const after = { ...draft, behaviorConfig: { skillBindings: [{ ...pin, version: '0.2.0' }] } }
+  const diff = { live: { referenceId: 'v12' }, draft: { referenceId: draft.id, updatedAt: draft.updatedAt },
+    sections: [{ key: 'behavior', draftMatchesLive: true }] }
+  assert.equal(exports.buildUpdateChanges(after, before, 'v12', diff).find(item => item.key === 'behaviorConfig').changed, true)
+  try {
+    queryData['deployment-draft'] = after
+    queryData['deployment-version-manifest'] = before
+    const html = renderToStaticMarkup(React.createElement(exports.BrainUpdatesPage))
+    assert.match(html, /Task: journey-plan/)
+    assert.match(html, /remediation-planning · 0\.1\.0 → remediation-planning · 0\.2\.0/)
+  } finally {
+    queryData['deployment-draft'] = draft
+    queryData['deployment-version-manifest'] = manifest
   }
 })
 

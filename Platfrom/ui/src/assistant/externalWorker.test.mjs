@@ -60,3 +60,14 @@ test('delivery destination has a canonical public HTTPS events path', () => {
     'https://api.example.org/events#secret', 'https://api.example.org:8080/events', 'https://api.example.org/authorize'])
     assert.equal(validDeliveryUrl(url), false, url)
 })
+
+test('removed capability fields and missing connection fields fail closed', () => {
+  assert.equal(isWorker(worker), true)
+  for (const extra of [{ workerCapabilities: ['REVIEW'] }, { workerCapability: 'OTHER' }, { bindingRef: 'other' }])
+    assert.equal(isWorker({ ...worker, ...extra }), false)
+  for (const key of Object.keys(worker)) {
+    const incomplete = { ...worker }
+    delete incomplete[key]
+    assert.equal(isWorker(incomplete), false)
+  }
+})

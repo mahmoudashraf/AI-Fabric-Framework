@@ -9,7 +9,10 @@ function moduleUrl(source) {
 }
 const actions = moduleUrl(withPluginJsonSupport(await readFile(new URL('../src/actions/actionDefinitionModel.ts', import.meta.url), 'utf8')))
 const helper = await readFile(new URL('../src/brain/managedTasks.ts', import.meta.url), 'utf8')
-const m = await import(moduleUrl(withPluginJsonSupport(helper).replace("'../actions/actionDefinitionModel'", JSON.stringify(actions))))
+const skillModule = moduleUrl(await readFile(new URL('../src/brain/skillBindings.ts', import.meta.url), 'utf8'))
+const skills = await import(skillModule)
+const m = await import(moduleUrl(withPluginJsonSupport(helper).replace("'../actions/actionDefinitionModel'", JSON.stringify(actions))
+  .replace("'./skillBindings'", JSON.stringify(skillModule))))
 const valid = () => ({ ...m.newTask(), code: 'assess-request', name: 'Assess a request', description: 'Help route this request.', instructions: 'Use the supplied input. Explain missing information.' })
 
 test('task defaults are explicit, blank and resource-free', () => {
@@ -22,6 +25,63 @@ test('task defaults are explicit, blank and resource-free', () => {
   assert.equal(task.confirmationMode, 'CALLER')
   assert.deepEqual(m.tasksErrors({ enabled: true, tasks: [valid()] }), [])
   assert.match(m.tasksErrors({ enabled: true, tasks: [] })[0], /at least one/)
+})
+
+const taskPin = { targetKind: 'TASK', target: 'journey-interpret', name: 'market-fit-assessment', version: '0.1.0', digest: 'a'.repeat(64) }
+const worker = { id: 'report', execution: 'EXTERNAL', external: { revision: 1 } }
+const approved = { ...taskPin, publisher: 'Example', description: 'Assess demand.', renderedText: 'never send this' }
+
+test('skill selection is an exact pin, not publisher content, task instructions or authority', () => {
+  const task = { ...valid(), code: taskPin.target }
+  const base = m.taskBehaviorPatch({ workflowAssistance: { profiles: [worker] } }, { enabled: true, tasks: [task] })
+  const editor = m.readTasksEditor(base)
+  editor.skillBindings = skills.setSkill([], task.code, approved)
+  const saved = m.taskBehaviorPatch(base, editor)
+  assert.deepEqual(saved.skillBindings, [taskPin])
+  assert.deepEqual(saved.managedTasks, base.managedTasks)
+  assert.equal(m.tasksIdentity(m.readTasksEditor(saved)), m.tasksIdentity(editor))
+  assert.notEqual(m.managedTasksConfigIdentity(base), m.managedTasksConfigIdentity(saved))
+  const updatedWorker = { ...worker, external: { revision: 2 } }
+  const newer = { ...saved, workflowAssistance: { profiles: [updatedWorker] } }
+  assert.equal(m.managedTasksConfigIdentity(saved), m.managedTasksConfigIdentity(newer))
+  editor.skillBindings = skills.setSkill(editor.skillBindings, task.code, null)
+  const removed = m.taskBehaviorPatch(newer, editor)
+  assert.equal('skillBindings' in removed, false)
+  assert.deepEqual(removed.workflowAssistance.profiles, [updatedWorker])
+  assert.equal(m.tasksIdentity(editor), m.tasksIdentity(m.readTasksEditor(base)))
+})
+
+test('skill versions require exact supported targets and digests, including stale catalogue and malformed draft states', () => {
+  assert.deepEqual(skills.skillOptions([]), [])
+  for (const invalid of [undefined, null, [approved, approved], [{ ...approved, digest: taskPin.digest.toUpperCase() }],
+    [{ ...approved, targetKind: 'WORKER_PHASE' }], [{ ...approved, target: 'OVERVIEW' }]]) {
+    assert.equal(skills.skillOptions(invalid), undefined)
+  }
+  assert.equal(skills.skillBlock([taskPin], skills.skillOptions([approved])), null)
+  for (const changes of [{ digest: 'f'.repeat(64) }, { version: '0.1.1' }, { name: 'other' }, { target: 'journey-plan' }]) {
+    assert.match(skills.skillBlock([taskPin], [{ ...approved, ...changes }]), /unavailable/)
+  }
+  assert.throws(() => m.readTasksEditor({ skillBindings: [taskPin, taskPin] }), /conflicting/)
+  assert.throws(() => m.readTasksEditor({ skillBindings: [{ ...taskPin, digest: '' }] }), /incomplete/)
+  assert.doesNotThrow(() => m.managedTasksConfigIdentity({ skillBindings: [null] }))
+  const editor = { enabled: true, tasks: [{ ...valid(), code: taskPin.target }], skillBindings: [taskPin] }
+  assert.throws(() => m.taskBehaviorPatch({}, { ...editor, enabled: false }), /Enable Managed Tasks/)
+  assert.throws(() => m.taskBehaviorPatch({}, { ...editor, tasks: [valid()] }), /Missing task/)
+  assert.throws(() => m.taskBehaviorPatch({}, { ...editor, tasks: [{ ...editor.tasks[0], specialistRef: 'shared' }] }), /referenced specialist/)
+  for (const patch of [{ writeActions: ['update'] }, { outputMode: 'TEXT' }]) {
+    assert.throws(() => m.taskBehaviorPatch({}, { ...editor, tasks: [{ ...editor.tasks[0], ...patch }] }), /JSON answer and no write actions/)
+  }
+})
+
+test('binding saves strip generated resources but preserve authored siblings, including on final removal', () => {
+  const compiled = { enabled: true, compiled: { text: 'not authored' }, contentHash: 'generated' }
+  const base = { managedTasks: compiled, specialistAssistance: compiled, workflowAssistance: compiled }
+  assert.deepEqual(skills.withSkillBindings(base, 'TASK', []), base)
+  const bound = skills.withSkillBindings(base, 'TASK', [taskPin])
+  for (const field of Object.keys(base)) assert.deepEqual(bound[field], { enabled: true })
+  assert.deepEqual(skills.withSkillBindings({ ...base, skillBindings: [taskPin] }, 'TASK', []), {
+    managedTasks: { enabled: true }, specialistAssistance: { enabled: true }, workflowAssistance: { enabled: true },
+  })
 })
 
 test('codes are unique lower-kebab identifiers starting with a letter', () => {

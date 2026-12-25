@@ -48,6 +48,7 @@
     "smoke:pending-status": "node scripts/ai-thinking-animation-smoke.mjs",
     "smoke:conversation-history": "node scripts/conversation-history-smoke.mjs",
     "smoke:confirmation-replay": "node scripts/confirmation-replay-smoke.mjs",
+    "smoke:specialists": "node scripts/specialist-browser-smoke.mjs",
     "smoke:private-adapter": "node scripts/private-adapter-browser-smoke.mjs",
     "smoke:viewport": "node scripts/viewport-smoke.mjs",
     "smoke:accessibility": "node scripts/accessibility-browser-smoke.mjs",

@@ -41,6 +41,8 @@ export interface MaxModeApiConfig {
    * Values may be absolute URLs or paths relative to `chatBaseUrl`.
    */
   runtimeRoutes?: MaxModeRuntimeRouteConfig;
+  /** Explicit opt-in by a signed-in private adapter, never inferred from the user's message. */
+  specialistConversations?: boolean;
   /** Safe, public conversation-handover behavior advertised by the assigned runtime. */
   conversationHandover?: MaxModeConversationHandoverConfig;
   /** Browser identity supplier and optional public-runtime auth helpers. */

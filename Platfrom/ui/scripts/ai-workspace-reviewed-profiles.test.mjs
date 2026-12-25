@@ -8,9 +8,22 @@ const source = await readFile(new URL('../src/pages/aiWorkspaceReviewedProfiles.
 const compiled = ts.transpileModule(source, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 }).outputText
-const { resolveReviewedWorkspaceProfiles, resolveSelfHostedWorkspaceProfiles, reviewedWorkspaceRequest } = await import(
+const { specialistChatUrl, resolveReviewedWorkspaceProfiles, resolveSelfHostedWorkspaceProfiles, reviewedWorkspaceRequest } = await import(
   `data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`,
 )
+
+test('signed-in chat launcher uses only the active assigned private site', () => {
+  const app = { connectionProfileCode: 'private-specialist-chat', connectionMode: 'backend-mediated-private-runtime',
+    deliveryMode: 'embedded', status: 'ACTIVE', ready: true, releaseId: 'release', assignmentRevision: 'rev',
+    allowedOrigins: ['https://owner.example.test:18443'] }
+  assert.equal(specialistChatUrl(app), 'https://owner.example.test:18443/engage')
+  for (const overrides of [{ connectionMode: 'public-runtime-anonymous' }, { connectionProfileCode: 'shopify-storefront-bridge' },
+    { ready: false }, { deliveryMode: 'standalone' }, { status: 'DRAFT' }, { releaseId: null }, { assignmentRevision: null },
+    { allowedOrigins: ['http://owner.example.test'] }, { allowedOrigins: ['https://owner.example.test/a'] },
+    { allowedOrigins: ['https://owner.example.test', 'https://other.test'] }, { allowedOrigins: ['not a url'] }]) {
+    assert.equal(specialistChatUrl({ ...app, ...overrides }), null)
+  }
+})
 
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`

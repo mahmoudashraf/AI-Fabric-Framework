@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
 import DeleteOutline from '@mui/icons-material/DeleteOutline'
-import { skillId, skillPin, skillTarget, workerReview, type SkillBinding, type SkillOption } from './skillBindings'
+import { skillId, skillPin, skillTarget, type SkillBinding, type SkillOption } from './skillBindings'
 
 function MethodDetails({ binding, option }: { binding: SkillBinding; option?: SkillOption }) {
   return <Stack gap={0.5} sx={{ overflowWrap: 'anywhere' }}>
@@ -29,24 +29,18 @@ export function SkillBindingField({ kind, target, binding, options, disabled, lo
   const selected = binding && compatible?.find(option => skillId(option) === skillId(binding))
   const removing = pending === 'remove'
   const candidate = removing ? binding : pending
-  const review = kind === 'WORKER_PHASE' ? workerReview(target) : undefined
-  const label = kind === 'TASK' ? 'Task skill version' : `${target} skill version`
-  const scope = kind === 'TASK'
-    ? `Applies to every call to ${target}, across all apps using this task. Requires an inline, read-only JSON task.`
-    : `Only the authorized ${review?.label} phase of external worker source reviews. Excludes overview and saved evidence.`
+  const label = 'Task skill version'
+  const scope = `Applies to every call to ${target}, across all apps using this task. Requires an inline, read-only JSON task.`
   const unavailable = !loading && !options
   const canChoose = !disabled && !blocked && !loading && !!compatible?.length
-  // Worker phases share one catalogue status and refresh control in the workflow.
-  if (review && !binding && (blocked || !options)) return null
   return <Stack component="section" aria-label={label} gap={1} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-    <Typography component="h3" variant="subtitle2">{review?.label ?? 'Reusable skill'}</Typography>
-    {review?.detail && <Typography variant="body2" color="text.secondary">{review.detail}</Typography>}
-    {!review && blocked && <Typography variant="body2" color="text.secondary">{blocked}</Typography>}
-    {!review && !blocked && loading && <Typography role="status" variant="body2">Loading skill versions...</Typography>}
-    {!review && !blocked && unavailable && <Alert severity="warning" action={<Button onClick={onRefresh}>Retry</Button>}>Skill catalogue unavailable.</Alert>}
-    {!blocked && !binding && compatible?.length === 0 && <Typography variant="body2" color="text.secondary">No approved skills for this {kind === 'TASK' ? 'task' : 'phase'}.</Typography>}
+    <Typography component="h3" variant="subtitle2">Reusable skill</Typography>
+    {blocked && <Typography variant="body2" color="text.secondary">{blocked}</Typography>}
+    {!blocked && loading && <Typography role="status" variant="body2">Loading skill versions...</Typography>}
+    {!blocked && unavailable && <Alert severity="warning" action={<Button onClick={onRefresh}>Retry</Button>}>Skill catalogue unavailable.</Alert>}
+    {!blocked && !binding && compatible?.length === 0 && <Typography variant="body2" color="text.secondary">No approved skills for this task.</Typography>}
     {(binding || !blocked && !!compatible?.length) && <>
-      {kind === 'TASK' && <Typography variant="body2" color="text.secondary">{scope}</Typography>}
+      <Typography variant="body2" color="text.secondary">{scope}</Typography>
       <Stack direction="row" alignItems="center" gap={1}>
         <TextField select fullWidth size="small" label={label} value={binding ? skillId(binding) : ''} disabled={!canChoose}
           SelectProps={{ displayEmpty: true }} InputLabelProps={{ shrink: true }}
@@ -74,7 +68,6 @@ export function SkillBindingField({ kind, target, binding, options, disabled, lo
             {!removing && binding && <Typography variant="body2">Replaces {binding.name} · {binding.version}</Typography>}
           </Box>
           <MethodDetails binding={candidate} option={removing ? selected : pending ?? undefined} />
-          {review?.detail && <Typography variant="body2" sx={{ mt: 2 }}>{review.detail}</Typography>}
           <Typography variant="body2" sx={{ mt: 2 }}>{scope} No change to permissions, budgets or required approvals.</Typography>
           <Typography variant="body2" sx={{ mt: 1 }}>Draft only. Published versions stay unchanged.</Typography>
         </DialogContent>

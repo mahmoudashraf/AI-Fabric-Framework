@@ -5,6 +5,7 @@ import { MessageList } from "@/components/Chat/MessageList";
 import { CurrentPageAttachmentControl } from "@/components/Chat/CurrentPageAttachmentControl";
 import { AssistantBrandMark } from "@/components/AssistantBrandMark";
 import type { MaxModeMode } from "@/constants";
+import { SpecialistBar } from "./Chat/SpecialistBar";
 import type { MaxModeController } from "@/hooks/useMaxModeController";
 import { Button } from "@/ui/button";
 import { ConversationHandoverDialog } from "@/components/Handover/ConversationHandoverDialog";
@@ -66,7 +67,7 @@ export function CompanionDock({
   }, [controller.isInputFocused]);
 
   const submit = () => {
-    if (!controller.chatQuery.trim() || controller.oldConversationLocked || controller.isLoading) {
+    if (!controller.chatQuery.trim() || controller.oldConversationLocked || controller.isLoading || (controller.specialist?.enabled && !controller.specialist.canSend)) {
       return;
     }
     setExpanded(true);
@@ -229,6 +230,7 @@ export function CompanionDock({
           </div>
         )}
 
+        <SpecialistBar controller={controller} />
         <div className="flex items-end gap-2">
           <textarea
             data-mxw-composer-input
@@ -286,7 +288,8 @@ export function CompanionDock({
               data-mxw-send
               type="button"
               onClick={submit}
-              disabled={controller.isLoading || !controller.chatQuery.trim() || controller.oldConversationLocked}
+              disabled={controller.isLoading || !controller.chatQuery.trim() || controller.oldConversationLocked
+                || (controller.specialist?.enabled && !controller.specialist.canSend)}
               aria-label={controller.isLoading ? "Sending message" : "Send message"}
               className="h-12 w-12 rounded-2xl bg-blue-600 text-white shadow-lg hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               title="Send message"
