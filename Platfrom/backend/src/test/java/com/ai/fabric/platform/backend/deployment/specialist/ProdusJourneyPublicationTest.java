@@ -200,6 +200,13 @@ class ProdusJourneyPublicationTest {
         assertThat(tasks.path("tasks")).hasSize(assess ? 5 : 4);
         assertThat(published.at("/managedTasks/contentHash")).isEqualTo(pins.at(assess ? "/taskBundles/plain" : "/taskBundles/originalPlain"));
         assertThat(workflow.required("contentHash")).isEqualTo(pins.required("workflow"));
+        // Prove the new digest changes only assignment accounting, not worker authority or tools.
+        var previousWorkflow = workflow.required("compiled").deepCopy();
+        var accounting = (ObjectNode) previousWorkflow.at("/resources/3/spec/execution/workflow");
+        assertThat(accounting.required("maxWrites")).isEqualTo(previousWorkflow.at("/policy/maxWriteSteps"));
+        accounting.put("maxWrites", 0);
+        new WorkflowAssistanceCompiler(mapper).verifyCompiled(previousWorkflow,
+            "sha256:0c25b157d36c32f2c265d5b8495b8a1bb9c3c04cec80acc860e34f3df43d2f3c");
         assertThat(mapper.readTree(mixed.manifestJson()).required("versionId")).isEqualTo(pins.required("configurationVersion"));
         if (assess) {
             var original = behavior.deepCopy();

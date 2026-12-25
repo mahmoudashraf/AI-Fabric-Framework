@@ -198,7 +198,8 @@ public final class WorkflowAssistanceCompiler {
         for (var profile : config.path("profiles")) {
             String id = profile.path("id").asText(); String name = "workflow-" + id;
             var reads = strings(profile.path("readActions")); var writes = strings(profile.path("writeActions"));
-            if ((businessChat(behavior) || config.has("managedTeam")) && id.equals(config.path("defaultProfileId").asText())) {
+            boolean manager = (businessChat(behavior) || config.has("managedTeam")) && id.equals(config.path("defaultProfileId").asText());
+            if (manager) {
                 var readCeiling = new LinkedHashSet<String>(); var writeCeiling = new LinkedHashSet<String>();
                 for (var child : config.path("profiles")) {
                     readCeiling.addAll(strings(child.path("readActions")));
@@ -228,8 +229,11 @@ public final class WorkflowAssistanceCompiler {
             var spec = specialist.putObject("spec").put("mode", "executor");
             spec.putObject("instructions").put("objective", profile.path("purpose").asText()).put("promptProfileRef", name + "@1");
             var execution = spec.putObject("execution").put("strategy", "BOUNDED_ITERATIVE").put("writePolicy", writes.isEmpty() ? "DISABLED" : "ACTION_POLICY");
+            // Dispatch and steering count against the team write limit. This is accounting,
+            // not permission to propose a write or call a worker's MCP actions locally.
+            boolean chargesWrites = !writes.isEmpty() || (manager && external);
             execution.putObject("workflow").put("enabled", true).put("maxActions", policy.path("maxActionSteps").asInt())
-                .put("maxWrites", writes.isEmpty() ? 0 : policy.path("maxWriteSteps").asInt())
+                .put("maxWrites", chargesWrites ? policy.path("maxWriteSteps").asInt() : 0)
                 .put("maxModelCalls", policy.path("maxModelCalls").asInt()).put("maxCorrections", policy.path("maxCorrections").asInt())
                 .put("timeout", "PT" + policy.path("deadlineSeconds").asInt() + "S");
             var delegates = goalEnabled(behavior) && profile.has("delegatedProfiles") ? strings(profile.path("delegatedProfiles")) : List.<String>of();

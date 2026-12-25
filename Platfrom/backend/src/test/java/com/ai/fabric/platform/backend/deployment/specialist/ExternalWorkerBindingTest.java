@@ -122,6 +122,25 @@ class ExternalWorkerBindingTest {
         assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
     }
 
+    @Test void aToolFreeManagerAccountsForExternalDispatchWithoutReceivingWorkerActions() {
+        var adviser = config.withArray("profiles").addObject();
+        adviser.put("execution", "INTERNAL").put("id", "adviser").put("name", "Adviser")
+            .put("purpose", "Explain").put("instructions", "No repository access.");
+        adviser.putArray("readActions");
+        adviser.putArray("writeActions");
+        ((ObjectNode) config.at("/profiles/0")).withArray("delegatedProfiles").add("adviser");
+        var bundle = compile().at("/workflowAssistance/compiled");
+        var manager = bundle.at("/resources/3/spec");
+        assertThat(manager.at("/execution/workflow/maxWrites").asInt()).isEqualTo(3);
+        assertThat(manager.at("/execution/writePolicy").textValue()).isEqualTo("DISABLED");
+        assertThat(manager.at("/capabilities/actions/proposableWrites")).isEmpty();
+        assertThat(bundle.at("/profiles/0/allowedActions")).isEmpty();
+        assertThat(bundle.at("/profiles/0/requiredScopes").toString()).contains("specialist:workflow-adviser@1")
+            .doesNotContain("action:", "review:write", "worker:start");
+        assertThat(bundle.at("/resources/7/spec/execution/workflow/maxWrites").intValue()).isZero();
+        assertThat(bundle.at("/profiles/2/allowedActions")).isEmpty();
+    }
+
     @Test void publishesOneNonInteractiveNativeGoalAndHashesThePins() {
         var published = compile();
         var bundle = published.at("/workflowAssistance/compiled");
