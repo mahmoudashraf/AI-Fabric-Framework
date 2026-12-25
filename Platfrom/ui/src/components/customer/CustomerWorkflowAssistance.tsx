@@ -6,8 +6,13 @@ import GroupAddRounded from '@mui/icons-material/GroupAddRounded'
 import AccountTreeRounded from '@mui/icons-material/AccountTreeRounded'
 import AddRounded from '@mui/icons-material/AddRounded'
 import RemoveCircleOutlineRounded from '@mui/icons-material/RemoveCircleOutlineRounded'
+import RefreshRounded from '@mui/icons-material/RefreshRounded'
 import { fetchDeploymentDraft, fetchDeploymentWorkspace, fetchPlatformAuthSession, fetchWorkflowActions, updateDeploymentDraft, type DeploymentDraftResponse } from '../../api/platformApi'
 import { usePlatformAuth } from '../../auth/PlatformAuthProvider'
+import { fetchManagedTaskResources } from '../../api/managedTasksApi'
+import { SkillBindingField } from '../../brain/SkillBindingField'
+import { availableWorkerMap, readSkillBindings, setSkill, skillAccessMessage, skillOptions, visibleWorkerPhases,
+  withSkillBindings, workerReview, workerSkillBlock, type SkillBinding } from '../../brain/skillBindings'
 import { useCustomerEditorSection } from './CustomerDetailSections'
 import { ExternalWorkerEditor } from './ExternalWorkerEditor'
 import { isWorker, newWorker, workerActions, workerError, workerTools, type Worker } from '../../assistant/externalWorker'
@@ -63,26 +68,45 @@ function teamDraft(): Workflow {
   }
 }
 
-export function CustomerWorkflowAssistance({ draft, canEdit }: { draft: DeploymentDraftResponse; canEdit: boolean }) {
+export function CustomerWorkflowAssistance({ draft, canEdit, canAdmin = false }: {
+  draft: DeploymentDraftResponse; canEdit: boolean; canAdmin?: boolean
+}) {
   const [creating, setCreating] = useState<{ id: string; kind: 'team' | 'worker' }>()
   const depth = useCustomerEditorSection() ?? 'advanced'
   let value: Workflow | null
-  try { value = read(draft.behaviorConfig) } catch (error) { return <Alert severity="error">{(error as Error).message}</Alert> }
-  if (value) return <WorkflowForm key={draft.id} initial={draft} workflow={value} canEdit={canEdit} />
+  let pins: SkillBinding[] = []
+  try {
+    value = read(draft.behaviorConfig)
+    pins = readSkillBindings(draft.behaviorConfig, 'WORKER_PHASE')
+    if (pins.length && value?.entryPoint !== 'EXTERNAL_WORKER')
+      throw new Error('Saved source review skills have no external worker. Review the saved configuration before editing.')
+  } catch (error) { return <Alert severity="error">{(error as Error).message}</Alert> }
+  if (value) return <WorkflowForm key={draft.id} initial={draft} workflow={value} initialPins={pins} canEdit={canEdit} canAdmin={canAdmin} />
   if (!canEdit || depth !== 'advanced' || !record(draft.behaviorConfig) || draft.behaviorConfig.type !== 'CONVERSATIONAL') return null
   if (creating?.id !== draft.id) return <Stack direction="row" gap={1} flexWrap="wrap">
     <Button startIcon={<GroupAddRounded />} onClick={() => setCreating({ id: draft.id, kind: 'team' })}>Add conversation team</Button>
     <Button startIcon={<AccountTreeRounded />} onClick={() => setCreating({ id: draft.id, kind: 'worker' })}>Add external worker</Button>
   </Stack>
   return <WorkflowForm key={draft.id} initial={draft} workflow={creating.kind === 'worker' ? workerDraft() : teamDraft()}
-    canEdit={canEdit} onCancel={() => setCreating(undefined)} />
+    canEdit={canEdit} canAdmin={canAdmin} onCancel={() => setCreating(undefined)} />
 }
 
-function WorkflowForm({ initial, workflow, canEdit, onCancel }: { initial: DeploymentDraftResponse; workflow: Workflow; canEdit: boolean; onCancel?: () => void }) {
+function WorkflowForm({ initial, workflow, initialPins = [], canEdit, canAdmin, onCancel }: {
+  initial: DeploymentDraftResponse; workflow: Workflow; initialPins?: SkillBinding[]; canEdit: boolean; canAdmin: boolean; onCancel?: () => void
+}) {
   const { session } = usePlatformAuth()
   const client = useQueryClient()
   const depth = useCustomerEditorSection() ?? 'advanced'
   const external = workflow.entryPoint === 'EXTERNAL_WORKER'
+  const resources = useQuery({
+    queryKey: ['managed-task-resources', initial.deploymentId, initial.updatedAt, session?.actorId, session?.customerId, session?.authenticationMode],
+    enabled: external && canAdmin && depth === 'advanced', retry: false,
+    queryFn: ({ signal }) => fetchManagedTaskResources(initial.deploymentId, signal),
+  })
+  const methods = resources.isSuccess ? skillOptions(resources.data.skillOptions) : undefined
+  const availablePhaseCount = availableWorkerMap(methods)?.length
+  const [savedPins, setSavedPins] = useState(initialPins)
+  const [pins, setPins] = useState(initialPins)
   const connections = useQuery({
     queryKey: ['worker-connections', initial.deploymentId, session?.actorId, session?.customerId, session?.authenticationMode],
     enabled: external && depth === 'advanced', retry: false,
@@ -111,29 +135,51 @@ function WorkflowForm({ initial, workflow, canEdit, onCancel }: { initial: Deplo
   const worker = external ? value.worker : undefined
   const options = worker ? workerTools(initial.deploymentId, initial.actionsConfig, connections.isSuccess ? connections.data : []) : []
   const bindingError = worker && workerError(worker, options, value.enabled)
+  const canBind = canEdit && canAdmin
+  const phaseBlock = !canBind ? skillAccessMessage : !value.enabled ? 'Enable the external worker to select a skill.' : bindingError
+  const skillError = (pins.length || savedPins.length) && !canBind ? skillAccessMessage
+    : pins.length && !value.enabled ? 'Enable the external worker or remove its skill bindings.'
+    : workerSkillBlock(pins, methods)
   const title = team ? 'Conversation team' : worker ? 'External worker' : 'Configuration workflows'
   const changeMembers = (members: Profile[], selected: string) => {
     const ids = members.filter(item => item.id !== value.defaultProfileId).map(item => item.id)
     setValue({ ...value, profiles: members.map(item => item.id === value.defaultProfileId ? { ...item, delegatedProfiles: ids } : item) })
     setProfileId(selected)
   }
-  const dirty = JSON.stringify(value) !== JSON.stringify(baseline)
+  const dirty = JSON.stringify(value) !== JSON.stringify(baseline) || JSON.stringify(pins) !== JSON.stringify(savedPins)
   const save = useMutation({ retry: false, mutationFn: async () => {
+    if (!canEdit || skillError) throw new Error(skillError ?? 'Draft editing permission is required.')
     const identity = await fetchPlatformAuthSession()
     const workspace = await fetchDeploymentWorkspace(initial.deploymentId)
-    if (!session || identity.actorId !== session.actorId || identity.role !== session.role || identity.customerId !== session.customerId
+    if ((pins.length || savedPins.length) && !workspace.access.canAdmin) throw new Error(skillAccessMessage)
+    if (!session || workspace.deployment.id !== initial.deploymentId
+      || identity.actorId !== session.actorId || identity.role !== session.role || identity.customerId !== session.customerId
       || identity.authenticationMode !== session.authenticationMode || !workspace.access.canEdit) throw new Error('Access changed. Reopen this Smart Brain before saving.')
+    if (worker && pins.length) {
+      const latest = await resources.refetch()
+      const unavailable = workerSkillBlock(pins, latest.isSuccess ? skillOptions(latest.data.skillOptions) : undefined)
+      if (unavailable) throw new Error(unavailable)
+    }
     const current = await fetchDeploymentDraft(initial.deploymentId)
     if (worker && (current.deploymentId !== initial.deploymentId || stringifyExactJson(current.actionsConfig) !== stringifyExactJson(initial.actionsConfig)))
       throw new Error('The action catalogue changed. Reload and review the worker tools before saving.')
-    if (current.id !== initial.id || JSON.stringify(read(current.behaviorConfig)) !== JSON.stringify(baseline))
+    if (current.id !== initial.id || (worker && current.revisionNumber !== initial.revisionNumber)
+      || JSON.stringify(read(current.behaviorConfig)) !== JSON.stringify(baseline)
+      || (worker && JSON.stringify(readSkillBindings(current.behaviorConfig, 'WORKER_PHASE')) !== JSON.stringify(savedPins)))
       throw new Error('The saved workflow changed. Reload before editing it again.')
     const proposed = structuredClone(value); delete proposed.compiled; delete proposed.contentHash
-    const updated = await updateDeploymentDraft(current.id, { behaviorConfig: { ...(current.behaviorConfig as Record<string, unknown>), workflowAssistance: proposed } })
+    const behavior = { ...(current.behaviorConfig as Record<string, unknown>), workflowAssistance: proposed }
+    const updated = await updateDeploymentDraft(current.id, { behaviorConfig: worker ? withSkillBindings(behavior, 'WORKER_PHASE', pins) : behavior })
     if (updated.deploymentId !== initial.deploymentId || updated.id !== current.id) throw new Error('The saved response has a different resource scope.')
-    return read(updated.behaviorConfig)!
-  }, onSuccess: async saved => {
+    return { saved: read(updated.behaviorConfig)!, bindings: worker ? readSkillBindings(updated.behaviorConfig, 'WORKER_PHASE') : [] }
+  }, onSuccess: async ({ saved, bindings }) => {
     setBaseline(saved); setValue(saved)
+    setSavedPins(bindings); setPins(bindings)
+    if (worker) {
+      void client.invalidateQueries({ queryKey: ['deployment-draft', initial.deploymentId] })
+      void client.invalidateQueries({ queryKey: ['deployment-config-diff-center', initial.deploymentId] })
+      void client.invalidateQueries({ queryKey: ['deployment-workspace', initial.deploymentId] })
+    }
     await client.invalidateQueries({ queryKey: ['customer-specialist-assistance'] })
   } })
   const updateProfile = (patch: Partial<Profile>) => setValue(current => ({ ...current, profiles: current.profiles.map(item => item.id === profileId ? { ...item, ...patch } : item) }))
@@ -154,7 +200,7 @@ function WorkflowForm({ initial, workflow, canEdit, onCancel }: { initial: Deplo
     <Stack direction="row" justifyContent="space-between" alignItems="center" gap={2} flexWrap="wrap" sx={{ mb: 2 }}>
       <Typography variant="h6" sx={{ minWidth: 0 }}>{title}</Typography>
       {onCancel && !baseline && <Button disabled={save.isPending} onClick={onCancel}>Cancel</Button>}
-      <Button startIcon={<SaveRounded />} variant="contained" disabled={disabled || !dirty || invalid} onClick={() => save.mutate()}>Save workflow draft</Button>
+      <Button startIcon={<SaveRounded />} variant="contained" disabled={disabled || !dirty || invalid || !!skillError} onClick={() => save.mutate()}>Save workflow draft</Button>
     </Stack>
     {save.isError && <Alert severity="error" sx={{ mb: 2 }}>{(save.error as Error).message}</Alert>}
     {save.isSuccess && !dirty && <Alert severity="success" sx={{ mb: 2 }}>Workflow draft saved. Publish and apply to update the assistant.</Alert>}
@@ -176,6 +222,32 @@ function WorkflowForm({ initial, workflow, canEdit, onCancel }: { initial: Deplo
       failed={connections.isError} onRefresh={() => void connections.refetch()} onChange={next => setValue(current => ({
         ...current, worker: next, profiles: current.profiles.map(item => ({ ...item, ...workerActions(next) })),
       }))} />}
+    {worker && (availablePhaseCount || savedPins.length || pins.length) > 0 && <Stack gap={2} sx={{ my: 2, minWidth: 0 }}>
+      <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap">
+        <Typography variant="subtitle2">Source review skills</Typography>
+        {canBind && <Button size="small" startIcon={<RefreshRounded />} disabled={disabled || resources.isFetching}
+          onClick={() => { save.reset(); void resources.refetch() }}>Refresh skills</Button>}
+      </Stack>
+      <Typography variant="body2" color="text.secondary">
+        {availablePhaseCount === 26 && 'Available sets: Performance and Reliability, six engineering skills, eleven improvement skills, or all 26 skills. '}
+        {availablePhaseCount === 11
+          ? 'Available sets: Performance and Reliability, six engineering skills, or all eleven skills. '
+          : availablePhaseCount === 6 && 'The six-phase review is optional. Performance and Reliability can still be paired on their own. '}
+        Skills apply only to authorized source reviews. Saving does not rerun reviews or change saved evidence.
+      </Typography>
+      {!!pins.length && !skillError && <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+        Selected skills: {pins.map(pin => workerReview(pin.target)?.label).join(', ')}.
+        The repository owner chooses up to six checks and their order for each review.
+      </Typography>}
+      {phaseBlock && !skillError && <Typography variant="body2" color="text.secondary">{phaseBlock}</Typography>}
+      {resources.isPending && canBind ? <Typography role="status" variant="body2">Loading skill versions...</Typography>
+        : skillError ? <Alert severity="warning">{skillError}</Alert>
+        : !methods && !phaseBlock && <Alert severity="warning">Skill catalogue unavailable.</Alert>}
+      {visibleWorkerPhases(pins, methods).map(phase => <SkillBindingField key={phase} kind="WORKER_PHASE" target={phase}
+        binding={pins.find(pin => pin.target === phase)} options={methods} disabled={disabled || !canBind}
+        blocked={phaseBlock ?? undefined} loading={resources.isFetching}
+        onChange={next => { save.reset(); setPins(setSkill(pins, phase, next)) }} />)}
+    </Stack>}
     {team ? <Stack direction="row" alignItems="center" gap={1} flexWrap="wrap" sx={{ my: 1 }}>
       <Chip label="Limits from Conversation flow" size="small" />
       <Button startIcon={<AddRounded />} disabled={disabled || value.profiles.length >= 9} onClick={() => {

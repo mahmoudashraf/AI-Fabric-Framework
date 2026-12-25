@@ -1,6 +1,7 @@
 import { getPlatformApiBaseUrl, getStoredPlatformApiKey, platformCredentials, PlatformApiError, platformRequest, type DeploymentHumanReviewTask } from './platformApi'
 import { parseExactJson, stringifyExactJson } from '../lib/losslessJson'
 import { isJsonObject, type JsonObject } from '../actions/actionDefinitionModel'
+import type { SkillOption } from '../brain/skillBindings'
 
 export type AppliedManagedTask = {
   code: string; name: string; description: string; inputSchema: JsonObject
@@ -11,6 +12,7 @@ export type AppliedManagedTasks = {
   configurationVersion: string; taskConfigurationHash: string; runtimeBaseUrl: string | null; tasks: AppliedManagedTask[]
 }
 export type ManagedTaskResources = {
+  skillOptions?: SkillOption[]
   reviewAvailable: boolean
   knowledgeCollections: { id: string; name: string }[]
   actions: { id: string; name: string; accessMode: 'READ' | 'WRITE'; confirmationRequired: boolean }[]
