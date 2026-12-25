@@ -3130,8 +3130,9 @@ public class DeploymentReleaseVerificationService {
     }
 
     boolean workerDrained(DeploymentEntity deployment, DeploymentReleaseEntity release, JsonNode behavior) {
+        if (runtimeAuthorityService == null) return false;
         var probe = probeJson(deployment.getRuntimeBaseUrl(), verificationProperties.runtimeAdminOverviewPath(),
-            runtimeAdminHeaders(deployment, release));
+            runtimeAuthorityService.issueWorkerDrainOverviewHeaders(deployment, release));
         return probe.success() && drainMatches(behavior, release.getId(), probe.body());
     }
 

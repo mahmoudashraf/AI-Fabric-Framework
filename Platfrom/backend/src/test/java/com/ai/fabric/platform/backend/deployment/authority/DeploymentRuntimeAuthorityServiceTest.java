@@ -645,6 +645,56 @@ class DeploymentRuntimeAuthorityServiceTest {
             "opaque-case-principal", List.of("bad\nscope"))).hasMessageContaining("Explicit verified identity scopes");
     }
 
+    @Test void retiringSingleWorkerRechecksBothOriginalPinsOnlyForTheDrainOverview() throws Exception {
+        version.setBehaviorConfigJson("""
+            {"workflowAssistance":{"enabled":true,"entryPoint":"EXTERNAL_WORKER","worker":{
+              "bindingId":"reviews","applicationSubject":"app","deliveryUrl":"https://example.com/events",
+              "workerKeyId":"events","deliveryKeyId":"delivery"}}}
+            """);
+        var frozen = release("staging", "release-stage");
+        var current = releases.findById(frozen.releaseId()).orElseThrow();
+        var stored = snapshotRows.get(frozen.snapshotId());
+        var worker = mapper.readTree(version.getBehaviorConfigJson()).at("/workflowAssistance/worker");
+        var record = mapper.readTree(stored.getBindingJson());
+        var pins = (com.fasterxml.jackson.databind.node.ObjectNode) record.path("secrets");
+        var signedAt = Instant.parse("2026-10-01T12:00:00Z");
+        for (var purpose : List.of(WORKER_EVENT, WORKER_DELIVERY)) {
+            String name = ExternalWorkerSecrets.reference("dep-1", "staging", worker, purpose);
+            var key = new PlatformSecretEntity();
+            key.setName(name);
+            key.setDeploymentId("dep-1");
+            key.setTargetProfileId("staging");
+            key.setOwnerType(com.ai.fabric.platform.backend.secret.entity.PlatformSecretOwnerType.PLATFORM_MANAGED);
+            key.setScopeType(com.ai.fabric.platform.backend.secret.entity.PlatformSecretScopeType.DEPLOYMENT_MANAGED);
+            key.setManagedByPlatform(true);
+            key.setUpdatedAt(signedAt);
+            key.setSecretValue(UUID.randomUUID().toString());
+            secretRows.put(name, key);
+            pins.putObject(purpose.name()).put("reference", name).put("revision", signedAt.toString());
+        }
+        var historical = mapper.treeToValue(record, RuntimeAuthorityBinding.class);
+        stored.setBindingJson(mapper.writer().with(com.fasterxml.jackson.databind.SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS)
+            .writeValueAsString(historical));
+        stored.setFingerprint(hash(stored.getBindingJson()));
+        current.setRuntimeAuthorityFingerprint(stored.getFingerprint());
+        var result = service.issueWorkerDrainOverviewHeaders(deployment, current);
+        var claims = payload(result.get(RuntimePrivateAccessSupport.PRIVATE_AUTHORIZATION_HEADER).substring(7));
+        assertThat(claims.path("scopes")).isEqualTo(mapper.valueToTree(List.of("runtime:admin:overview")));
+        assertThatThrownBy(() -> service.issueReleaseVerificationHeaders(deployment, current, false))
+            .hasMessageContaining("drifted");
+        assertThatThrownBy(() -> service.requireReleaseUnchangedForProvisioning(deployment, version, current))
+            .hasMessageContaining("drifted");
+        for (var purpose : List.of(WORKER_EVENT, WORKER_DELIVERY)) {
+            var key = secretRows.get(historical.secrets().get(purpose).reference());
+            key.setUpdatedAt(signedAt.plusSeconds(1));
+            assertThatThrownBy(() -> service.issueWorkerDrainOverviewHeaders(deployment, current)).hasMessageContaining("drifted");
+            key.setUpdatedAt(signedAt);
+            key.setDeploymentId("another-owner");
+            assertThatThrownBy(() -> service.issueWorkerDrainOverviewHeaders(deployment, current)).hasMessageContaining("owned target");
+            key.setDeploymentId("dep-1");
+        }
+    }
+
     @Test void workerVerificationUsesOnlyFixedReadScopesAndBoundedAssertionsWithoutOperatorAuthority() throws Exception {
         var frozen = release("staging", "release-stage");
         var release = releases.findById(frozen.releaseId()).orElseThrow();

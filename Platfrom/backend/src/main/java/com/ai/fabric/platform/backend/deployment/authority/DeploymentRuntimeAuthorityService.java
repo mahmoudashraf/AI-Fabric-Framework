@@ -249,7 +249,7 @@ public class DeploymentRuntimeAuthorityService {
     public Snapshot requireReleaseUnchangedForProvisioning(DeploymentEntity deployment,
                                                             DeploymentVersionEntity version,
                                                             DeploymentReleaseEntity release) {
-        return requirePersistedReleaseUnchanged(deployment, version, release, true);
+        return requirePersistedReleaseUnchanged(deployment, version, release, ReleaseCheck.PROVISION);
     }
 
     /** Read-only inspection after caller-owned assignment authorization; domain denials must not poison the caller's read transaction. */
@@ -257,13 +257,16 @@ public class DeploymentRuntimeAuthorityService {
     public Snapshot requireReleaseUnchangedForRead(DeploymentEntity deployment,
                                                   DeploymentVersionEntity version,
                                                   DeploymentReleaseEntity release) {
-        return requirePersistedReleaseUnchanged(deployment, version, release, false);
+        return requirePersistedReleaseUnchanged(deployment, version, release, ReleaseCheck.READ);
     }
+
+    private enum ReleaseCheck { READ, PROVISION, DRAIN }
 
     private Snapshot requirePersistedReleaseUnchanged(DeploymentEntity deployment,
                                                        DeploymentVersionEntity version,
                                                        DeploymentReleaseEntity release,
-                                                       boolean forUpdate) {
+                                                       ReleaseCheck check) {
+        boolean forUpdate = check != ReleaseCheck.READ;
         if (deployment == null || version == null || release == null
             || deployment.getId() == null || version.getId() == null || release.getId() == null
             || !deployment.getId().equals(release.getDeploymentId())
@@ -318,7 +321,7 @@ public class DeploymentRuntimeAuthorityService {
             current,
             authority,
             snapshot,
-            release.getRuntimeAuthorityFingerprint(), persistedVersion, workerSecrets(authority)
+            release.getRuntimeAuthorityFingerprint(), persistedVersion, workerSecrets(authority), check
         );
     }
 
@@ -339,6 +342,19 @@ public class DeploymentRuntimeAuthorityService {
         requireProvisioned(workerRelease(release.getId()));
         return headers(checked.binding(), "platform-provider-budget", "SYSTEM_PROCESS", release.getId(), false,
             List.of("runtime:admin:overview", "runtime:admin:provider-budget:write"), Duration.ofMinutes(2));
+    }
+
+    /** Replacement can inspect the outgoing queue, not issue new work under retired credentials. */
+    @Transactional
+    public Map<String, String> issueWorkerDrainOverviewHeaders(DeploymentEntity deployment, DeploymentReleaseEntity release) {
+        if (release == null) throw conflict("Explicit drain release is required.");
+        var version = versions.findById(required(release.getDeploymentVersionId()))
+            .orElseThrow(() -> conflict("Drain version is unavailable."));
+        var checked = requirePersistedReleaseUnchanged(deployment, version, release, ReleaseCheck.DRAIN);
+        requireProvisioned(workerRelease(release.getId()));
+        return headers(checked.binding(), "platform-release-verification", "SYSTEM_PROCESS",
+            "release-verification-" + release.getId(), false,
+            List.of(RuntimePrivateAccessSupport.SCOPE_RUNTIME_ADMIN_OVERVIEW), Duration.ofMinutes(2));
     }
 
     /** Fixed read-only scopes for the post-provisioning worker; never an operator impersonation. */
@@ -578,7 +594,7 @@ public class DeploymentRuntimeAuthorityService {
         if (suppliedKey == null || suppliedKey.isBlank() || suppliedKey.length() > 512) {
             throw new ResponseStatusException(UNAUTHORIZED, "An authenticated MCP runtime is required.");
         }
-        var frozen = requirePersistedReleaseUnchanged(deployment, version, release, false);
+        var frozen = requirePersistedReleaseUnchanged(deployment, version, release, ReleaseCheck.READ);
         var revision = frozen.binding().secrets().get(MCP_EXECUTION_API_KEY);
         if (revision == null) throw new ResponseStatusException(FORBIDDEN, "This release has no MCP execution binding.");
         var authority = workerAuthority(deployment.getId(), release.getTargetProfileId());
@@ -592,11 +608,12 @@ public class DeploymentRuntimeAuthorityService {
 
     private RuntimeAuthorityBinding binding(DeploymentEntity deployment, DeploymentVersionEntity version,
                                              RuntimeAuthorityEntity authority, List<String> origins) {
-        return binding(deployment, version, authority, origins, null);
+        return binding(deployment, version, authority, origins, null, ReleaseCheck.PROVISION);
     }
 
     private RuntimeAuthorityBinding binding(DeploymentEntity deployment, DeploymentVersionEntity version,
-        RuntimeAuthorityEntity authority, List<String> origins, Map<String, PlatformSecretEntity> currentSecrets) {
+        RuntimeAuthorityEntity authority, List<String> origins, Map<String, PlatformSecretEntity> currentSecrets,
+        ReleaseCheck check) {
         var refs = new EnumMap<RuntimeAuthorityPurpose, SecretRevision>(RuntimeAuthorityPurpose.class);
         var all = revisions(authority);
         for (var purpose : requiredPurposes(deployment, version)) {
@@ -606,8 +623,23 @@ public class DeploymentRuntimeAuthorityService {
             refs.put(purpose, revision);
         }
         // Shared with the authorized application, not random platform-only credentials.
-        workerSigningPair(version, authority.getTargetProfileId(), currentSecrets != null).forEach((purpose, secret) ->
-            refs.put(purpose, workerRevision(secret)));
+        var signingPairs = workerSigningPair(version, authority.getTargetProfileId(), currentSecrets != null);
+        signingPairs.forEach((purpose, secret) -> refs.put(purpose, workerRevision(secret)));
+        // Only a drain may reconstruct the original single-worker revision format. Both pins
+        // come from the current owned keys and must still reproduce the frozen fingerprint.
+        if (check == ReleaseCheck.DRAIN && signingPairs.isEmpty()) {
+            var behavior = read(version.getBehaviorConfigJson(), JsonNode.class);
+            var worker = behavior.at("/workflowAssistance/worker");
+            if (!"EXTERNAL_WORKER".equals(behavior.at("/workflowAssistance/entryPoint").textValue())
+                    || !ExternalWorkerBinding.profiles(behavior).isEmpty() || !worker.isObject())
+                throw conflict("The retiring release has no verified worker binding.");
+            for (var field : List.of("bindingId", "applicationSubject", "deliveryUrl", "workerKeyId", "deliveryKeyId"))
+                if (!worker.path(field).isTextual() || worker.path(field).asText().isBlank())
+                    throw conflict("Incomplete retiring worker binding.");
+            ExternalWorkerSecrets.requirePair(version.getDeploymentId(), authority.getTargetProfileId(), worker,
+                name -> workerSigningSecret(name, true)).forEach((purpose, secret) ->
+                    refs.put(purpose, new SecretRevision(secret.getName(), secret.getUpdatedAt().toString())));
+        }
         try {
             var security = mapper.readTree(version.getSecurityConfigJson());
             boolean bootstrap = ManagedDeploymentProfileCatalog.publicRuntimeBootstrapEnabled(security);
@@ -625,12 +657,12 @@ public class DeploymentRuntimeAuthorityService {
 
     private Snapshot checkedSnapshot(DeploymentEntity deployment, RuntimeAuthorityEntity authority,
                                       RuntimeAuthoritySnapshotEntity snapshot, String expectedFingerprint) {
-        return checkedSnapshot(deployment, authority, snapshot, expectedFingerprint, null, null);
+        return checkedSnapshot(deployment, authority, snapshot, expectedFingerprint, null, null, ReleaseCheck.PROVISION);
     }
 
     private Snapshot checkedSnapshot(DeploymentEntity deployment, RuntimeAuthorityEntity authority,
         RuntimeAuthoritySnapshotEntity snapshot, String expectedFingerprint, DeploymentVersionEntity currentVersion,
-        Map<String, PlatformSecretEntity> currentSecrets) {
+        Map<String, PlatformSecretEntity> currentSecrets, ReleaseCheck check) {
         requireActive(authority);
         if (expectedFingerprint == null || !expectedFingerprint.equals(snapshot.getFingerprint())
             || !deployment.getId().equals(snapshot.getDeploymentId()) || !authority.getTargetProfileId().equals(snapshot.getTargetProfileId())) {
@@ -641,9 +673,17 @@ public class DeploymentRuntimeAuthorityService {
             throw conflict("Frozen target authority metadata is inconsistent.");
         }
         var current = binding(deployment, currentVersion == null ? version(deployment, snapshot.getVersionId()) : currentVersion,
-            authority, frozen.allowedOrigins(), currentSecrets);
+            authority, frozen.allowedOrigins(), currentSecrets, check);
         if (!expectedFingerprint.equals(hash(write(current)))) throw conflict("Target authority drifted; a new apply and verification is required.");
         return projection(snapshot, frozen);
+    }
+
+    private PlatformSecretEntity workerSigningSecret(String name, boolean fresh) {
+        if (!fresh || workerReadback == null) return secrets.findById(name).orElse(null);
+        var secret = workerRow(PlatformSecretEntity.class, "select * from platform_secrets where name=?",
+            () -> secrets.findById(name).orElseThrow(), name);
+        secret.setSecretValue(secretValueConverter.convertToEntityAttribute(secret.getSecretValue()));
+        return secret;
     }
 
     private Map<RuntimeAuthorityPurpose, Map<String, PlatformSecretEntity>> workerSigningPair(DeploymentVersionEntity version,
@@ -654,13 +694,8 @@ public class DeploymentRuntimeAuthorityService {
         var groups = new java.util.EnumMap<RuntimeAuthorityPurpose, Map<String, PlatformSecretEntity>>(RuntimeAuthorityPurpose.class);
         var used = new java.util.HashSet<String>();
         for (var profile : ExternalWorkerBinding.profiles(behavior)) {
-            var pair = ExternalWorkerSecrets.requirePair(version.getDeploymentId(), targetId, profile.path("external"), name -> {
-                if (!fresh || workerReadback == null) return secrets.findById(name).orElse(null);
-                var secret = workerRow(PlatformSecretEntity.class, "select * from platform_secrets where name=?",
-                    () -> secrets.findById(name).orElseThrow(), name);
-                secret.setSecretValue(secretValueConverter.convertToEntityAttribute(secret.getSecretValue()));
-                return secret;
-            });
+            var pair = ExternalWorkerSecrets.requirePair(version.getDeploymentId(), targetId, profile.path("external"),
+                name -> workerSigningSecret(name, fresh));
             pair.forEach((purpose, secret) -> {
                 if (!used.add(hash(secret.getSecretValue()))) throw conflict("Use independent signing keys per external specialist.");
                 groups.computeIfAbsent(purpose, ignored -> new java.util.TreeMap<>()).put(profile.path("id").asText(), secret);
