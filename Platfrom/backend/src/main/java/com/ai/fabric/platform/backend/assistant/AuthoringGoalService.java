@@ -144,12 +144,7 @@ public class AuthoringGoalService {
         var authority = validateResource(goal, session, true);
         var binding = binding(authority);
         if (!caller.releaseId().equals(binding.releaseId()) || !caller.deploymentId().equals(binding.deploymentId())) throw denied();
-        if (request.workId() != null) {
-            if (!request.workId().matches("[a-zA-Z0-9][a-zA-Z0-9:_-]{0,199}") || goal.workId != null && !goal.workId.equals(request.workId())) throw denied();
-            goal.workId = request.workId();
-        }
-        goal.segment = request.segment(); goal.updatedAt = Instant.now();
-        if (Set.of("RESUME", "DIRECTIVE").contains(goal.pendingControl == null ? "" : goal.pendingControl)) goal.pendingControl = null;
+        advanceWork(goal, request);
         var result = workIdentity(goal).put("validUntil", goal.validUntil.toString()).put("profileId", binding.profileId())
             .put("releaseId", binding.releaseId()).put("bundleHash", binding.bundleHash()).put("conversationId", authority.path("conversationId").asText())
             .put("workId", goal.workId).put("operationNamespace", goal.workId);
@@ -163,10 +158,23 @@ public class AuthoringGoalService {
         }
         long checked = System.nanoTime();
         result.set("runtimeHeaders", mapper.valueToTree(bindings.renewHeaders(binding, session.task, session.id)));
+        if (!goal.validUntil.isAfter(Instant.now()) || !session.expiresAt.isAfter(Instant.now()))
+            throw new ResponseStatusException(UNAUTHORIZED, "AUTHORING_REAUTHENTICATION_REQUIRED");
+        if (bindings.renewable(binding)) result.put("workflowAuthority", "RENEWABLE_V1");
         result.putObject("timing").put("validateMs", (checked - started) / 1_000_000)
             .put("issueMs", (System.nanoTime() - checked) / 1_000_000)
             .put("jdbcCount", sql.count).put("jdbcMs", sql.total / 1_000_000).put("maxJdbcMs", sql.longest / 1_000_000);
         return result;
+    }
+
+    // Only the authenticated renewal transaction may acknowledge a pending resume/directive.
+    private static void advanceWork(AuthoringGoalEntity goal, Renewal request) {
+        if (request.workId() != null) {
+            if (!request.workId().matches("[a-zA-Z0-9][a-zA-Z0-9:_-]{0,199}") || goal.workId != null && !goal.workId.equals(request.workId())) throw denied();
+            goal.workId = request.workId();
+        }
+        goal.segment = request.segment(); goal.updatedAt = Instant.now();
+        if (Set.of("RESUME", "DIRECTIVE").contains(goal.pendingControl == null ? "" : goal.pendingControl)) goal.pendingControl = null;
     }
 
     @Transactional

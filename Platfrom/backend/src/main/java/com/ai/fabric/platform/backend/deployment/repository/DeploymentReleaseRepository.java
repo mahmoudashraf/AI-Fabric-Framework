@@ -15,6 +15,22 @@ import java.util.List;
 
 public interface DeploymentReleaseRepository extends JpaRepository<DeploymentReleaseEntity, String> {
 
+    interface Publication {
+        DeploymentReleaseEntity getPublicationRelease();
+        com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity getPublicationDeployment();
+        com.ai.fabric.platform.backend.deployment.entity.DeploymentVersionEntity getPublicationVersion();
+    }
+
+    /** One exact publication, not a fallback to a different working release. */
+    @Query("""
+        select r as publicationRelease, d as publicationDeployment, v as publicationVersion
+        from DeploymentReleaseEntity r
+        join DeploymentEntity d on d.id = r.deploymentId
+        join DeploymentVersionEntity v on v.id = r.deploymentVersionId and v.deploymentId = d.id
+        where r.id = :release and d.id = :deployment
+        """)
+    java.util.Optional<Publication> findPublication(@Param("deployment") String deployment, @Param("release") String release);
+
     List<DeploymentReleaseEntity> findByStatusIn(Collection<String> statuses);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)

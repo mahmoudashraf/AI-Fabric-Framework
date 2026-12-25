@@ -87,6 +87,31 @@ class AuthoringBrainBindingServiceTest {
         assertThat(properties.getRuntimeUrl()).isEmpty();
         verify(authority).requireReleaseUnchangedForProvisioning(brain, version, release);
     }
+    @Test void exactOptInNeverReusesPublicationBetweenHostAndIssuance() {
+        properties.setManagedReleaseId("release");
+        var binding = service.resolve("CONFIGURATION");
+        assertThat(service.renewable(binding)).isFalse();
+        var row = mock(DeploymentReleaseRepository.Publication.class);
+        when(row.getPublicationDeployment()).thenReturn(brain);
+        when(row.getPublicationRelease()).thenReturn(release);
+        when(row.getPublicationVersion()).thenReturn(version);
+        when(releases.findPublication(brain.getId(), "release")).thenReturn(Optional.of(row));
+        String pin = brain.getId() + "/release/" + binding.bundleHash();
+        properties.setWorkflowAuthorityPin("VALIDATE_V1/" + pin);
+        assertThat(service.resolve("CONFIGURATION")).isEqualTo(binding);
+        assertThat(service.renewable(binding)).isFalse();
+        properties.setWorkflowAuthorityPin("RENEWABLE_V1/" + pin);
+        assertThat(service.renewable(binding)).isTrue();
+        service.renewHeaders(binding, "CONFIGURATION", "session");
+        verify(authority).issueReviewedIntegrationSessionHeaders(brain, version, release, "authoring:session", binding.scopes());
+        release.setVerificationStatus("FAILED");
+        assertThatThrownBy(() -> service.renewHeaders(binding, "CONFIGURATION", "session")).hasMessageContaining("UNAVAILABLE");
+        release.setVerificationStatus("PASSED");
+        properties.setWorkflowAuthorityPin("RENEWABLE_V1/" + pin + "-different");
+        assertThatThrownBy(() -> service.resolve("CONFIGURATION")).hasMessageContaining("UNAVAILABLE");
+        verify(releases, times(4)).findPublication(brain.getId(), "release");
+    }
+
     @Test void disabledUnpublishedOrChangedAuthorityCannotBeUsed() {
         properties.setConfiguredBrainEnabled(false);
         assertThatThrownBy(() -> service.resolve("ACTIONS")).hasMessageContaining("UNAVAILABLE");

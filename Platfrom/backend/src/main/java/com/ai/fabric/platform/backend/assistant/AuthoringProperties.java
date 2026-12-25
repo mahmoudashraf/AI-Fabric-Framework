@@ -13,6 +13,9 @@ public class AuthoringProperties {
     private int validationFeedbackMaxCorrections = 2;
     private String runtimeUrl = "";
     private String managedReleaseId = "";
+    private String workflowAuthorityPin = "";
+    public String getWorkflowAuthorityPin() { return workflowAuthorityPin; }
+    public void setWorkflowAuthorityPin(String value) { workflowAuthorityPin = value; }
     private String encryptionKey = "";
     private String apiKeySecretRef = "MANAGED_CONFIGURATION_ASSISTANT_API_KEY";
     private String signingKeySecretRef = "MANAGED_CONFIGURATION_ASSISTANT_SIGNING_KEY";

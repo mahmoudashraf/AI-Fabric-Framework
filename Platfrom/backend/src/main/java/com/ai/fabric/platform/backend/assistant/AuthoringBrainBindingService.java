@@ -65,22 +65,40 @@ public class AuthoringBrainBindingService {
                              DeploymentReleaseEntity release, Binding binding) {}
     private Candidate candidate(String task, boolean conversationOnly) {
         if (!properties.isEnabled() || !conversationOnly && !properties.isConfiguredBrainEnabled()) throw unavailable();
-        var release = (properties.getManagedReleaseId() == null || properties.getManagedReleaseId().isBlank()
-            ? releases.findTopByDeploymentIdOrderByCreatedAtDesc(properties.getDeploymentId())
-            : releases.findById(properties.getManagedReleaseId()))
-            .filter(r -> properties.getDeploymentId().equals(r.getDeploymentId()) && "APPLIED_VERIFIED".equals(r.getStatus())
-                && "PASSED".equals(r.getVerificationStatus())).orElseThrow(AuthoringBrainBindingService::unavailable);
-        var deployment = deployments.findById(release.getDeploymentId())
-            .filter(d -> properties.getCustomerId().equals(d.getCustomerId()) && properties.getTenantId().equals(d.getTenantId())
-                && release.getDeploymentVersionId().equals(d.getActiveVersionId()))
-            .orElseThrow(AuthoringBrainBindingService::unavailable);
-        var version = versions.findById(release.getDeploymentVersionId())
-            .filter(v -> deployment.getId().equals(v.getDeploymentId()) && "PUBLISHED".equals(v.getStatus()))
-            .orElseThrow(AuthoringBrainBindingService::unavailable);
+        var pin = properties.getWorkflowAuthorityPin();
+        String releaseId = properties.getManagedReleaseId();
+        DeploymentReleaseEntity release;
+        DeploymentEntity deployment;
+        DeploymentVersionEntity version;
+        if (pin != null && !pin.isBlank()) {
+            if (releaseId == null || releaseId.isBlank()) throw unavailable();
+            // Authentication and issuance each load their own fresh publication.
+            var row = releases.findPublication(properties.getDeploymentId(), releaseId).orElseThrow(AuthoringBrainBindingService::unavailable);
+            release = row.getPublicationRelease();
+            deployment = row.getPublicationDeployment();
+            version = row.getPublicationVersion();
+            if (!releaseId.equals(release.getId())) throw unavailable();
+        } else {
+            release = (releaseId == null || releaseId.isBlank()
+                ? releases.findTopByDeploymentIdOrderByCreatedAtDesc(properties.getDeploymentId()) : releases.findById(releaseId))
+                .orElseThrow(AuthoringBrainBindingService::unavailable);
+            deployment = deployments.findById(release.getDeploymentId()).orElseThrow(AuthoringBrainBindingService::unavailable);
+            version = versions.findById(release.getDeploymentVersionId()).orElseThrow(AuthoringBrainBindingService::unavailable);
+        }
+        if (!properties.getDeploymentId().equals(release.getDeploymentId()) || !"APPLIED_VERIFIED".equals(release.getStatus())
+            || !"PASSED".equals(release.getVerificationStatus()) || !properties.getDeploymentId().equals(deployment.getId())
+            || !properties.getCustomerId().equals(deployment.getCustomerId()) || !properties.getTenantId().equals(deployment.getTenantId())
+            || !release.getDeploymentVersionId().equals(deployment.getActiveVersionId())
+            || !release.getDeploymentVersionId().equals(version.getId()) || !deployment.getId().equals(version.getDeploymentId())
+            || !"PUBLISHED".equals(version.getStatus())) throw unavailable();
         JsonNode behavior;
         try { behavior = mapper.readTree(version.getBehaviorConfigJson()); }
         catch (Exception invalid) { throw unavailable(); }
         if (com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(behavior)) throw unavailable();
+        if (pin != null && !pin.isBlank()) {
+            String expected = deployment.getId() + "/" + release.getId() + "/" + behavior.at("/workflowAssistance/contentHash").asText();
+            if (!pin.equals("VALIDATE_V1/" + expected) && !pin.equals("RENEWABLE_V1/" + expected)) throw unavailable();
+        }
         if (conversationOnly) return new Candidate(deployment, version, release,
             new Binding(deployment.getId(), release.getId(), endpoints.runtimeBaseUrl(release), "", "",
             behavior.at("/workflowAssistance/contentHash").asText(), 0, 0,
@@ -120,6 +138,11 @@ public class AuthoringBrainBindingService {
             AuthoringNativeCapabilities.WRITES.stream().anyMatch(action -> scopes.contains("action:" + action)) ? bundle.at("/policy/maxWriteSteps").asInt() : 0,
             bundle.at("/policy/maxCorrections").asInt(), List.copyOf(scopes), bundle.at("/goal/enabled").asBoolean(), assignments);
         return new Candidate(deployment, version, release, binding);
+    }
+    boolean renewable(Binding pinned) {
+        return !pinned.assignments().isEmpty() && pinned.autonomousEnabled()
+            && ("RENEWABLE_V1/" + pinned.deploymentId() + "/" + pinned.releaseId() + "/" + pinned.bundleHash())
+                .equals(properties.getWorkflowAuthorityPin());
     }
     Map<String, String> renewHeaders(Binding pinned, String task, String sessionId) {
         var current = candidate(task, false);
