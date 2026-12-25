@@ -50,7 +50,7 @@ class ManagedTaskResourceServiceTest {
         assertThat(result.at("/specialists/0/inputSchema/properties/question/type").asText()).isEqualTo("string");
         assertThat(result.toString()).doesNotContain("never-return-this", "credential", "instructions");
         verify(deployments).getActiveDraftForDeployment("brain");
-        behavior.putObject("workflowAssistance").put("entryPoint", "EXTERNAL_WORKER").putObject("worker")
+        behavior.putObject("workflowAssistance").put("entryPoint", "BUSINESS_CHAT").putArray("profiles").addObject().put("id", "repository-review").put("execution", "EXTERNAL").putObject("external")
             .put("statusAction", "get_account_status");
         var filtered = service.resources("brain");
         assertThat(filtered.path("actions")).hasSize(1);

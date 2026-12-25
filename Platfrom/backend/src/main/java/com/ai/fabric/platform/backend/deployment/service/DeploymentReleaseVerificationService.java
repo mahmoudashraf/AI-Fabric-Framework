@@ -627,11 +627,11 @@ public class DeploymentReleaseVerificationService {
             addCheck(checks, "runtime_workflow_assistance_matches_expected", workflowMatches ? "PASSED" : "FAILED",
                 workflowMatches ? "Runtime workflow assistance is ready with the published profile bundle."
                     : "Runtime workflow assistance does not match the ready published profile bundle.", null);
-        } else if (ExternalWorkerBinding.ENTRY_POINT.equals(expectations.behaviorConfig().at("/workflowAssistance/entryPoint").textValue())) {
+        } else if (!ExternalWorkerBinding.profiles(expectations.behaviorConfig()).isEmpty()) {
             var actual = runtimeOverview.body() == null ? null : runtimeOverview.body().path("workflowAssistance");
             boolean retired = runtimeOverview.success() && actual != null && actual.path("enabled").isBoolean()
                 && !actual.path("enabled").booleanValue() && !actual.path("workerBound").asBoolean()
-                && !ExternalWorkerBinding.ENTRY_POINT.equals(actual.path("entryPoint").textValue());
+                && !actual.has("externalSpecialists");
             addCheck(checks, "runtime_workflow_assistance_matches_expected", retired ? "PASSED" : "FAILED",
                 retired ? "External worker disabled." : "Runtime has not verified removal of the worker binding.", null);
         }
@@ -3135,15 +3135,23 @@ public class DeploymentReleaseVerificationService {
         return probe.success() && drainMatches(behavior, release.getId(), probe.body());
     }
 
+    static boolean requiresWorkerDrain(JsonNode behavior) {
+        // A retired release may still own jobs. Recognize its entry point for retirement only.
+        return ExternalWorkerBinding.enabled(behavior) || (WorkflowAssistanceCompiler.enabled(behavior)
+            && "EXTERNAL_WORKER".equals(behavior.at("/workflowAssistance/entryPoint").textValue()));
+    }
+
     static boolean drainMatches(JsonNode behavior, String release, JsonNode overview) {
-        if (overview == null || !ExternalWorkerBinding.enabled(behavior)) return false;
+        if (overview == null || !requiresWorkerDrain(behavior)) return false;
         var actual = overview.path(WorkflowAssistanceCompiler.FIELD);
         var drain = actual.path("workerDrain");
         String hash = behavior.at("/workflowAssistance/contentHash").textValue();
         // A spent budget can make the old host unready; it cannot prove that the job queue is empty.
-        return ExternalWorkerBinding.ENTRY_POINT.equals(actual.path("entryPoint").textValue())
+        String expected = ExternalWorkerBinding.enabled(behavior) ? "BUSINESS_CHAT" : "EXTERNAL_WORKER";
+        return expected.equals(behavior.at("/workflowAssistance/entryPoint").textValue())
+            && expected.equals(actual.path("entryPoint").textValue())
             && hash != null && !hash.isBlank() && hash.equals(actual.path("contentHash").textValue())
-            && release != null && release.equals(drain.path("releaseId").textValue())
+            && release != null && !release.isBlank() && release.equals(drain.path("releaseId").textValue())
             && drain.path("draining").booleanValue() && drain.path("pending").isIntegralNumber()
             && drain.path("pending").bigIntegerValue().signum() == 0;
     }
@@ -3152,9 +3160,16 @@ public class DeploymentReleaseVerificationService {
         if (!ExternalWorkerBinding.enabled(behavior) || overview == null) return false;
         var actual = overview.path(WorkflowAssistanceCompiler.FIELD);
         String hash = behavior.at("/workflowAssistance/contentHash").textValue();
-        return ExternalWorkerBinding.ENTRY_POINT.equals(actual.path("entryPoint").textValue())
+        return "BUSINESS_CHAT".equals(actual.path("entryPoint").textValue())
             && actual.path("enabled").booleanValue() && actual.path("workerBound").booleanValue() && actual.path("ready").booleanValue()
-            && SkillBindings.workerDigest(behavior).equals(actual.path("workerMethodMapDigest").asText(""))
+            && actual.path("teamBound").booleanValue() && actual.path("assignmentBound").booleanValue()
+            && "BRAIN_CHAT_DATABASE".equals(actual.path("checkpointStore").textValue())
+            && !actual.has("workerMethodMapDigest") && !actual.has("workerMethods")
+            && !actual.has("workerCapabilities") && actual.path("externalSpecialists").isArray()
+            && actual.path("externalSpecialists").size() == ExternalWorkerBinding.profiles(behavior).size()
+            && java.util.stream.StreamSupport.stream(actual.path("externalSpecialists").spliterator(), false)
+                .map(JsonNode::textValue).collect(java.util.stream.Collectors.toSet()).equals(ExternalWorkerBinding.profiles(behavior).stream()
+                .map(p -> p.path("id").asText()).collect(java.util.stream.Collectors.toSet()))
             && hash != null && !hash.isBlank() && hash.equals(actual.path("contentHash").textValue());
     }
 

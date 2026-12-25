@@ -14,8 +14,8 @@ import static org.springframework.http.HttpStatus.BAD_REQUEST;
 
 /** The worker is an execution and egress grant. Never infer an operation from a tool name or description. */
 public final class ExternalWorkerBinding {
-    public static final String ENTRY_POINT = "EXTERNAL_WORKER";
     public static final String CAPABILITY = "external-worker-runs-v1";
+    public static final String CAPABILITY_GRANTS = "external-specialists-v2";
     public static final String PROPOSAL = "worker_record_proposal";
     public static final String PINS = "workerActionPins";
     private static final List<String> COMMANDS = List.of("startAction", "steerAction", "statusAction", "cancelAction");
@@ -27,35 +27,70 @@ public final class ExternalWorkerBinding {
 
     private ExternalWorkerBinding() {}
 
-    /** Pausing an existing workflow must not turn its commands into ordinary task tools. */
+    public static boolean external(JsonNode profile) {
+        return "EXTERNAL".equals(profile.path("execution").textValue());
+    }
+
+    public static java.util.List<JsonNode> profiles(JsonNode behavior) {
+        if (behavior == null) return List.of();
+        var result = new java.util.ArrayList<JsonNode>();
+        for (var profile : behavior.at("/workflowAssistance/profiles"))
+            if (external(profile)) result.add(profile);
+        return List.copyOf(result);
+    }
+
     public static Set<String> reservedActions(JsonNode behavior) {
-        if (behavior == null) return Set.of();
-        var config = behavior.path(WorkflowAssistanceCompiler.FIELD);
-        if (!ENTRY_POINT.equals(config.path("entryPoint").textValue())) return Set.of();
-        var names = new HashSet<>(Set.of(PROPOSAL));
-        for (String command : COMMANDS) {
-            String name = config.path("worker").path(command).textValue();
-            if (name != null && !name.isBlank()) names.add(name);
+        var names = new java.util.HashSet<String>();
+        for (var profile : profiles(behavior)) {
+            names.add(PROPOSAL);
+            for (String field : COMMANDS) {
+                String name = profile.path("external").path(field).textValue();
+                if (name != null) names.add(name);
+            }
         }
         return Set.copyOf(names);
     }
 
     public static boolean enabled(JsonNode behavior) {
-        return WorkflowAssistanceCompiler.enabled(behavior)
-            && ENTRY_POINT.equals(behavior.path(WorkflowAssistanceCompiler.FIELD).path("entryPoint").textValue());
+        return WorkflowAssistanceCompiler.enabled(behavior) && !profiles(behavior).isEmpty();
+    }
+
+    public static String specialistSummary(JsonNode behavior) {
+        if (behavior == null) return null;
+        var ids = profiles(behavior).stream().map(p -> p.path("id").asText()).sorted().toList();
+        if (ids.isEmpty()) return "Not configured";
+        return (enabled(behavior) ? "Enabled: " : "Disabled: ") + String.join(", ", ids);
     }
 
     static void validate(JsonNode config) {
-        var worker = config.path("worker");
+        var bindings = new HashSet<String>();
+        var reserved = new HashSet<String>();
+        for (var profile : config.path("profiles")) {
+            require(!profile.has("execution") || external(profile) || "INTERNAL".equals(profile.path("execution").textValue()),
+                "Choose internal or external execution.");
+            require(external(profile) == profile.has("external"), "Only external specialists require a connection.");
+            if (!external(profile)) continue;
+            require("BUSINESS_CHAT".equals(config.path("entryPoint").textValue())
+                && !profile.path("id").equals(config.path("defaultProfileId"))
+                && config.at("/goal/enabled").asBoolean(false)
+                && profile.path("readActions").isEmpty() && profile.path("writeActions").isEmpty()
+                && (!profile.has("delegatedProfiles") || profile.path("delegatedProfiles").isEmpty()),
+                "An external specialist needs an autonomous team and cannot have direct tools or delegates.");
+            var worker = profile.path("external");
+            validateConnection(config, worker);
+            require(bindings.add(worker.path("bindingId").asText()), "Worker callback bindings must be unique.");
+            for (String field : COMMANDS) require(reserved.add(worker.path(field).asText()),
+                "A mapped command can belong to only one specialist.");
+        }
+        for (var profile : config.path("profiles"))
+            for (var key : List.of("readActions", "writeActions"))
+                for (var action : profile.path(key)) require(!reserved.contains(action.asText()),
+                    "Worker commands cannot be used as ordinary actions.");
+    }
+
+    private static void validateConnection(JsonNode config, JsonNode worker) {
         require(worker.isObject() && worker.size() == FIELDS.size() && FIELDS.stream().allMatch(worker::hasNonNull),
             "External workers require exactly the published binding fields. Store credentials separately.");
-        require(!config.has("managerMode") && config.path("taskBindings").isArray() && config.path("taskBindings").isEmpty()
-            && config.path("profiles").isArray() && config.path("profiles").size() == 1
-            && config.at("/goal/enabled").isBoolean() && config.at("/goal/enabled").booleanValue(),
-            "A worker needs one autonomous root profile without authoring tasks or a conversation manager.");
-        var root = config.at("/profiles/0");
-        require(!root.has("delegatedProfiles") || root.path("delegatedProfiles").isArray() && root.path("delegatedProfiles").isEmpty(),
-            "External workers cannot delegate to child profiles.");
         require(config.at("/policy/maxWriteSteps").asInt() > 0, "Worker commands require a positive write limit.");
         for (String field : List.of("bindingId", "workerKeyId", "deliveryKeyId")) {
             require(text(worker, field).matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}"), "Invalid worker " + field + ".");
@@ -82,10 +117,6 @@ public final class ExternalWorkerBinding {
             require(name.matches("[A-Za-z][A-Za-z0-9_.-]{0,127}") && names.add(name)
                 && !PROPOSAL.equals(name) && !AuthoringNativeCapabilities.READS.contains(name)
                 && !AuthoringNativeCapabilities.WRITES.contains(name), "Map four distinct business MCP actions.");
-            var allowed = root.path(command.equals("statusAction") ? "readActions" : "writeActions");
-            require(allowed.isArray() && allowed.size() == (command.equals("statusAction") ? 1 : 3)
-                && java.util.stream.StreamSupport.stream(allowed.spliterator(), false).anyMatch(worker.get(command)::equals),
-                "Worker profiles allow only the mapped status read and start, steer and cancel writes.");
         }
     }
 
@@ -158,19 +189,24 @@ public final class ExternalWorkerBinding {
 
     /** A disabled binding must not turn its previously private tools into ordinary chat tools. */
     public static void disableCommands(JsonNode behavior, JsonNode actions) {
-        var config = behavior.path(WorkflowAssistanceCompiler.FIELD);
-        if (!ENTRY_POINT.equals(config.path("entryPoint").textValue()) || enabled(behavior)) return;
-        for (var action : actions.path("actions")) {
-            if (action.isObject() && COMMANDS.stream().anyMatch(key -> config.path("worker").path(key).equals(action.path("name"))))
+        if (enabled(behavior)) return;
+        var reserved = reservedActions(behavior);
+        for (var action : actions.path("actions"))
+            if (action.isObject() && reserved.contains(action.path("name").asText()))
                 ((ObjectNode) action).put("enabled", false);
-        }
+    }
+
+    public static ObjectNode allPins(JsonNode behavior, JsonNode actions) {
+        var result = JsonNodeFactory.instance.objectNode();
+        for (var profile : profiles(behavior)) result.setAll(pins(profile.path("external"), actions));
+        return result;
     }
 
     /** Only the Runtime planner sees this projection. The applied MCP manifest keeps its complete wire schema. */
     public static JsonNode runtimeCatalogue(JsonNode behavior, JsonNode actions) {
         if (!enabled(behavior)) return actions;
         var pins = behavior.at("/workflowAssistance/compiled").path(PINS);
-        require(pins.equals(pins(behavior.at("/workflowAssistance/worker"), actions)), "Worker action pins changed.");
+        require(pins.equals(allPins(behavior, actions)), "Worker action pins changed.");
         JsonNode catalogue = actions.deepCopy();
         for (var node : catalogue.path("actions")) {
             if (!pins.has(node.path("name").asText())) continue;

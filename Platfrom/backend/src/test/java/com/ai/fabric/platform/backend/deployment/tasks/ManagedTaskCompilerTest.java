@@ -49,8 +49,8 @@ class ManagedTaskCompilerTest {
     @ValueSource(strings = {"status", "start", "steer", "cancel", "worker_record_proposal"})
     void pausedWorkerStillOwnsItsCommands(String command) throws Exception {
         var source = behavior(mapper);
-        source.putObject("workflowAssistance").put("entryPoint", "EXTERNAL_WORKER").put("enabled", false)
-            .putObject("worker").put("statusAction", "status").put("startAction", "start")
+        source.putObject("workflowAssistance").put("entryPoint", "BUSINESS_CHAT").put("enabled", false)
+            .putArray("profiles").addObject().put("id", "repository-review").put("execution", "EXTERNAL").putObject("external").put("statusAction", "status").put("startAction", "start")
             .put("steerAction", "steer").put("cancelAction", "cancel");
         var task = (ObjectNode) source.at("/managedTasks/tasks/0");
         task.withArray("status".equals(command) ? "readActions" : "writeActions").add(command);
@@ -177,7 +177,7 @@ class ManagedTaskCompilerTest {
         Files.writeString(Path.of("target/managed-tasks-reference-fixture.json"), compiler.serialized(bundle));
         Files.writeString(Path.of("target/managed-tasks-reference-assistance-fixture.json"), compiler.serialized(source.at("/specialistAssistance/compiled")));
         var mixed = source.deepCopy();
-        mixed.putObject("workflowAssistance").put("entryPoint", "EXTERNAL_WORKER").putObject("worker")
+        mixed.putObject("workflowAssistance").put("entryPoint", "BUSINESS_CHAT").putArray("profiles").addObject().put("id", "repository-review").put("execution", "EXTERNAL").putObject("external")
             .put("statusAction", "get_account_status");
         assertThatThrownBy(() -> compiler.compileBehavior(mixed, SpecialistAssistanceFixtures.authority()))
             .hasMessageContaining("reserved for the approved workflow");

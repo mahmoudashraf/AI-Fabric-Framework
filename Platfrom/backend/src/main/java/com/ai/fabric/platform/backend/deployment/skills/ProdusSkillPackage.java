@@ -15,14 +15,9 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
-import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /** Offline, text-only import. Nothing under the inspected repository, user home or externalReferences is loaded. */
 public final class ProdusSkillPackage {
@@ -37,43 +32,9 @@ public final class ProdusSkillPackage {
     // The catalogue proposes a binding. Only this reviewed executor contract can authorize one.
     private static final Map<String, Target> BASE = Map.of(
         "market-fit-assessment", new Target("TASK", "journey-interpret", "buyer-demand"),
-        "remediation-planning", new Target("TASK", "journey-plan", "accepted-findings"),
-        "performance-review", new Target("WORKER_PHASE", "PERFORMANCE", "SOURCE"),
-        "reliability-review", new Target("WORKER_PHASE", "RELIABILITY", "SOURCE"));
-    private static final Map<String, Target> ENGINEERING = Map.of(
-        "architecture-review", new Target("WORKER_PHASE", "ARCHITECTURE", "SOURCE"),
-        "control-evidence", new Target("WORKER_PHASE", "CONTROLS", "SOURCE"),
-        "devops-review", new Target("WORKER_PHASE", "DEVOPS", "SOURCE"),
-        "maintainability-review", new Target("WORKER_PHASE", "MAINTAINABILITY", "SOURCE"));
-    private static final Map<String, Target> IMPROVEMENTS = Map.of(
-        "sql-query-review", new Target("WORKER_PHASE", "SQL_QUERIES", "SOURCE"),
-        "request-latency-review", new Target("WORKER_PHASE", "REQUEST_LATENCY", "SOURCE"),
-        "code-size-review", new Target("WORKER_PHASE", "CODE_SIZE", "SOURCE"),
-        "frontend-weight-review", new Target("WORKER_PHASE", "FRONTEND_WEIGHT", "SOURCE"),
-        "delivery-pipeline-review", new Target("WORKER_PHASE", "DELIVERY_PIPELINE", "SOURCE"));
-    private static final Map<String, Target> PRODUCT = Stream.of(
-        "LIVE_FUNCTIONS", "FEATURE_GAPS", "API_CONTRACTS", "CRITICAL_FLOW", "DATA_INTEGRITY",
-        "BUSINESS_RULES", "TEST_GAPS", "AI_CODE_CLEANUP", "ERROR_RECOVERY", "OBSERVABILITY",
-        "ENV_CONFIG", "INTEGRATIONS", "AI_QUALITY", "PAYMENTS", "RESOURCE_COST")
-        .collect(Collectors.toUnmodifiableMap(
-            phase -> phase.toLowerCase(Locale.ROOT).replace('_', '-') + "-review",
-            phase -> new Target("WORKER_PHASE", phase, "SOURCE")));
-    private static final List<Map<String, Target>> EXTENSIONS = List.of(ENGINEERING, IMPROVEMENTS, PRODUCT);
+        "remediation-planning", new Target("TASK", "journey-plan", "accepted-findings"));
 
-    static int maxBindings() {
-        return BASE.size() + EXTENSIONS.stream().mapToInt(Map::size).sum();
-    }
-
-    // A grant pins an entire map, not the subset selected for this job.
-    static boolean completeWorkerMap(Set<String> targets) {
-        if (targets.isEmpty()) return true;
-        var required = new HashSet<>(Set.of("PERFORMANCE", "RELIABILITY"));
-        for (var extension : EXTENSIONS) {
-            if (targets.size() <= required.size()) break;
-            extension.values().forEach(method -> required.add(method.code()));
-        }
-        return required.equals(targets);
-    }
+    static int maxBindings() { return BASE.size(); }
 
     private ProdusSkillPackage() {}
 
@@ -98,14 +59,8 @@ public final class ProdusSkillPackage {
             require(catalog.isObject() && catalog.size() == 4 && catalog.has("status") && catalog.has("externalReferences")
                 && catalog.path("formatVersion").isIntegralNumber() && catalog.path("formatVersion").intValue() == 1
                 && catalog.path("skills").isObject());
-            // Retain the original catalogue's attribution for existing deployment receipts.
-            // A new release must supply the complete extension, never arbitrary extra files.
+            // The package may also describe Studio skills. Never load, approve or execute those files.
             var supported = new java.util.TreeMap<>(BASE);
-            for (var extension : EXTENSIONS) {
-                if (catalog.path("skills").size() <= supported.size()) break;
-                supported.putAll(extension);
-            }
-            require(catalog.path("skills").size() == supported.size());
             List<Method> methods = new ArrayList<>();
             for (String name : supported.keySet()) {
                 Target target = supported.get(name);
@@ -115,10 +70,9 @@ public final class ProdusSkillPackage {
                 String digest = entry.path("sha256").textValue();
                 require(entry.isObject() && entry.size() == 4 && (name + "/SKILL.md").equals(entry.path("path").textValue())
                     && version != null && version.matches("[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}")
-                    && proposed.isObject() && (target.kind().equals("TASK")
-                        ? proposed.size() == 2 && target.code().equals(proposed.path("task").textValue())
-                            && target.scope().equals(proposed.path("scope").textValue())
-                        : proposed.size() == 1 && target.code().equals(proposed.path("sourcePhase").textValue())));
+                    && proposed.isObject() && proposed.size() == 2
+                    && target.code().equals(proposed.path("task").textValue())
+                    && target.scope().equals(proposed.path("scope").textValue()));
                 // Paths are constructed from the allowlist, never resolved from the supplied catalogue.
                 Path folder = root.resolve(name);
                 require(Files.isDirectory(folder, LinkOption.NOFOLLOW_LINKS));

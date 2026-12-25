@@ -378,6 +378,10 @@ public class AIWorkspaceInstallationService {
 
     private void authorizeConfiguration(PlatformConsumerEntity consumer, ValidatedInput input, String operationKey) {
         connectionProfileRegistry.requireCustomer(input.profileCode(), consumer.getCustomerId());
+        if (AIWorkspaceConnectionProfileRegistry.SPECIALISTS.equals(input.profileCode())) {
+            connectionProfileRegistry.requireSpecialistBinding(consumer.getCustomerId(), consumer.getConsumerId(),
+                consumer.getBoundReleaseId(), input.origins());
+        }
         authorizeConfiguration(input, (operation, settings) ->
             offerBoundary.requireConsumer(consumer, operation, operationKey, settings));
     }
@@ -597,6 +601,12 @@ public class AIWorkspaceInstallationService {
         configurationValidator.validatePublicConfiguration(safeConnection);
         connectionProfileRegistry.resolve(
             normalizedProfileCode, normalizedProfileVersion, mode, safeConnection);
+        // The host authenticates before bootstrap. No Platform token broker or public Runtime endpoint.
+        if (AIWorkspaceConnectionProfileRegistry.SPECIALISTS.equals(normalizedProfileCode)
+            && (delivery != AIWorkspaceDeliveryMode.EMBEDDED || policy != AIWorkspaceInteractionPolicy.PUBLIC
+                || !AIWorkspaceExperiencePackRegistry.GENERIC_CODE.equals(normalizedPackCode))) {
+            throw new ResponseStatusException(BAD_REQUEST, "Specialist chat requires a generic embed on the signed-in site.");
+        }
         String normalizedAuthProfileCode = authProfileCode == null || authProfileCode.isBlank()
             ? AIWorkspaceAuthenticationProfileRegistry.NONE
             : required(authProfileCode, "authProfileCode", 96);

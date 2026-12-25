@@ -37,10 +37,21 @@ public class ExternalWorkerPublication {
         var compiler = new WorkflowAssistanceCompiler(mapper);
         compiler.validateConfiguration(behavior);
         compiler.verifyCompiled(bundle, config.path("contentHash").asText());
-        var worker = config.path("worker");
+        if (!ExternalWorkerBinding.enabled(behavior) || !"BUSINESS_CHAT".equals(bundle.path("entryPoint").textValue())
+            || !ExternalWorkerBinding.allPins(behavior, actions).equals(bundle.path(ExternalWorkerBinding.PINS))) throw drift();
+        var compiled = new HashMap<String, JsonNode>();
+        for (var member : bundle.path("profiles")) if (ExternalWorkerBinding.external(member))
+            compiled.put(member.path("id").asText(), member.path("external"));
+        for (var profile : ExternalWorkerBinding.profiles(behavior)) {
+            var worker = profile.path("external");
+            if (!worker.equals(compiled.remove(profile.path("id").asText()))) throw drift();
+            requireConnection(deployment, worker, actions, applyTarget);
+        }
+        if (!compiled.isEmpty()) throw drift();
+    }
+
+    private void requireConnection(DeploymentEntity deployment, JsonNode worker, JsonNode actions, String applyTarget) {
         var pins = ExternalWorkerBinding.pins(worker, actions);
-        if (!ExternalWorkerBinding.ENTRY_POINT.equals(bundle.path("entryPoint").textValue())
-            || !worker.equals(bundle.path("worker")) || !pins.equals(bundle.path(ExternalWorkerBinding.PINS))) throw drift();
         var first = pins.path(worker.path("startAction").textValue());
         String id = first.path("connectionId").textValue();
         var row = connections.findById(id).orElseThrow(ExternalWorkerPublication::drift);

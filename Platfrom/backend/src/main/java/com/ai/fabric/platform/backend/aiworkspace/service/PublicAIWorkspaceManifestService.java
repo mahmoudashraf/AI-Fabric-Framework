@@ -101,6 +101,10 @@ public class PublicAIWorkspaceManifestService {
         var profile = connectionProfileRegistry.resolve(
             installation.getConnectionProfileCode(), installation.getConnectionProfileVersion(),
             installation.getConnectionMode(), connectionConfiguration);
+        if (AIWorkspaceConnectionProfileRegistry.SPECIALISTS.equals(profile.code())) {
+            connectionProfileRegistry.requireSpecialistBinding(installation.getCustomerId(), consumer.getConsumerId(),
+                assignment.release().getId(), List.of(origin));
+        }
         AIWorkspaceInteractionPolicy interactionPolicy = effectiveInteractionPolicy(installation);
         var authenticationProfile = authenticationProfileRegistry.resolve(
             installation.getAuthProfileCode(), installation.getAuthProfileVersion(), interactionPolicy,

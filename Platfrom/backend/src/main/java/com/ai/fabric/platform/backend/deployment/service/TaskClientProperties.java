@@ -117,7 +117,8 @@ public record TaskClientProperties(List<Binding> bindings) {
             throw new RailwayProvisioningConfigurationException("TASK_CLIENT_APPROVAL_MISMATCH");
         }
         var binding = matches.getFirst();
-        if (binding.subject().equals(behavior.at("/workflowAssistance/worker/applicationSubject").textValue())) {
+        if (com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.profiles(behavior).stream()
+            .anyMatch(p -> binding.subject().equals(p.at("/external/applicationSubject").textValue()))) {
             throw new RailwayProvisioningConfigurationException("TASK_CLIENT_WORKER_SUBJECT_REUSED");
         }
         for (String code : binding.codes()) {

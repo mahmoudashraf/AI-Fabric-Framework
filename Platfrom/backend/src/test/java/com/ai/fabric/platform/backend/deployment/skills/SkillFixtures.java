@@ -11,7 +11,7 @@ import java.util.List;
 public final class SkillFixtures {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final List<String> NAMES = List.of(
-        "market-fit-assessment", "performance-review", "reliability-review", "remediation-planning");
+        "market-fit-assessment", "remediation-planning");
 
     private SkillFixtures() {}
 
@@ -35,46 +35,22 @@ public final class SkillFixtures {
             switch (name) {
                 case "market-fit-assessment" -> binding.put("task", "journey-interpret").put("scope", "buyer-demand");
                 case "remediation-planning" -> binding.put("task", "journey-plan").put("scope", "accepted-findings");
-                case "performance-review" -> binding.put("sourcePhase", "PERFORMANCE");
-                case "reliability-review" -> binding.put("sourcePhase", "RELIABILITY");
-                case "architecture-review" -> binding.put("sourcePhase", "ARCHITECTURE");
-                case "maintainability-review" -> binding.put("sourcePhase", "MAINTAINABILITY");
-                case "devops-review" -> binding.put("sourcePhase", "DEVOPS");
-                case "control-evidence" -> binding.put("sourcePhase", "CONTROLS");
-                case "sql-query-review" -> binding.put("sourcePhase", "SQL_QUERIES");
-                case "request-latency-review" -> binding.put("sourcePhase", "REQUEST_LATENCY");
-                case "code-size-review" -> binding.put("sourcePhase", "CODE_SIZE");
-                case "frontend-weight-review" -> binding.put("sourcePhase", "FRONTEND_WEIGHT");
-                case "delivery-pipeline-review" -> binding.put("sourcePhase", "DELIVERY_PIPELINE");
-                case "live-functions-review" -> binding.put("sourcePhase", "LIVE_FUNCTIONS");
-                case "feature-gaps-review" -> binding.put("sourcePhase", "FEATURE_GAPS");
-                case "api-contracts-review" -> binding.put("sourcePhase", "API_CONTRACTS");
-                case "critical-flow-review" -> binding.put("sourcePhase", "CRITICAL_FLOW");
-                case "data-integrity-review" -> binding.put("sourcePhase", "DATA_INTEGRITY");
-                case "business-rules-review" -> binding.put("sourcePhase", "BUSINESS_RULES");
-                case "test-gaps-review" -> binding.put("sourcePhase", "TEST_GAPS");
-                case "ai-code-cleanup-review" -> binding.put("sourcePhase", "AI_CODE_CLEANUP");
-                case "error-recovery-review" -> binding.put("sourcePhase", "ERROR_RECOVERY");
-                case "observability-review" -> binding.put("sourcePhase", "OBSERVABILITY");
-                case "env-config-review" -> binding.put("sourcePhase", "ENV_CONFIG");
-                case "integrations-review" -> binding.put("sourcePhase", "INTEGRATIONS");
-                case "ai-quality-review" -> binding.put("sourcePhase", "AI_QUALITY");
-                case "payments-review" -> binding.put("sourcePhase", "PAYMENTS");
-                case "resource-cost-review" -> binding.put("sourcePhase", "RESOURCE_COST");
+                default -> binding.put("sourcePhase", "APP_OWNED");
             }
         }
         Files.writeString(root.resolve("catalog.json"), catalog.toString());
         return new SkillPackageProperties.Review(root, "a".repeat(40), ProdusSkillPackage.digest(catalog.toString()),
-            "ProdUS", "Fixture", "reviewer", "synthetic only", customer, tenant, additions.isEmpty() ? NAMES : additions);
+            "ProdUS", "Fixture", "reviewer", "synthetic only", customer, tenant, NAMES);
     }
 
     public static ObjectNode behavior(SkillPackageProperties.Review review, boolean worker) throws IOException {
         var behavior = MAPPER.createObjectNode().put("type", "CONVERSATIONAL");
         behavior.set("managedTasks", MAPPER.readTree(Path.of("../../infra/qualification/produs-journey/managed-tasks.v1.json").toFile()));
-        if (worker) behavior.putObject("workflowAssistance").put("enabled", true).put("entryPoint", "EXTERNAL_WORKER");
+        if (worker) behavior.putObject("workflowAssistance").put("enabled", true).put("entryPoint", "BUSINESS_CHAT")
+            .putArray("profiles").addObject().put("id", "repository-review").put("execution", "EXTERNAL");
         var pins = behavior.putArray(SkillBindings.FIELD);
         for (var method : ProdusSkillPackage.read(review.sourceDirectory(), review.catalogDigest())) {
-            if (worker || method.pin().task()) pins.add(method.pin().json());
+            pins.add(method.pin().json());
         }
         return behavior;
     }

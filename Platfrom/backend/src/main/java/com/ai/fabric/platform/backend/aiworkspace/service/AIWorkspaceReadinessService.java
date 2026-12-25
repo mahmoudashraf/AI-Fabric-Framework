@@ -161,6 +161,15 @@ public class AIWorkspaceReadinessService {
         }
 
         if (assignment != null) {
+            if (AIWorkspaceConnectionProfileRegistry.SPECIALISTS.equals(installation.getConnectionProfileCode())) {
+                try {
+                    connectionProfileRegistry.requireSpecialistBinding(installation.getCustomerId(),
+                        assignment.consumer().getConsumerId(), assignment.release().getId(), origins);
+                    passed(checks, "SPECIALIST_SITE", "Private site, consumer and release match.");
+                } catch (RuntimeException mismatch) {
+                    blocked(checks, "SPECIALIST_SITE", "The approved private site or release no longer matches.");
+                }
+            }
             validateEndpoint(assignment.runtimeBaseUrl(), checks);
             validateMode(installation.getConnectionMode(), assignment, origins, checks);
             if (interactionPolicy.requiresAuthenticationProfile()) {

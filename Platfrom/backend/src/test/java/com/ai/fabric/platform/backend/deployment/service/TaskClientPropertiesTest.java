@@ -57,8 +57,8 @@ class TaskClientPropertiesTest {
         var authored = ManagedTaskFixtures.behavior(mapper);
         authored.withArray("/managedTasks/tasks").add(((ObjectNode) authored.at("/managedTasks/tasks/0")).deepCopy().put("code", "plan"));
         behavior = new ManagedTaskCompiler(mapper).compileBehavior(authored, null);
-        behavior.putObject("workflowAssistance").put("enabled", true).put("entryPoint", "EXTERNAL_WORKER")
-            .putObject("worker").put("applicationSubject", "app:worker");
+        behavior.putObject("workflowAssistance").put("enabled", true).put("entryPoint", "BUSINESS_CHAT")
+            .putArray("profiles").addObject().put("id", "repository-review").put("execution", "EXTERNAL").putObject("external").put("applicationSubject", "app:worker");
         binding = approval(List.of("plan", "assess-request"), API, SIGNING);
     }
 
@@ -134,9 +134,9 @@ class TaskClientPropertiesTest {
             assertThatThrownBy(() -> select(binding)).hasMessageContaining("INLINE_SCOPE");
             task.remove(field);
         }
-        behavior.withObject("/workflowAssistance/worker").put("applicationSubject", "app:tasks");
+        behavior.withObject("/workflowAssistance/profiles/0/external").put("applicationSubject", "app:tasks");
         assertThatThrownBy(() -> select(binding)).hasMessageContaining("SUBJECT_REUSED");
-        behavior.withObject("/workflowAssistance/worker").put("applicationSubject", "app:worker");
+        behavior.withObject("/workflowAssistance/profiles/0/external").put("applicationSubject", "app:worker");
         ((ObjectNode) behavior.at("/managedTasks/compiled/tasks/0")).withArray("requiredScopes").add("action:extra");
         assertThatThrownBy(() -> select(binding)).hasMessageContaining("INLINE_SCOPE");
         verifyNoInteractions(repository);

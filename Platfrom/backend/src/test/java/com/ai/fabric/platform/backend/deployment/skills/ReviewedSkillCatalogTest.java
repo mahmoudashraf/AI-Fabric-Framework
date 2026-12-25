@@ -14,8 +14,6 @@ import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -49,10 +47,10 @@ class ReviewedSkillCatalogTest {
 
     @Test void noImplicitPublicationAndNoCrossOwnerOrRevokedAccess() {
         assertThat(catalog().options("d")).isEmpty();
-        assertThat(catalog.options("d")).hasSize(4);
+        assertThat(catalog.options("d")).hasSize(2);
         for (var option : catalog.options("d")) {
             assertThat(option.path("sizeBytes").asInt()).isPositive();
-            assertThat(option.path("inputScope").asText()).isIn("buyer-demand", "accepted-findings", "SOURCE");
+            assertThat(option.path("inputScope").asText()).isIn("buyer-demand", "accepted-findings");
             assertThat(option.path("requiredCapabilities")).hasSize(1);
         }
         assertThat(catalog.options("d").toString()).doesNotContain("TEST-METHOD", "reviewer", "sourceDirectory");
@@ -66,6 +64,15 @@ class ReviewedSkillCatalogTest {
         deployment.setTenantId("tenant");
         when(access.requireDeploymentAdminAccess(deployment)).thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN));
         assertThatThrownBy(() -> catalog.resolve("d", behavior)).isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test void retiredWorkerBindingsAreVisibleOnlyToHistoricalComparison() {
+        var old = behavior.deepCopy();
+        old.withArray("skillBindings").addObject().put("targetKind", "WORKER_PHASE").put("name", "NOT_FOR_DISPLAY");
+        assertThat(SkillBindings.summary(old)).contains("Retired").doesNotContain("NOT_FOR_DISPLAY");
+        assertThat(SkillBindings.comparison(old)).isNotEqualTo(SkillBindings.comparison(behavior));
+        assertThatThrownBy(() -> SkillBindings.validateDraft(old)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> catalog.resolve("d", old)).isInstanceOf(ResponseStatusException.class);
     }
 
     @Test void changedMissingUnapprovedAndExtraFilesCannotEnterTheCatalogue() throws Exception {
@@ -87,7 +94,7 @@ class ReviewedSkillCatalogTest {
         var file = review.sourceDirectory().resolve("catalog.json");
         var contents = Files.readString(file);
         for (String candidate : List.of(contents.replace("market-fit-assessment/SKILL.md", "../SKILL.md"),
-            contents.replace("performance-review/SKILL.md", "reliability-review/SKILL.md"),
+            contents.replace("remediation-planning/SKILL.md", "market-fit-assessment/SKILL.md"),
             contents.replace("\"formatVersion\":1", "\"formatVersion\":1,\"formatVersion\":1"),
             contents.replace("\"status\":", "\"scripts\":[],\"status\":"))) {
             Files.writeString(file, candidate);
@@ -96,73 +103,18 @@ class ReviewedSkillCatalogTest {
         }
     }
 
-    @Test void engineeringRequiresEveryNewApprovalWithoutRewritingTheOriginalReceipt() throws Exception {
-        var additions = List.of("architecture-review", "maintainability-review", "devops-review", "control-evidence");
-        var more = SkillFixtures.review(temp.resolve("expanded"), "owner", "tenant", "0.1.0", additions);
-        var both = catalog(review, more);
-        var original = SkillFixtures.behavior(review, true);
-        var prior = catalog.resolve("d", original).receipt(original);
-        both.verifyRelease(deployment, original, prior);
-        var all = SkillFixtures.behavior(more, true);
-        var receipt = both.resolve("d", all).receipt(all);
-        assertThat(receipt.path("workerMethods")).hasSize(6);
-        assertThat(receipt.path("workerMethodMapDigest")).isNotEqualTo(prior.path("workerMethodMapDigest"));
-        assertThat(receipt.at("/workerMethods/0/target").asText()).isEqualTo("ARCHITECTURE");
-        both.verifyRelease(deployment, all, receipt);
-        assertThatThrownBy(() -> catalog.resolve("d", all)).hasMessageContaining("not approved");
-        assertThatThrownBy(() -> both.verifyRelease(deployment, all, prior)).isInstanceOf(ResponseStatusException.class);
-        ((ObjectNode) all.withArray(SkillBindings.FIELD).get(0)).put("target", "OTHER");
-        assertThatThrownBy(() -> both.resolve("d", all)).hasMessageContaining("all six");
-        all.withArray(SkillBindings.FIELD).remove(0);
-        assertThatThrownBy(() -> both.resolve("d", all)).hasMessageContaining("all six");
-        var partial = SkillFixtures.review(temp.resolve("partial"), "owner", "tenant", "0.1.0", additions.subList(0, 1));
-        assertThat(catalog(partial).options("d")).isEmpty();
-    }
-
-    @ParameterizedTest
-    @ValueSource(ints = {11, 26})
-    void largerMapsAreOptInAndExistingGrantsKeepTheirOwnDigest(int size) throws Exception {
-        var names = new java.util.ArrayList<>(List.of("architecture-review", "maintainability-review",
-            "devops-review", "control-evidence"));
-        var improvements = List.of("sql-query-review", "request-latency-review", "code-size-review",
-            "frontend-weight-review", "delivery-pipeline-review");
-        var product = List.of("live-functions-review", "feature-gaps-review", "api-contracts-review",
-            "critical-flow-review", "data-integrity-review", "business-rules-review", "test-gaps-review",
-            "ai-code-cleanup-review", "error-recovery-review", "observability-review", "env-config-review",
-            "integrations-review", "ai-quality-review", "payments-review", "resource-cost-review");
-        if (size == 26) names.addAll(improvements);
-        var additions = size == 26 ? product : improvements;
-        var existing = SkillFixtures.review(temp.resolve("existing"), "owner", "tenant", "0.1.0", names);
-        var previous = catalog(review, existing);
-        var original = SkillFixtures.behavior(existing, true);
-        var prior = previous.resolve("d", original).receipt(original);
-        names.addAll(additions);
-        var extended = SkillFixtures.review(temp.resolve("extended"), "owner", "tenant", "0.1.0", names);
-        // Only the additional approvals come from the new package.
-        var extra = new SkillPackageProperties.Review(extended.sourceDirectory(), extended.revision(),
-            extended.catalogDigest(), extended.publisher(), extended.license(), extended.approvedBy(),
-            extended.evaluation(), extended.customerId(), extended.tenantId(), additions);
-        var all = catalog(review, existing, extra);
-        all.verifyRelease(deployment, original, prior);
-        assertThat(all.resolve("d", original).receipt(original)).isEqualTo(prior);
-        var candidate = SkillFixtures.behavior(extended, true);
-        assertThatThrownBy(() -> previous.resolve("d", candidate)).hasMessageContaining("not approved");
-        var receipt = all.resolve("d", candidate).receipt(candidate);
-        assertThat(receipt.path("workerMethods")).hasSize(size);
-        assertThat(receipt.path("workerMethodMapDigest")).isNotEqualTo(prior.path("workerMethodMapDigest"));
-        all.verifyRelease(deployment, candidate, receipt);
-        assertThatThrownBy(() -> all.verifyRelease(deployment, candidate, prior)).isInstanceOf(ResponseStatusException.class);
-        assertThatThrownBy(() -> all.verifyRelease(deployment, original, receipt)).isInstanceOf(ResponseStatusException.class);
-        var pins = candidate.path(SkillBindings.FIELD);
-        for (int i = 0; i < pins.size(); i++) {
-            if (!"WORKER_PHASE".equals(pins.get(i).path("targetKind").asText())) continue;
-            var partial = candidate.deepCopy();
-            partial.withArray(SkillBindings.FIELD).remove(i);
-            assertThatThrownBy(() -> all.resolve("d", partial)).hasMessageContaining("all 26");
-        }
-        var incomplete = SkillFixtures.review(temp.resolve("incomplete"), "owner", "tenant", "0.1.0",
-            names.subList(0, names.size() - 1));
-        assertThat(catalog(incomplete).options("d")).isEmpty();
+    @Test void studioMethodsAreNeverLoadedEvenAlongsideApprovedTaskPackages() throws Exception {
+        var mixed = SkillFixtures.review(temp.resolve("mixed"), "owner", "tenant", "0.1.0", List.of("app-owned"));
+        Files.delete(mixed.sourceDirectory().resolve("app-owned/SKILL.md"));
+        var available = catalog(mixed);
+        assertThat(available.options("d")).hasSize(2).allMatch(x -> x.path("targetKind").asText().equals("TASK"));
+        var receipt = available.resolve("d", behavior).receipt(behavior);
+        assertThat(receipt.has("workerMethods") || receipt.has("workerMethodMapDigest")).isFalse();
+        var legacy = behavior.deepCopy();
+        ((ObjectNode)legacy.withArray("skillBindings").get(0)).put("targetKind", "WORKER_PHASE");
+        assertThatThrownBy(() -> available.resolve("d", legacy)).hasMessageContaining("Only managed tasks");
+        assertThatThrownBy(() -> SkillBindings.validateDraft(behavior.deepCopy().put("workerMethodMapDigest", "stale")))
+            .isInstanceOf(ResponseStatusException.class);
     }
 
     @Test void pinsCannotOverrideTheExecutorOrTheJourneyContract() {
@@ -183,7 +135,7 @@ class ReviewedSkillCatalogTest {
         var pins = behavior.withArray(SkillBindings.FIELD);
         var first = (ObjectNode) pins.get(0);
         pins.add(first.deepCopy());
-        assertThatThrownBy(() -> catalog.resolve("d", behavior)).hasMessageContaining("unique");
+        assertThatThrownBy(() -> catalog.resolve("d", behavior)).hasMessageContaining("at most one");
         pins.remove(2);
         first.put("text", "client override");
         assertThatThrownBy(() -> catalog.resolve("d", behavior)).hasMessageContaining("accept only");
@@ -210,27 +162,21 @@ class ReviewedSkillCatalogTest {
         assertThatThrownBy(() -> catalog.verifyRelease(deployment, compiled, receipt)).isInstanceOf(ResponseStatusException.class);
     }
 
-    @Test void exactVersionUpgradeAndWorkerRollbackNeverConsultTheLatestPin() throws Exception {
+    @Test void exactVersionUpgradeAndTaskRollbackNeverConsultTheLatestPin() throws Exception {
         var next = SkillFixtures.review(temp.resolve("two"), "owner", "tenant", "0.2.0");
         var both = catalog(review, next);
         var original = SkillFixtures.behavior(review, true);
         var upgraded = SkillFixtures.behavior(next, true);
         for (var item : List.of(original, upgraded)) {
-            var pins = item.withArray(SkillBindings.FIELD);
-            for (int i = pins.size() - 1; i >= 0; i--) {
-                if ("TASK".equals(pins.get(i).path("targetKind").asText())) pins.remove(i);
-            }
             item.withObject("/workflowAssistance").put("contentHash", "same-workflow");
         }
         var before = both.resolve("d", original).receipt(original);
         var after = both.resolve("d", upgraded).receipt(upgraded);
-        assertThat(before.path("workerMethodMapDigest")).isNotEqualTo(after.path("workerMethodMapDigest"));
+        assertThat(before.required("bindings")).isNotEqualTo(after.required("bindings"));
         assertThat(SkillBindings.summary(original)).isNotEqualTo(SkillBindings.summary(upgraded));
         assertThatThrownBy(() -> both.verifyRelease(deployment, original, after)).isInstanceOf(ResponseStatusException.class);
         both.verifyRelease(deployment, upgraded, after);
         both.verifyRelease(deployment, original, before);
         assertThatThrownBy(() -> catalog(next).verifyRelease(deployment, original, before)).isInstanceOf(ResponseStatusException.class);
-        original.withArray(SkillBindings.FIELD).remove(1);
-        assertThatThrownBy(() -> both.resolve("d", original)).hasMessageContaining("both PERFORMANCE");
     }
 }

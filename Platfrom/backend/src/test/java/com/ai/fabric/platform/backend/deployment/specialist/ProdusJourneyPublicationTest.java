@@ -66,7 +66,7 @@ class ProdusJourneyPublicationTest {
         draft.setActionsConfigJson(actions.toString());
         draft.setEntityConfigJson("{\"ai-config\":{\"vector-dimensions\":512},\"ai-entities\":{}}");
         draft.setRoutingConfigJson("{}");
-        draft.setProviderConfigJson("{}");
+        draft.setProviderConfigJson("{\"conversationalAutonomy\":{\"enabled\":true,\"maxElapsedSeconds\":600}}");
         draft.setSecurityConfigJson("{}");
         draft.setPromptConfigJson("{}");
         draft.setKnowledgeSourceConfigJson("{}");
@@ -93,7 +93,7 @@ class ProdusJourneyPublicationTest {
         var discoveries = mock(McpDiscoverySnapshotRepository.class);
         when(discoveries.findById("snapshot")).thenReturn(Optional.of(snapshot));
 
-        var worker = config.path("worker");
+        var worker = config.at("/profiles/1/external");
         var authority = mock(SpecialistAssistanceAuthorityService.class);
         when(authority.resolveTasks(eq(deployment.getId()), any(), any())).thenReturn(new SpecialistAssistanceCompiler.Authority(
             Map.of(worker.get("statusAction").asText(), Set.of("review:read")), Set.of(),
@@ -161,7 +161,7 @@ class ProdusJourneyPublicationTest {
         var workflow = published.get("workflowAssistance");
         assertThat(workflow).isEqualTo(mapper.readTree(before.behaviorConfigJson()).get("workflowAssistance"));
         assertThat(workflow.at("/compiled/workerActionPins")).hasSize(4);
-        assertThat(workflow.at("/compiled/profiles/0/allowedActions")).hasSize(5);
+        assertThat(workflow.at("/compiled/profiles/1/allowedActions")).hasSize(5);
         assertThat(workflow.at("/compiled/taskBindings")).isEmpty();
         var tasks = published.at("/managedTasks/compiled");
         assertThat(tasks.path("tasks")).hasSize(4);
@@ -170,9 +170,9 @@ class ProdusJourneyPublicationTest {
         }
         var requirements = catalog.releaseRequirements(published);
         assertThat(requirements.capabilityManifestRequired()).isTrue();
-        assertThat(requirements.capabilities()).contains("managed-intelligence-tasks", "external-worker-runs-v1",
+        assertThat(requirements.capabilities()).contains("managed-intelligence-tasks", "external-worker-runs-v1", "external-specialists-v2",
             "mcp-live-progress-v1", "deployment-local-provider-budget-task-pool-v1", WorkflowAssistanceCompiler.GOAL_CAPABILITY)
-            .doesNotContain(ManagedTaskCompiler.EXTENDED_CAPABILITY, WorkflowAssistanceCompiler.TEAM_CAPABILITY);
+            .contains(WorkflowAssistanceCompiler.TEAM_CAPABILITY).doesNotContain(ManagedTaskCompiler.EXTENDED_CAPABILITY);
         assertThat(requirements.endpointClasses()).contains("managed-task-execute", "external-worker-control")
             .doesNotContain("managed-task-decision");
         assertThat(requirements.migrationIds()).contains("external-worker-runs-v31", "provider-budget-task-pool-v1");
@@ -180,9 +180,30 @@ class ProdusJourneyPublicationTest {
         export(mixed, "publication.json");
     }
 
+    @Test void conversationSpecialistNeedsNoWorkerCommandsOrTaskChanges() throws Exception {
+        var before = mapper.readTree(publish(behavior).behaviorConfigJson());
+        var candidate = behavior.deepCopy();
+        var profiles = candidate.withArray("/workflowAssistance/profiles");
+        ((ObjectNode) profiles.get(0)).withArray("delegatedProfiles").add("adviser");
+        var adviser = profiles.addObject().put("execution", "INTERNAL").put("id", "adviser")
+            .put("name", "Adviser").put("purpose", "Discuss the supplied question.")
+            .put("instructions", "Use only conversation context. Return your findings to the manager.");
+        adviser.putArray("readActions");
+        adviser.putArray("writeActions");
+        var mixed = publish(candidate);
+        var compiled = mapper.readTree(mixed.behaviorConfigJson());
+        assertThat(compiled.required("managedTasks")).isEqualTo(before.required("managedTasks"));
+        var members = compiled.at("/workflowAssistance/compiled/profiles");
+        assertThat(members.get(0).required("allowedActions")).isEmpty();
+        assertThat(members.get(2).required("allowedActions")).isEmpty();
+        assertThat(members.get(2).required("requiredScopes").toString()).isEqualTo("[\"specialist:workflow-adviser@1\"]");
+        assertThat(members.get(1)).isEqualTo(before.at("/workflowAssistance/compiled/profiles/1"));
+        export(mixed, "conversation.json");
+    }
+
     @Test
     @EnabledIfSystemProperty(named = "produs.skills", matches = ".+")
-    void approvedCatalogueChangesOnlyTheSelectedTasksAndPinsBothSourcePhases() throws Exception {
+    void approvedCatalogueChangesOnlyTasksAndExternalSpecialistsAreIndependent() throws Exception {
         var deployments = mock(DeploymentRepository.class);
         when(deployments.findById(deployment.getId())).thenReturn(Optional.of(deployment));
         var access = mock(DeploymentAccessService.class, RETURNS_DEEP_STUBS);
@@ -191,7 +212,7 @@ class ProdusJourneyPublicationTest {
             "dc9a331e8eb2d244d4e676f4cf0307244998f3bc", "0976d1024e6dc6bcc6433bc32dea886f529d2d051c4a566cbddce02ea2e381ce",
             "ProdUS", "Local fixture only", "synthetic-admin", "010.84 offline fixture",
             deployment.getCustomerId(), deployment.getTenantId(),
-            List.of("market-fit-assessment", "remediation-planning", "performance-review", "reliability-review"));
+            List.of("market-fit-assessment", "remediation-planning"));
         var skills = new ReviewedSkillCatalog(deployments, access, new SkillPackageProperties(List.of(review)));
         ReflectionTestUtils.setField(compiler, "skills", skills);
         var baseline = publish(behavior);
@@ -199,7 +220,7 @@ class ProdusJourneyPublicationTest {
         var candidate = behavior.deepCopy();
         var bindings = candidate.putArray(SkillBindings.FIELD);
         var options = skills.options(deployment.getId());
-        assertThat(options).hasSize(4);
+        assertThat(options).hasSize(2);
         for (var option : options) {
             ObjectNode pin = option.deepCopy();
             bindings.add(pin.retain("targetKind", "target", "name", "version", "digest"));
@@ -213,9 +234,10 @@ class ProdusJourneyPublicationTest {
         assertThat(compiled.at("/managedTasks/tasks")).isEqualTo(unbound.at("/managedTasks/tasks"));
         assertThat(compiled.at("/managedTasks/contentHash")).isNotEqualTo(unbound.at("/managedTasks/contentHash"));
         var receipt = mapper.readTree(reviewed.compositionProvenanceJson()).required(SkillBindings.RELEASE);
-        assertThat(receipt.required("workerMethodMapDigest")).isEqualTo(contract.at("/workerMap/digest"));
-        assertThat(receipt.required("bindings")).hasSize(4);
-        assertThat(receipt.required("workerMethods")).hasSize(2);
+        assertThat(receipt.required("bindings")).hasSize(2);
+        assertThat(receipt.has("workerMethods") || receipt.has("workerMethodMapDigest")).isFalse();
+        assertThat(compiled.at("/workflowAssistance/compiled/profiles/1/external"))
+            .isEqualTo(candidate.at("/workflowAssistance/profiles/1/external"));
         assertThat(selected.taskOverlays()).containsOnlyKeys("journey-interpret", "journey-plan");
         var expected = unbound.at("/managedTasks/compiled").deepCopy();
         for (var task : behavior.at("/managedTasks/tasks")) {
@@ -232,16 +254,11 @@ class ProdusJourneyPublicationTest {
             }
         }
         assertThat(compiled.at("/managedTasks/compiled")).isEqualTo(expected);
-        var workerOnly = candidate.deepCopy();
-        var phases = workerOnly.withArray(SkillBindings.FIELD);
-        for (int index = phases.size() - 1; index >= 0; index--) {
-            if ("TASK".equals(phases.get(index).path("targetKind").asText())) phases.remove(index);
-        }
-        var workerRelease = publish(workerOnly);
-        assertThat(workerRelease.configHash()).isNotEqualTo(baseline.configHash());
-        var phaseOnly = mapper.readTree(workerRelease.behaviorConfigJson());
-        assertThat(phaseOnly.get("managedTasks")).isEqualTo(unbound.get("managedTasks"));
-        assertThat(phaseOnly.get("workflowAssistance")).isEqualTo(unbound.get("workflowAssistance"));
+        var restricted = candidate.deepCopy();
+        restricted.withObject("/workflowAssistance/profiles/1/external").put("revision", 2);
+        var changed = mapper.readTree(publish(restricted).behaviorConfigJson());
+        assertThat(changed.get("managedTasks")).isEqualTo(compiled.get("managedTasks"));
+        assertThat(changed.at("/workflowAssistance/contentHash")).isNotEqualTo(compiled.at("/workflowAssistance/contentHash"));
         assertThat(publish(behavior).configHash()).isEqualTo(baseline.configHash());
         var revoked = new ReviewedSkillCatalog(deployments, access, new SkillPackageProperties(List.of()));
         assertThatThrownBy(() -> revoked.verifyRelease(deployment, compiled, receipt)).isInstanceOf(ResponseStatusException.class);

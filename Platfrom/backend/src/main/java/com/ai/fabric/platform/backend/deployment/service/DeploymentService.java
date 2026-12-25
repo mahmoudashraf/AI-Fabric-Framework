@@ -8,6 +8,7 @@ import com.ai.fabric.platform.backend.deployment.entity.DeploymentDraftEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
 import com.ai.fabric.platform.backend.deployment.skills.ReviewedSkillCatalog;
 import com.ai.fabric.platform.backend.deployment.skills.SkillBindings;
+import com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentPromptRevisionEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentReleaseEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity;
@@ -658,9 +659,17 @@ public class DeploymentService {
         if (SkillBindings.bound(draftBehavior) || SkillBindings.bound(publishedBehavior) || SkillBindings.bound(appliedBehavior)) {
             sections.add(sectionDiff("skills", "Reviewed skills",
                 SkillBindings.summary(draftBehavior), SkillBindings.summary(publishedBehavior), SkillBindings.summary(appliedBehavior),
-                SkillBindings.normalized(draftBehavior).toString(),
-                publishedBehavior == null ? null : SkillBindings.normalized(publishedBehavior).toString(),
-                appliedBehavior == null ? null : SkillBindings.normalized(appliedBehavior).toString()));
+                SkillBindings.comparison(draftBehavior), SkillBindings.comparison(publishedBehavior),
+                SkillBindings.comparison(appliedBehavior)));
+        }
+        var draftCapabilities = ExternalWorkerBinding.specialistSummary(draftBehavior);
+        var publishedCapabilities = ExternalWorkerBinding.specialistSummary(publishedBehavior);
+        var appliedCapabilities = ExternalWorkerBinding.specialistSummary(appliedBehavior);
+        if (java.util.stream.Stream.of(draftBehavior, publishedBehavior, appliedBehavior)
+            .anyMatch(config -> !ExternalWorkerBinding.profiles(config).isEmpty())) {
+            sections.add(sectionDiff("externalSpecialists", "External specialists",
+                draftCapabilities, publishedCapabilities, appliedCapabilities,
+                draftCapabilities, publishedCapabilities, appliedCapabilities));
         }
         long draftDriftCount = sections.stream()
             .filter(section -> !"ALIGNED".equals(section.driftState()))
@@ -1412,10 +1421,15 @@ public class DeploymentService {
             }
             JsonNode proposed = behaviorValidation.normalizedConfig();
             SkillBindings.validateDraft(proposed);
+            var previous = readJson(draft.getBehaviorConfigJson());
+            if (!ExternalWorkerBinding.profiles(previous).equals(ExternalWorkerBinding.profiles(proposed))
+                || ExternalWorkerBinding.enabled(previous) != ExternalWorkerBinding.enabled(proposed)) {
+                deploymentAccessService.requireDeploymentAdminAccess(deployment);
+            }
             if (SkillBindings.bound(proposed)) {
                 skills.resolve(deployment, proposed);
                 proposed = SkillBindings.authored(proposed);
-            } else if (SkillBindings.bound(readJson(draft.getBehaviorConfigJson()))) {
+            } else if (SkillBindings.bound(previous)) {
                 // Removing the last approved method also changes the executor's effective instructions.
                 deploymentAccessService.requireDeploymentAdminAccess(deployment);
             }
@@ -1586,8 +1600,7 @@ public class DeploymentService {
         version.setStatus("PUBLISHED");
         version.setConfigHash(compiled.configHash());
         version.setReindexRequired(reindexRequired);
-        version.setActionsConfigJson(com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.ENTRY_POINT.equals(
-            readJson(compiled.behaviorConfigJson()).at("/workflowAssistance/entryPoint").textValue())
+        version.setActionsConfigJson(!ExternalWorkerBinding.profiles(readJson(compiled.behaviorConfigJson())).isEmpty()
             ? readJson(compiled.manifestJson()).path("actionsConfig").toString() : draft.getActionsConfigJson());
         version.setEntityConfigJson(draft.getEntityConfigJson());
         version.setEntityConfigContractVersion(draft.getEntityConfigContractVersion());
@@ -2341,7 +2354,7 @@ public class DeploymentService {
         var prior = versionRepository.findById(current.getDeploymentVersionId())
             .orElseThrow(() -> new ResponseStatusException(CONFLICT, "ACTIVE_VERSION_NOT_FOUND"));
         var behavior = readJson(prior.getBehaviorConfigJson());
-        if (!com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(behavior)) return;
+        if (!DeploymentReleaseVerificationService.requiresWorkerDrain(behavior)) return;
         var context = deploymentTargetContexts.resolveOwnedRead(deployment.getId(), targetId, current.getId(),
             deployment.getCustomerId(), deployment.getTenantId());
         if (!deploymentReleaseVerificationService.workerDrained(context.deployment(), current, behavior))
@@ -3298,8 +3311,9 @@ public class DeploymentService {
     private boolean behaviorMatches(DeploymentDraftEntity draft, DeploymentVersionEntity version) {
         if (safeEquals(draft.getBehaviorConfigJson(), version.getBehaviorConfigJson())) return true;
         JsonNode authored = readJson(draft.getBehaviorConfigJson());
-        return SkillBindings.bound(authored) && SkillBindings.authored(authored).equals(
-            SkillBindings.authored(readJson(version.getBehaviorConfigJson())));
+        if (!SkillBindings.bound(authored) || SkillBindings.retired(authored)) return false;
+        JsonNode published = readJson(version.getBehaviorConfigJson());
+        return !SkillBindings.retired(published) && SkillBindings.authored(authored).equals(SkillBindings.authored(published));
     }
 
     private boolean safeEquals(String left, String right) {

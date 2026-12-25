@@ -607,7 +607,7 @@ public class DeploymentRuntimeAuthorityService {
         }
         // Shared with the authorized application, not random platform-only credentials.
         workerSigningPair(version, authority.getTargetProfileId(), currentSecrets != null).forEach((purpose, secret) ->
-            refs.put(purpose, new SecretRevision(secret.getName(), secret.getUpdatedAt().toString())));
+            refs.put(purpose, workerRevision(secret)));
         try {
             var security = mapper.readTree(version.getSecurityConfigJson());
             boolean bootstrap = ManagedDeploymentProfileCatalog.publicRuntimeBootstrapEnabled(security);
@@ -646,18 +646,34 @@ public class DeploymentRuntimeAuthorityService {
         return projection(snapshot, frozen);
     }
 
-    private Map<RuntimeAuthorityPurpose, PlatformSecretEntity> workerSigningPair(DeploymentVersionEntity version,
+    private Map<RuntimeAuthorityPurpose, Map<String, PlatformSecretEntity>> workerSigningPair(DeploymentVersionEntity version,
             String targetId, boolean fresh) {
         if (version.getBehaviorConfigJson() == null || version.getBehaviorConfigJson().isBlank()) return Map.of();
         var behavior = read(version.getBehaviorConfigJson(), JsonNode.class);
         if (!ExternalWorkerBinding.enabled(behavior)) return Map.of();
-        return ExternalWorkerSecrets.requirePair(version.getDeploymentId(), targetId, behavior.at("/workflowAssistance/worker"), name -> {
-            if (!fresh || workerReadback == null) return secrets.findById(name).orElse(null);
-            var secret = workerRow(PlatformSecretEntity.class, "select * from platform_secrets where name=?",
-                () -> secrets.findById(name).orElseThrow(), name);
-            secret.setSecretValue(secretValueConverter.convertToEntityAttribute(secret.getSecretValue()));
-            return secret;
-        });
+        var groups = new java.util.EnumMap<RuntimeAuthorityPurpose, Map<String, PlatformSecretEntity>>(RuntimeAuthorityPurpose.class);
+        var used = new java.util.HashSet<String>();
+        for (var profile : ExternalWorkerBinding.profiles(behavior)) {
+            var pair = ExternalWorkerSecrets.requirePair(version.getDeploymentId(), targetId, profile.path("external"), name -> {
+                if (!fresh || workerReadback == null) return secrets.findById(name).orElse(null);
+                var secret = workerRow(PlatformSecretEntity.class, "select * from platform_secrets where name=?",
+                    () -> secrets.findById(name).orElseThrow(), name);
+                secret.setSecretValue(secretValueConverter.convertToEntityAttribute(secret.getSecretValue()));
+                return secret;
+            });
+            pair.forEach((purpose, secret) -> {
+                if (!used.add(hash(secret.getSecretValue()))) throw conflict("Use independent signing keys per external specialist.");
+                groups.computeIfAbsent(purpose, ignored -> new java.util.TreeMap<>()).put(profile.path("id").asText(), secret);
+            });
+        }
+        return groups;
+    }
+
+    // Freeze all specialist revisions under the two existing authority purposes, never the secret material.
+    private SecretRevision workerRevision(Map<String, PlatformSecretEntity> secrets) {
+        var pins = new java.util.TreeMap<String, SecretRevision>();
+        secrets.forEach((id, value) -> pins.put(id, new SecretRevision(value.getName(), value.getUpdatedAt().toString())));
+        return new SecretRevision("external-specialists-v2", hash(write(pins)));
     }
 
     /** Only the provisioning path can materialize both signing keys, against the same frozen release. */
@@ -668,10 +684,14 @@ public class DeploymentRuntimeAuthorityService {
         var pair = workerSigningPair(version, frozen.targetProfileId(), true);
         if (pair.size() != 2) throw conflict("Worker credentials are not bound to this release.");
         pair.forEach((purpose, secret) -> {
-            var revision = new SecretRevision(secret.getName(), secret.getUpdatedAt().toString());
+            var revision = workerRevision(secret);
             if (!revision.equals(frozen.secrets().get(purpose))) throw conflict("Worker credentials changed. Reapply and verify.");
         });
-        pair.forEach((purpose, secret) -> runtime.accept(purpose.runtimeEnvironmentNames().getFirst(), secret.getSecretValue()));
+        pair.forEach((purpose, group) -> {
+            var values = new java.util.TreeMap<String, String>();
+            group.forEach((id, secret) -> values.put(id, secret.getSecretValue()));
+            runtime.accept(purpose.runtimeEnvironmentNames().getFirst(), write(values));
+        });
     }
 
     private PlatformSecretEntity checkedSecret(RuntimeAuthorityEntity authority, RuntimeAuthorityPurpose purpose,

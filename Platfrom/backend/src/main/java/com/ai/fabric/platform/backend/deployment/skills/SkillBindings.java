@@ -1,6 +1,5 @@
 package com.ai.fabric.platform.backend.deployment.skills;
 
-import com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding;
 import com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -46,43 +45,36 @@ public final class SkillBindings {
                 "Skill bindings accept only targetKind, target, name, version and digest.");
             Pin pin = new Pin(item.get("targetKind").textValue(), item.get("target").textValue(),
                 item.get("name").textValue(), item.get("version").textValue(), item.get("digest").textValue());
-            require((pin.task() || "WORKER_PHASE".equals(pin.targetKind())) && pin.digest().matches("[a-f0-9]{64}")
+            require(pin.task(), "Only managed tasks accept skill bindings. Configure an external specialist instead.");
+            require(pin.digest().matches("[a-f0-9]{64}")
                 && sorted.putIfAbsent(pin.targetKind() + ":" + pin.target(), pin) == null,
                 "Skill targets must be unique and use exact approved SHA-256 pins.");
-            if (pin.task()) {
-                JsonNode selected = null;
-                for (JsonNode task : behavior.at("/managedTasks/tasks")) {
-                    if (pin.target().equals(task.path("code").textValue())) {
-                        require(selected == null, "Skill target task is ambiguous.");
-                        selected = task;
-                    }
+            JsonNode selected = null;
+            for (JsonNode task : behavior.at("/managedTasks/tasks")) {
+                if (pin.target().equals(task.path("code").textValue())) {
+                    require(selected == null, "Skill target task is ambiguous.");
+                    selected = task;
                 }
-                require(ManagedTaskCompiler.enabled(behavior) && selected != null && !selected.has("specialistRef")
-                    && selected.path("instructions").isTextual() && "JSON".equals(selected.path("outputMode").textValue())
-                    && selected.path("inputSchema").isObject() && selected.path("outputSchema").isObject(),
-                    "A skill requires its enabled inline JSON task. Shared specialist overrides are not permitted.");
-                // Scope is supplied evidence only: even a READ or retrieval grant widens this contract.
-                for (String field : List.of("readActions", "writeActions", "vectorSpaces")) {
-                    require(!selected.has(field) || selected.path(field).isArray() && selected.path(field).isEmpty(),
-                        "The reviewed task cannot access actions or knowledge collections.");
-                }
-                require(ProdusSkillPackage.INPUT.equals(ProdusSkillPackage.schemaDigest(selected.get("inputSchema")))
-                    && ProdusSkillPackage.schemaDigest(selected.get("outputSchema")).equals(ProdusSkillPackage.OUTPUT.get(pin.target())),
-                    "The selected method requires the exact journey.v1 input and task-specific result schema.");
-            } else {
-                require(ExternalWorkerBinding.enabled(behavior), "A source phase skill requires an enabled external worker.");
             }
+            require(ManagedTaskCompiler.enabled(behavior) && selected != null && !selected.has("specialistRef")
+                && selected.path("instructions").isTextual() && "JSON".equals(selected.path("outputMode").textValue())
+                && selected.path("inputSchema").isObject() && selected.path("outputSchema").isObject(),
+                "A skill requires its enabled inline JSON task. Shared specialist overrides are not permitted.");
+            // Scope is supplied evidence only: even a READ or retrieval grant widens this contract.
+            for (String field : List.of("readActions", "writeActions", "vectorSpaces")) {
+                require(!selected.has(field) || selected.path(field).isArray() && selected.path(field).isEmpty(),
+                    "The reviewed task cannot access actions or knowledge collections.");
+            }
+            require(ProdusSkillPackage.INPUT.equals(ProdusSkillPackage.schemaDigest(selected.get("inputSchema")))
+                && ProdusSkillPackage.schemaDigest(selected.get("outputSchema")).equals(ProdusSkillPackage.OUTPUT.get(pin.target())),
+                "The selected method requires the exact journey.v1 input and task-specific result schema.");
         }
-        // ProdUS SOURCE grants pin one complete map. A partial map cannot be admitted by that worker.
-        var phases = sorted.values().stream().filter(pin -> !pin.task()).map(Pin::target).collect(Collectors.toSet());
-        require(ProdusSkillPackage.completeWorkerMap(phases),
-            "Select both PERFORMANCE and RELIABILITY, all six engineering methods, all eleven improvement methods, "
-                + "all 26 source methods, or no worker methods.");
         return List.copyOf(sorted.values());
     }
 
     public static void validateDraft(JsonNode behavior) {
-        require(!behavior.has(RELEASE) && !behavior.has("skillOptions") && !behavior.has("workerMethodMapDigest"),
+        require(!behavior.has("workerMethods") && !behavior.has("workerCapabilities") && !behavior.has("workerCapability")
+            && !behavior.has(RELEASE) && !behavior.has("skillOptions") && !behavior.has("workerMethodMapDigest"),
             "Skill approval and release metadata are server-owned.");
         if (pins(behavior).isEmpty()) return;
         for (String field : List.of("managedTasks", "workflowAssistance", "specialistAssistance")) {
@@ -107,29 +99,26 @@ public final class SkillBindings {
         return result;
     }
 
+    // Historical releases remain visible during transition, never valid inputs to a compiler.
+    public static boolean retired(JsonNode behavior) {
+        if (!bound(behavior)) return false;
+        for (var pin : behavior.path(FIELD)) {
+            if ("WORKER_PHASE".equals(pin.path("targetKind").textValue())) return true;
+        }
+        return false;
+    }
+
+    public static String comparison(JsonNode behavior) {
+        if (behavior == null) return null;
+        return retired(behavior) ? behavior.get(FIELD).toString() : normalized(behavior).toString();
+    }
+
     public static String summary(JsonNode behavior) {
         if (behavior == null) return null;
         if (!bound(behavior)) return "No skills";
+        if (retired(behavior)) return "Retired worker bindings (review required)";
         return pins(behavior).stream().map(pin -> pin.target() + ": " + pin.name() + "@" + pin.version()
             + " (" + pin.digest().substring(0, 12) + ")").collect(Collectors.joining(", "));
-    }
-
-    static ArrayNode workerMethods(JsonNode behavior) {
-        var methods = JsonNodeFactory.instance.arrayNode();
-        for (Pin pin : pins(behavior)) {
-            if (pin.task()) continue;
-            methods.addObject().put("target", pin.target()).put("name", pin.name())
-                .put("version", pin.version()).put("digest", pin.digest());
-        }
-        return methods;
-    }
-
-    public static String workerDigest(JsonNode behavior) {
-        // Cross-product wire identity: ASCII phase order and the final LF are significant.
-        String rows = pins(behavior).stream().filter(pin -> !pin.task())
-            .map(pin -> String.join(":", pin.target(), pin.name(), pin.version(), pin.digest()) + "\n")
-            .collect(Collectors.joining());
-        return rows.isEmpty() ? "" : ProdusSkillPackage.digest("produs.skills.v1\n" + rows);
     }
 
     static void require(boolean valid, String reason) {

@@ -411,9 +411,8 @@ public class RailwayProvisioningPlanService {
         boolean workflowsEnabled = com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.enabled(behaviorConfig);
         boolean worker = com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(behaviorConfig);
         if (worker && customerHosted) throw new IllegalStateException("External workers require managed target authority.");
-        // Environment updates are upserts: rolling back to an unbound worker must also clear the old map.
-        if (!customerHosted) runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKER_METHOD_MAP_DIGEST",
-            com.ai.fabric.platform.backend.deployment.skills.SkillBindings.workerDigest(behaviorConfig)));
+        // Environment updates are upserts. A retired worker map must not survive the move to specialists.
+        if (!customerHosted) runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKER_METHOD_MAP_DIGEST", ""));
         if (worker) {
             runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_ASYNC_REPOSITORY", "JDBC"));
             runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_ASYNC_INITIALIZE_SCHEMA", "false"));

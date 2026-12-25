@@ -6,7 +6,6 @@ import com.ai.fabric.platform.backend.deployment.service.DeploymentAccessService
 import com.ai.fabric.platform.backend.deployment.skills.ProdusSkillPackage.Method;
 import com.ai.fabric.platform.backend.deployment.skills.SkillBindings.Pin;
 import com.ai.fabric.platform.backend.deployment.skills.SkillPackageProperties.Review;
-import com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding;
 import com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistanceCompiler;
 import com.ai.fabric.platform.backend.deployment.tasks.ManagedTaskCompiler;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -80,8 +79,7 @@ public class ReviewedSkillCatalog {
                 ObjectNode option = method.pin().json().put("publisher", a.review().publisher())
                     .put("description", method.description()).put("inputScope", method.scope())
                     .put("sizeBytes", method.rendered().getBytes(StandardCharsets.UTF_8).length);
-                option.putArray("requiredCapabilities").add(method.pin().task()
-                    ? ManagedTaskCompiler.CAPABILITY : ExternalWorkerBinding.CAPABILITY);
+                option.putArray("requiredCapabilities").add(ManagedTaskCompiler.CAPABILITY);
                 options.add(option);
             });
         return options;
@@ -154,7 +152,7 @@ public class ReviewedSkillCatalog {
             var overlays = new HashMap<String, String>();
             for (Approved item : selected) {
                 var pin = item.method().pin();
-                if (pin.task()) overlays.put(pin.target(), "\n\n" + item.method().rendered());
+                overlays.put(pin.target(), "\n\n" + item.method().rendered());
             }
             return Map.copyOf(overlays);
         }
@@ -196,19 +194,12 @@ public class ReviewedSkillCatalog {
                 entry.put("scope", method.scope()).put("approval", "APPROVED").put("approvedBy", item.review().approvedBy())
                     .put("evaluation", item.review().evaluation()).put("renderedDigest", ProdusSkillPackage.digest(method.rendered()));
                 entry.putArray("references");
-                if (method.pin().task()) {
-                    entry.put("contract", "journey.v1").put("profile", "task-" + method.pin().target() + "@1")
-                        .put("inputSchemaDigest", ProdusSkillPackage.INPUT)
-                        .put("outputSchemaDigest", ProdusSkillPackage.OUTPUT.get(method.pin().target()));
-                    entry.putArray("requiredCapabilities").add(ManagedTaskCompiler.CAPABILITY);
-                } else {
-                    entry.put("contract", "SOURCE_REVIEW");
-                    entry.putArray("requiredCapabilities").add(ExternalWorkerBinding.CAPABILITY);
-                }
+                entry.put("contract", "journey.v1").put("profile", "task-" + method.pin().target() + "@1")
+                    .put("inputSchemaDigest", ProdusSkillPackage.INPUT)
+                    .put("outputSchemaDigest", ProdusSkillPackage.OUTPUT.get(method.pin().target()));
+                entry.putArray("requiredCapabilities").add(ManagedTaskCompiler.CAPABILITY);
             }
             receipt.set("bindings", bindings);
-            receipt.set("workerMethods", SkillBindings.workerMethods(compiled));
-            receipt.put("workerMethodMapDigest", SkillBindings.workerDigest(compiled));
             receipt.put("taskBundleHash", compiled.at("/managedTasks/contentHash").asText(""));
             receipt.put("workflowBundleHash", compiled.at("/workflowAssistance/contentHash").asText(""));
             return receipt;

@@ -24,6 +24,7 @@ class ProdusJourneyReadinessTest {
     @Test void requiresBothReadyEntriesAndTheCompleteMixedRuntimeContract() throws Exception {
         verify("publication.json", "overview.json");
         verify("reviewed.json", "reviewed-overview.json");
+        verify("conversation.json", "conversation-overview.json");
     }
 
     private void verify(String publication, String readback) throws Exception {
@@ -34,7 +35,8 @@ class ProdusJourneyReadinessTest {
         assertThat(runtime.required("aiFabricVersion")).isEqualTo(manifest.required("aiFabricFrameworkVersion"));
         var requirements = catalog.releaseRequirements(behavior);
         sources.requireSupports(runtime, requirements);
-        for (String capability : List.of("managed-intelligence-tasks", "external-worker-runs-v1",
+        for (String capability : List.of("managed-intelligence-tasks", "external-worker-runs-v1", "external-specialists-v2",
+            "mcp-live-progress-v1", "conversation-delegation-v1",
             "deployment-local-provider-budget-task-pool-v1")) {
             rejectWithout(runtime, requirements, "capabilities", capability);
         }
@@ -79,6 +81,7 @@ class ProdusJourneyReadinessTest {
         ObjectNode incomplete = runtime.deepCopy();
         var remaining = incomplete.putArray(field);
         for (var entry : runtime.required(field)) if (!value.equals(entry.asText())) remaining.add(entry);
+        assertThat(remaining.size()).as("Required %s: %s", field, value).isEqualTo(runtime.required(field).size() - 1);
         assertThatThrownBy(() -> sources.requireSupports(incomplete, requirements))
             .isInstanceOf(ResponseStatusException.class).hasMessageContaining(value);
     }

@@ -41,12 +41,8 @@ public final class WorkflowAssistanceCompiler {
         if (config.isMissingNode() || config.isNull()) return;
         require(config.isObject() && config.path("enabled").isBoolean(), "Workflow assistance needs an explicit enabled flag.");
         only(config, "enabled", "profiles", "taskBindings", "defaultProfileId", "policy", "goal", "compiled", "contentHash",
-            "entryPoint", "managerMode", "worker", "managedTeam");
-        if (ExternalWorkerBinding.ENTRY_POINT.equals(config.path("entryPoint").textValue())) {
-            ExternalWorkerBinding.validate(config);
-        } else {
-            require(!config.has("worker"), "A worker binding requires the external worker entry point.");
-        }
+            "entryPoint", "managerMode", "managedTeam");
+        ExternalWorkerBinding.validate(config);
         if (!enabled(behavior)) return;
         boolean managed = config.has("managedTeam");
         if (managed) {
@@ -54,7 +50,7 @@ public final class WorkflowAssistanceCompiler {
             only(options, "version", "continuityMinutes", "discovery", "workingMemory");
             number(options, "version", 1, 1);
             number(options, "continuityMinutes", 0, 60);
-            require(goalEnabled(behavior) && !ExternalWorkerBinding.enabled(behavior)
+            require(goalEnabled(behavior)
                 && "DELEGATE_ONLY".equals(config.path("managerMode").asText())
                 && options.path("workingMemory").isBoolean()
                 && List.of("AUTOMATIC", "FULL").contains(options.path("discovery").asText()),
@@ -66,7 +62,7 @@ public final class WorkflowAssistanceCompiler {
             require("DELEGATE_ONLY".equals(config.path("managerMode").asText()) && config.path("taskBindings").isArray()
                 && config.path("taskBindings").isEmpty(), "A conversation manager delegates only and cannot bind authoring tasks.");
             require(goalEnabled(behavior), "A conversation team requires autonomous execution.");
-        } else if (!ExternalWorkerBinding.enabled(behavior)) {
+        } else {
             require((managed || !config.has("managerMode")) && !config.has("entryPoint"), "Unknown workflow entry point.");
         }
         require("CONVERSATIONAL".equals(behavior.path("type").asText()), "Interactive workflow assistance requires Conversational behavior.");
@@ -95,7 +91,7 @@ public final class WorkflowAssistanceCompiler {
         require(profiles.isArray() && !profiles.isEmpty() && profiles.size() <= 9, "Configure between one and nine workflow profiles.");
         var ids = new LinkedHashSet<String>();
         for (var profile : profiles) {
-            only(profile, "id", "name", "purpose", "instructions", "readActions", "writeActions", "delegatedProfiles");
+            only(profile, "id", "name", "purpose", "instructions", "readActions", "writeActions", "delegatedProfiles", "execution", "external");
             var id = text(profile, "id", 48);
             require(id.matches("[a-z][a-z0-9]*(?:-[a-z0-9]+)*") && ids.add(id), "Workflow profile IDs must be unique lowercase identifiers.");
             text(profile, "name", 120); text(profile, "purpose", 500); text(profile, "instructions", 8000);
@@ -110,9 +106,14 @@ public final class WorkflowAssistanceCompiler {
             var rootReads = strings(profile.path("readActions")); var rootWrites = strings(profile.path("writeActions"));
             if (businessChat(behavior) || managed) {
                 boolean manager = profile.path("id").equals(config.path("defaultProfileId"));
+                // A signed assignment may delegate reasoning without granting any worker command.
+                boolean conversationOnly = businessChat(behavior) && ExternalWorkerBinding.enabled(behavior)
+                    && "INTERNAL".equals(profile.path("execution").textValue())
+                    && profile.path("readActions").isArray() && profile.path("writeActions").isArray();
                 require(manager ? delegates.size() == ids.size() - 1 && !delegates.isEmpty()
                     && rootReads.isEmpty() && rootWrites.isEmpty()
-                    : delegates.isEmpty() && (!rootReads.isEmpty() || !rootWrites.isEmpty()),
+                    : delegates.isEmpty() && (conversationOnly || ExternalWorkerBinding.external(profile)
+                        || !rootReads.isEmpty() || !rootWrites.isEmpty()),
                     "The manager delegates to every specialist. Only specialists can have direct tools.");
             }
             for (var target : delegates) {
@@ -156,18 +157,18 @@ public final class WorkflowAssistanceCompiler {
             bundle.put("managerMode", "DELEGATE_ONLY");
             bundle.set("managedTeam", config.path("managedTeam").deepCopy());
         }
-        if (external) {
-            bundle.put("entryPoint", ExternalWorkerBinding.ENTRY_POINT);
-            bundle.set("worker", config.path("worker").deepCopy());
-            bundle.set(ExternalWorkerBinding.PINS, ExternalWorkerBinding.pins(config.path("worker"), actionsConfig));
-        }
+        if (external) bundle.set(ExternalWorkerBinding.PINS, ExternalWorkerBinding.allPins(behavior, actionsConfig));
         if (businessChat(behavior)) {
             require(provider != null && provider.path("conversationalAutonomy").path("enabled").asBoolean(false),
                 "Enable autonomous conversations before publishing a conversation team.");
             var limits = provider.path("conversationalAutonomy");
             require(limits.path("defaultEnabled").asBoolean(true),
                 "Enable autonomous conversations by default before publishing a conversation team.");
-            var team = (ObjectNode) config;
+            // Provider limits govern execution, not the authored specialist draft.
+            // Keep the reviewed inputs intact for release comparison and re-publication.
+            var effective = external ? result.deepCopy() : result;
+            var team = (ObjectNode) effective.path(FIELD);
+            config = team;
             team.putObject("policy").put("maxActionSteps", limits.path("maxActionsPerSegment").asInt(8))
                 .put("maxWriteSteps", limits.path("maxWritesPerSegment").asInt(3))
                 .put("maxModelCalls", limits.path("maxModelCallsPerSegment").asInt(12))
@@ -178,7 +179,7 @@ public final class WorkflowAssistanceCompiler {
                 .put("maxConsecutiveNoProgress", limits.path("maxConsecutiveNoProgress").asInt(8))
                 .put("maxConsecutivePlannerFailures", limits.path("maxConsecutivePlannerFailures").asInt(4));
             bundle.put("entryPoint", "BUSINESS_CHAT").put("managerMode", "DELEGATE_ONLY");
-            validateConfiguration(result);
+            validateConfiguration(effective);
         }
         var policy = compiledPolicy(config);
         bundle.set("policy", policy); bundle.set("taskBindings", config.path("taskBindings").deepCopy());
@@ -205,9 +206,16 @@ public final class WorkflowAssistanceCompiler {
                 }
                 reads = List.copyOf(readCeiling); writes = List.copyOf(writeCeiling);
             }
+            boolean remote = ExternalWorkerBinding.external(profile);
+            if (remote) {
+                var connection = profile.path("external");
+                reads = List.of(connection.path("statusAction").textValue());
+                writes = List.of(connection.path("startAction").textValue(), connection.path("steerAction").textValue(),
+                    connection.path("cancelAction").textValue());
+            }
             require(authority.readActionScopes().keySet().containsAll(reads), "A workflow profile references an unconfigured READ action.");
             require(authority.writeActionScopes().keySet().containsAll(writes), "A workflow profile references an unconfigured WRITE action.");
-            if (external) {
+            if (remote) {
                 writes = new ArrayList<>(writes);
                 writes.add(ExternalWorkerBinding.PROPOSAL);
             }
@@ -249,8 +257,8 @@ public final class WorkflowAssistanceCompiler {
             var output = spec.putObject("output").put("mode", "DIRECT_PROJECTION").put("schemaRef", "workflow-result@1")
                 .put("directProjectorRef", PROJECTOR).put("conversationTextPointer", "/answer");
             output.putArray("finalValidatorRefs");
-            spec.putObject("conversation").put("binding", external ? "DISABLED" : "REQUIRED")
-                .put("recordValidatedTurns", false).put("interactionCapability", external ? "NON_INTERACTIVE" : "DIALOGUE_CAPABLE");
+            spec.putObject("conversation").put("binding", remote ? "DISABLED" : "REQUIRED")
+                .put("recordValidatedTurns", false).put("interactionCapability", remote ? "NON_INTERACTIVE" : "DIALOGUE_CAPABLE");
             spec.putObject("limits").put("maxDuration", "PT" + policy.path("deadlineSeconds").asInt() + "S")
                 .put("maxInputCharacters", 100000).put("maxGroundingCharacters", 100000).put("maxEvidenceReferences", 16)
                 .put("maxOutputCharacters", 16000).put("maxOutputTokens", 4096);
@@ -258,6 +266,8 @@ public final class WorkflowAssistanceCompiler {
             var entry = catalogue.addObject().put("id", id).put("name", profile.path("name").asText())
                 .put("specialistRef", name + "@1");
             if (businessChat(behavior) || config.has("managedTeam")) entry.put("purpose", profile.path("purpose").asText());
+            if (external) entry.put("execution", remote ? "EXTERNAL" : "INTERNAL");
+            if (remote) entry.set("external", profile.path("external").deepCopy());
             entry.set("allowedActions", mapper.valueToTree(visible));
             entry.set("delegatedProfiles", mapper.valueToTree(delegates));
             var scopes = new LinkedHashSet<String>(); scopes.add("specialist:" + name + "@1");

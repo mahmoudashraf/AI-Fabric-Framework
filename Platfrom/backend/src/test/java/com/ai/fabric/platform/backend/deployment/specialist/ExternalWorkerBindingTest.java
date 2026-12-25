@@ -26,14 +26,14 @@ class ExternalWorkerBindingTest {
     private final WorkflowAssistanceCompiler compiler = new WorkflowAssistanceCompiler(mapper);
     private final ObjectNode behavior = mapper.createObjectNode().put("type", "CONVERSATIONAL");
     private final ObjectNode config = behavior.putObject("workflowAssistance");
-    private final ObjectNode worker = config.putObject("worker");
+    private final ObjectNode worker = mapper.createObjectNode();
     private final ObjectNode root = config.putArray("profiles").addObject();
     private final ObjectNode actions = mapper.createObjectNode();
     private final ObjectNode discovery = mapper.createObjectNode();
     private final List<String> commands = List.of("start", "steer", "status", "cancel");
 
     ExternalWorkerBindingTest() {
-        config.put("entryPoint", "EXTERNAL_WORKER").put("defaultProfileId", "manager").put("enabled", true).putArray("taskBindings");
+        config.put("entryPoint", "BUSINESS_CHAT").put("managerMode", "DELEGATE_ONLY").put("defaultProfileId", "manager").put("enabled", true).putArray("taskBindings");
         config.putObject("goal").put("enabled", true).put("maxElapsedSeconds", 600).put("continuationDelaySeconds", 0)
             .put("maxConsecutiveNoProgress", 4).put("maxConsecutivePlannerFailures", 2);
         config.putObject("policy").put("maxActionSteps", 4).put("maxWriteSteps", 3).put("maxModelCalls", 8)
@@ -43,13 +43,20 @@ class ExternalWorkerBindingTest {
             .put("workerKeyId", "worker").put("deliveryKeyId", "app").put("deliveryUrl", "https://app.example.org/review/events")
             .put("maxSteers", 2).put("maxCalls", 15).put("maxTokens", 10000).put("maxCostMicros", 100000)
             .put("maxEvents", 100).put("maxEventBytes", 32768).put("gapSeconds", 30).put("retentionSeconds", 600);
+        root.put("execution", "INTERNAL").putArray("delegatedProfiles").add("repository-review");
+        root.putArray("readActions");
+        root.putArray("writeActions");
+        var profile = config.withArray("profiles").addObject().put("execution", "EXTERNAL").put("id", "repository-review")
+            .put("name", "Repository reviewer").put("purpose", "Review approved evidence.").put("instructions", "Report gaps.");
+        profile.putArray("readActions");
+        profile.putArray("writeActions");
+        profile.set("external", worker);
         discovery.put("connectionId", "conn").put("connectionRevision", 1).put("complete", true);
         for (String command : commands) {
             String tool = "remote." + command;
             String name = "mcp_" + digest("conn\n" + tool).substring(0, 24);
             boolean read = "status".equals(command);
             worker.put(command + "Action", name);
-            root.withArray(read ? "readActions" : "writeActions").add(name);
             var action = actions.withArray("actions").addObject().put("name", name).put("enabled", true)
                 .put("adapterType", "mcp-tool").put("accessMode", read ? "READ" : "WRITE_ONLY")
                 .put("anonymousAllowed", false).put("requiresConfirmation", false);
@@ -93,7 +100,26 @@ class ExternalWorkerBindingTest {
     private ObjectNode compile() {
         var authority = new SpecialistAssistanceCompiler.Authority(Map.of(action("status"), Set.of("review:read")), Set.of(),
             Map.of(action("start"), Set.of("review:write"), action("steer"), Set.of(), action("cancel"), Set.of()));
-        return compiler.compileBehavior(behavior, authority, null, actions);
+        var provider = mapper.createObjectNode();
+        provider.putObject("conversationalAutonomy").put("enabled", true).put("maxElapsedSeconds", 600);
+        return compiler.compileBehavior(behavior, authority, provider, actions);
+    }
+
+    @Test void comparisonShowsOnlyProfilesAndActivationState() {
+        assertThat(ExternalWorkerBinding.specialistSummary(behavior)).isEqualTo("Enabled: repository-review");
+        config.put("enabled", false);
+        assertThat(ExternalWorkerBinding.specialistSummary(behavior)).isEqualTo("Disabled: repository-review");
+    }
+
+    @Test void rejectsLegacyMixedAndDirectCommandExposure() {
+        worker.putArray("workerCapabilities").add("REPOSITORY_REVIEW");
+        assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
+        worker.remove("workerCapabilities");
+        config.putObject("worker");
+        assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
+        config.remove("worker");
+        config.withArray("/profiles/1/readActions").add(action("status"));
+        assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
     }
 
     @Test void publishesOneNonInteractiveNativeGoalAndHashesThePins() {
@@ -101,14 +127,18 @@ class ExternalWorkerBindingTest {
         var bundle = published.at("/workflowAssistance/compiled");
         String hash = published.at("/workflowAssistance/contentHash").asText();
         compiler.verifyCompiled(bundle, hash);
-        assertThat(bundle.get("worker")).isEqualTo(worker);
-        assertThat(bundle.path("entryPoint").asText()).isEqualTo("EXTERNAL_WORKER");
+        assertThat(published.at("/workflowAssistance/policy")).isEqualTo(config.get("policy"));
+        assertThat(published.at("/workflowAssistance/goal")).isEqualTo(config.get("goal"));
+        assertThat(bundle.at("/policy/maxActionSteps").asInt()).isEqualTo(8);
+        assertThat(bundle.at("/goal/maxConsecutivePlannerFailures").asInt()).isEqualTo(4);
+        assertThat(bundle.at("/profiles/1/external")).isEqualTo(worker);
+        assertThat(bundle.path("entryPoint").asText()).isEqualTo("BUSINESS_CHAT");
         assertThat(bundle.path("workerActionPins")).hasSize(4);
-        assertThat(bundle.at("/profiles/0/allowedActions")).hasSize(5);
-        assertThat(bundle.at("/profiles/0/requiredScopes").toString()).contains("action:worker_record_proposal", "review:write")
+        assertThat(bundle.at("/profiles/1/allowedActions")).hasSize(5);
+        assertThat(bundle.at("/profiles/1/requiredScopes").toString()).contains("action:worker_record_proposal", "review:write")
             .doesNotContain("configuration:author");
         assertThat(behavior.toString()).doesNotContain(ExternalWorkerBinding.PROPOSAL);
-        var spec = bundle.at("/resources/3/spec");
+        var spec = bundle.at("/resources/5/spec");
         assertThat(spec.at("/execution/workflow/goal/enabled").booleanValue()).isTrue();
         assertThat(spec.at("/conversation/binding").asText()).isEqualTo("DISABLED");
         assertThat(spec.at("/conversation/interactionCapability").asText()).isEqualTo("NON_INTERACTIVE");
@@ -116,7 +146,7 @@ class ExternalWorkerBindingTest {
         assertThat(spec.at("/capabilities/actions/proposableWrites")).hasSize(4);
         assertThat(new DeploymentBehaviorCatalogService(mapper).releaseRequirements(published).capabilities())
             .contains(ExternalWorkerBinding.CAPABILITY, WorkflowAssistanceCompiler.GOAL_CAPABILITY, "mcp-live-progress-v1")
-            .doesNotContain(WorkflowAssistanceCompiler.TEAM_CAPABILITY);
+            .contains(WorkflowAssistanceCompiler.TEAM_CAPABILITY, ExternalWorkerBinding.CAPABILITY_GRANTS);
         ((ObjectNode) actions.at("/actions/0/execution/mcp")).put("toolSchemaHash", "sha256:" + "f".repeat(64));
         assertThat(compile().at("/workflowAssistance/contentHash").asText()).isNotEqualTo(hash);
         assertThatThrownBy(() -> ExternalWorkerBinding.runtimeCatalogue(published, actions)).isInstanceOf(ResponseStatusException.class);
@@ -167,7 +197,7 @@ class ExternalWorkerBindingTest {
         worker.put("deliveryKeyId", "app");
         root.putArray("delegatedProfiles").add("child");
         assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
-        root.remove("delegatedProfiles");
+        root.putArray("delegatedProfiles").add("repository-review");
         config.withArray("taskBindings").addObject().put("task", "SETUP").put("profileId", "manager");
         assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
         config.putArray("taskBindings");
