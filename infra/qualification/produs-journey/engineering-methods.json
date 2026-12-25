@@ -1,0 +1,8 @@
+{
+  "sourceRevision": "4499d6bb568591959259eebb669261be41791e44",
+  "catalogDigest": "2e8e6206760f6fb393435cb641ab3bb4d334ee85a6ca714407aac757c2b0895d",
+  "workerMap": {
+    "canonical": "produs.skills.v1\nARCHITECTURE:architecture-review:0.1.0:5d837fc53bb73535e7af3a83317ebefeb81cb6325b5d08a08fdc7240c830dd55\nCONTROLS:control-evidence:0.1.0:c0a27ec213e6acdaeb39aa81406a7470beb6bc53ac17bb7ff971e808e66fb7b9\nDEVOPS:devops-review:0.1.0:c045ae390f5e017768cf14bdfe73441a6fb5320d9a52c3baff14a1e09a1cd37c\nMAINTAINABILITY:maintainability-review:0.1.0:98331e3e62c3846b6159f8a927a17d944aee84d3b2d03f8b1077573e34175d58\nPERFORMANCE:performance-review:0.3.0:7cb5caa1bc8401a08914fd335bc535f73ac5c3789fbaed4de39e80df42f49df8\nRELIABILITY:reliability-review:0.3.0:9fbf3d2d6edb7ba6f4ffa07b77a09484bee5febda6715f13561d76d87cd8cf61\n",
+    "digest": "eb305c078bb85363adf23fac868dad8f8e88c7dd18420f77806f3d79cffbb3af"
+  }
+}

@@ -194,9 +194,10 @@ public class ReviewedSkillCatalog {
                 entry.put("scope", method.scope()).put("approval", "APPROVED").put("approvedBy", item.review().approvedBy())
                     .put("evaluation", item.review().evaluation()).put("renderedDigest", ProdusSkillPackage.digest(method.rendered()));
                 entry.putArray("references");
+                var task = SkillBindings.selectedTask(compiled, method.pin().target());
                 entry.put("contract", "journey.v1").put("profile", "task-" + method.pin().target() + "@1")
                     .put("inputSchemaDigest", ProdusSkillPackage.INPUT)
-                    .put("outputSchemaDigest", ProdusSkillPackage.OUTPUT.get(method.pin().target()));
+                    .put("outputSchemaDigest", ProdusSkillPackage.schemaDigest(task.required("outputSchema")));
                 entry.putArray("requiredCapabilities").add(ManagedTaskCompiler.CAPABILITY);
             }
             receipt.set("bindings", bindings);

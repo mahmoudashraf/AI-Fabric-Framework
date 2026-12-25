@@ -33,6 +33,9 @@ import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -47,10 +50,15 @@ class ProdusJourneyPublicationTest {
     private final DeploymentDraftEntity draft = new DeploymentDraftEntity();
     private final ObjectNode behavior = (ObjectNode) catalog.defaultConfig("CONVERSATIONAL");
     private DeploymentConfigCompiler compiler;
-    private JsonNode contract;
+    private final boolean assess = Boolean.parseBoolean(System.getProperty("produs.assess", "true"));
+    private ObjectNode contract;
+    private JsonNode legacy;
+    private JsonNode pins;
 
     @BeforeEach void prepare() throws Exception {
-        contract = mapper.readTree(FIXTURES.resolve("journey-v1.json").toFile());
+        legacy = mapper.readTree(FIXTURES.resolve("journey-v1.json").toFile());
+        pins = mapper.readTree(FIXTURES.resolve("journey-assess.pins.v1.json").toFile());
+        contract = legacy.deepCopy();
         // Reuse the four-command test's synthetic discovery and wire schemas, never a live connection.
         var fixture = new ExternalWorkerBindingTest();
         var config = (ObjectNode) ReflectionTestUtils.getField(fixture, "config");
@@ -58,6 +66,12 @@ class ProdusJourneyPublicationTest {
         var discovery = (ObjectNode) ReflectionTestUtils.getField(fixture, "discovery");
         behavior.set("workflowAssistance", config);
         behavior.set("managedTasks", mapper.readTree(FIXTURES.resolve("managed-tasks.v1.json").toFile()));
+        if (assess) {
+            var sample = mapper.readTree(FIXTURES.resolve("journey-assess.v1.json").toFile());
+            contract.putObject("inputs").set("journey-assess", sample.required("input"));
+            ((ObjectNode) contract.required("outputs")).set("journey-assess", sample.required("output"));
+            behavior.withArray("/managedTasks/tasks").add(mapper.readTree(FIXTURES.resolve("journey-assess.task.v1.json").toFile()));
+        }
         deployment.setId("journey-local");
         deployment.setTenantId("tenant");
         deployment.setCustomerId("customer");
@@ -99,8 +113,13 @@ class ProdusJourneyPublicationTest {
             Map.of(worker.get("statusAction").asText(), Set.of("review:read")), Set.of(),
             Map.of(worker.get("startAction").asText(), Set.of("review:write"),
                 worker.get("steerAction").asText(), Set.of(), worker.get("cancelAction").asText(), Set.of())));
+        // Publish the Platform default independently of the Runtime readback and local shell overrides.
+        var environment = new MockEnvironment();
+        for (var source : new YamlPropertySourceLoader().load("application", new ClassPathResource("application.yml"))) {
+            environment.getPropertySources().addLast(source);
+        }
         compiler = new DeploymentConfigCompiler(mapper, new EntityConfigContractService(mapper), null,
-            System.getProperty("produs.fixture.framework", "0.8.82"), authority);
+            environment.getRequiredProperty("platform.ai-fabric.framework-version"), authority);
         ReflectionTestUtils.setField(compiler, "externalWorkers",
             new ExternalWorkerPublication(connections, discoveries, mapper, mock(ExternalIntegrationEndpointPolicy.class)));
     }
@@ -108,12 +127,13 @@ class ProdusJourneyPublicationTest {
     @Test void templatesMatchProdusPayloadsExactly() throws Exception {
         String upstream = System.getProperty("produs.fixture");
         if (upstream != null) {
-            assertThat(contract).as("ProdUS journey-v1.json changed; review the contract before refreshing")
+            assertThat(legacy).as("ProdUS journey-v1.json changed; review the contract before refreshing")
                 .isEqualTo(mapper.readTree(Path.of(upstream).toFile()));
         }
         var tasks = behavior.at("/managedTasks/tasks");
-        assertThat(tasks.findValuesAsText("code")).containsExactlyInAnyOrder(
-            "journey-next", "journey-experiment", "journey-interpret", "journey-plan");
+        var codes = new java.util.ArrayList<>(List.of("journey-next", "journey-experiment", "journey-interpret", "journey-plan"));
+        if (assess) codes.add("journey-assess");
+        assertThat(tasks.findValuesAsText("code")).containsExactlyInAnyOrderElementsOf(codes);
         assertThat(contract.path("outputs")).hasSize(tasks.size());
         for (var task : tasks) {
             String code = task.get("code").asText();
@@ -122,11 +142,24 @@ class ProdusJourneyPublicationTest {
             }
             var input = task.get("inputSchema");
             var output = task.get("outputSchema");
-            assertShape(input, contract.get("input"));
+            var example = "journey-assess".equals(code) ? contract.required("inputs").required(code) : contract.required("input");
+            assertShape(input, example);
             assertShape(output, contract.get("outputs").required(code));
             assertThat(input.at("/properties/contract/const")).isEqualTo(contract.at("/input/contract"));
-            assertThat(input.at("/properties/available/items/enum")).isEqualTo(contract.at("/input/available"));
-            assertThat(output.at("/properties/nextAction/enum")).isEqualTo(contract.at("/input/available"));
+            assertThat(input.at("/properties/available/items/enum")).isEqualTo(example.required("available"));
+            var choices = output.at("/properties/nextAction/enum");
+            if ("journey-assess".equals(code)) {
+                assertThat(choices).isEqualTo(example.required("available"));
+                assertThat(input.at("/properties/topic/enum")).isEqualTo(mapper.valueToTree(List.of("demand", "alternative", "costs")));
+                assertThat(output.at("/properties/topic")).isEqualTo(input.at("/properties/topic"));
+                assertThat(contract.at("/outputs/journey-assess/topic")).isEqualTo(example.required("topic"));
+            } else if ("journey-next".equals(code)) {
+                assertThat(choices).isEqualTo(example.required("available"));
+            } else {
+                // ProdUS JourneyTasks.input exposes one task-specific choice besides request/hold.
+                assertThat(choices).isEqualTo(mapper.createArrayNode().add("request-evidence").add("hold")
+                    .add(contract.path("outputs").required(code).required("nextAction").asText()));
+            }
             if ("journey-plan".equals(code)) {
                 assertThat(output.at("/properties/steps/items/properties/kind/enum")).isEqualTo(contract.get("stepKinds"));
             }
@@ -164,9 +197,31 @@ class ProdusJourneyPublicationTest {
         assertThat(workflow.at("/compiled/profiles/1/allowedActions")).hasSize(5);
         assertThat(workflow.at("/compiled/taskBindings")).isEmpty();
         var tasks = published.at("/managedTasks/compiled");
-        assertThat(tasks.path("tasks")).hasSize(4);
+        assertThat(tasks.path("tasks")).hasSize(assess ? 5 : 4);
+        assertThat(published.at("/managedTasks/contentHash")).isEqualTo(pins.at(assess ? "/taskBundles/plain" : "/taskBundles/originalPlain"));
+        assertThat(workflow.required("contentHash")).isEqualTo(pins.required("workflow"));
+        assertThat(mapper.readTree(mixed.manifestJson()).required("versionId")).isEqualTo(pins.required("configurationVersion"));
+        if (assess) {
+            var original = behavior.deepCopy();
+            original.withArray("/managedTasks/tasks").remove(4);
+            var previous = mapper.readTree(publish(original).behaviorConfigJson());
+            assertThat(previous.at("/managedTasks/contentHash")).isNotEqualTo(published.at("/managedTasks/contentHash"));
+            assertThat(previous.get("workflowAssistance")).isEqualTo(workflow);
+            for (var section : List.of("tasks", "resources")) {
+                for (var item : previous.at("/managedTasks/compiled/" + section)) {
+                    assertThat(tasks.required(section)).contains(item);
+                }
+            }
+        }
         for (var task : tasks.path("tasks")) {
             assertThat(task.get("requiredScopes")).containsExactly(mapper.getNodeFactory().textNode("specialist:task-" + task.get("code").asText() + "@1"));
+            if ("journey-assess".equals(task.required("code").asText())) {
+                for (String schema : List.of("inputSchema", "outputSchema")) {
+                    byte[] bytes = mapper.writeValueAsBytes(task.required(schema));
+                    String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+                    assertThat("sha256:" + digest).as(schema).isEqualTo(pins.required(schema).asText());
+                }
+            }
         }
         var requirements = catalog.releaseRequirements(published);
         assertThat(requirements.capabilityManifestRequired()).isTrue();
@@ -220,11 +275,24 @@ class ProdusJourneyPublicationTest {
         when(deployments.findById(deployment.getId())).thenReturn(Optional.of(deployment));
         var access = mock(DeploymentAccessService.class, RETURNS_DEEP_STUBS);
         when(access.summarizeAccess(deployment).canAdmin()).thenReturn(true);
-        var review = new SkillPackageProperties.Review(Path.of(System.getProperty("produs.skills")),
-            "dc9a331e8eb2d244d4e676f4cf0307244998f3bc", "0976d1024e6dc6bcc6433bc32dea886f529d2d051c4a566cbddce02ea2e381ce",
+        var directory = Path.of(System.getProperty("produs.skills"));
+        String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+            .digest(Files.readAllBytes(directory.resolve("catalog.json"))));
+        var original = mapper.createObjectNode()
+            .put("sourceRevision", "de1a7303034697070bad7a6f8f2795f581f0d824")
+            .put("catalogDigest", "f339cebee3e0d3b578328b13fb2a8f515d1564124a94f4e32ceb53180321f902");
+        var catalogues = List.<JsonNode>of(original,
+            mapper.readTree(FIXTURES.resolve("engineering-methods.json").toFile()),
+            mapper.readTree(FIXTURES.resolve("improvement-methods.json").toFile()),
+            mapper.readTree(FIXTURES.resolve("product-methods.json").toFile()));
+        // Approve only from an independent fixture, never from the directory under test.
+        var selectedCatalogue = catalogues.stream().filter(item -> digest.equals(item.required("catalogDigest").asText()))
+            .findFirst().orElseThrow(() -> new AssertionError("Unreviewed ProdUS catalogue: " + digest));
+        var approved = new java.util.ArrayList<>(List.of("market-fit-assessment", "remediation-planning"));
+        var review = new SkillPackageProperties.Review(directory,
+            selectedCatalogue.required("sourceRevision").asText(), digest,
             "ProdUS", "Local fixture only", "synthetic-admin", "010.84 offline fixture",
-            deployment.getCustomerId(), deployment.getTenantId(),
-            List.of("market-fit-assessment", "remediation-planning"));
+            deployment.getCustomerId(), deployment.getTenantId(), approved);
         var skills = new ReviewedSkillCatalog(deployments, access, new SkillPackageProperties(List.of(review)));
         ReflectionTestUtils.setField(compiler, "skills", skills);
         var baseline = publish(behavior);
@@ -232,7 +300,7 @@ class ProdusJourneyPublicationTest {
         var candidate = behavior.deepCopy();
         var bindings = candidate.putArray(SkillBindings.FIELD);
         var options = skills.options(deployment.getId());
-        assertThat(options).hasSize(2);
+        assertThat(options).hasSize(approved.size());
         for (var option : options) {
             ObjectNode pin = option.deepCopy();
             bindings.add(pin.retain("targetKind", "target", "name", "version", "digest"));
@@ -242,11 +310,15 @@ class ProdusJourneyPublicationTest {
         compiler.requireRuntimeArtifactCompatible(version(reviewed));
         assertThat(publish(candidate).configHash()).isEqualTo(reviewed.configHash()).isNotEqualTo(baseline.configHash());
         var compiled = mapper.readTree(reviewed.behaviorConfigJson());
+        if (selectedCatalogue != original) {
+            assertThat(compiled.at("/managedTasks/contentHash"))
+                .isEqualTo(pins.at(assess ? "/taskBundles/reviewed" : "/taskBundles/originalReviewed"));
+        }
         assertThat(compiled.get("workflowAssistance")).isEqualTo(unbound.get("workflowAssistance"));
         assertThat(compiled.at("/managedTasks/tasks")).isEqualTo(unbound.at("/managedTasks/tasks"));
         assertThat(compiled.at("/managedTasks/contentHash")).isNotEqualTo(unbound.at("/managedTasks/contentHash"));
         var receipt = mapper.readTree(reviewed.compositionProvenanceJson()).required(SkillBindings.RELEASE);
-        assertThat(receipt.required("bindings")).hasSize(2);
+        assertThat(receipt.required("bindings")).hasSize(approved.size());
         assertThat(receipt.has("workerMethods") || receipt.has("workerMethodMapDigest")).isFalse();
         assertThat(compiled.at("/workflowAssistance/compiled/profiles/1/external"))
             .isEqualTo(candidate.at("/workflowAssistance/profiles/1/external"));

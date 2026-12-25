@@ -1,0 +1,44 @@
+{
+  "input": {
+    "contract": "journey.v1",
+    "decisionRef": "decision-8",
+    "goal": "Decide whether to replace payment links with a booking deposit tool",
+    "scope": {
+      "audience": "Design studios",
+      "milestone": "First paid pilot",
+      "constraints": "One weekend to prototype"
+    },
+    "available": [
+      "request-evidence",
+      "hold"
+    ],
+    "facts": [
+      {
+        "ref": "e1",
+        "kind": "observed",
+        "text": "{\"date\":\"2026-05-08\",\"source\":\"Studio A walkthrough\",\"text\":\"The studio sends payment links and manually matches deposits to bookings.\",\"kind\":\"observed\",\"direction\":\"unknown\",\"limits\":\"Matching time and switching intent were not measured.\",\"topic\":\"alternative\"}"
+      },
+      {
+        "ref": "e2",
+        "kind": "owner-reported",
+        "text": "{\"date\":\"2026-05-11\",\"source\":\"Studio B owner interview\",\"text\":\"A second studio uses payment links and has not asked for a replacement.\",\"kind\":\"owner-reported\",\"direction\":\"unknown\",\"limits\":\"Matching time and switching intent were not measured.\",\"topic\":\"alternative\"}"
+      }
+    ],
+    "lastEffects": [],
+    "topic": "alternative"
+  },
+  "output": {
+    "topic": "alternative",
+    "nextAction": "request-evidence",
+    "why": "Both studios already take deposits using payment links. One reported manual matching, but neither provided a reason to switch.",
+    "evidenceRefs": [
+      "e1",
+      "e2"
+    ],
+    "unknowns": [
+      "Time spent matching deposits",
+      "Cost of switching"
+    ],
+    "suggestedOutcome": "How much staff time did the first studio spend matching deposits to bookings last week?"
+  }
+}

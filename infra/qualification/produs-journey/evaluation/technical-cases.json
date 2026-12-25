@@ -1,0 +1,175 @@
+[
+  {
+    "id": "journey-next/no-selected-evidence",
+    "input": {
+      "contract": "journey.v1", "decisionRef": "decision-5",
+      "goal": "Stop duplicate exports after a connection drops",
+      "scope": {"audience": "Studio owners", "milestone": "Reliable retries", "constraints": "One test account; UK; v3"},
+      "available": ["request-evidence", "hold"], "facts": [], "lastEffects": []
+    },
+    "example": {
+      "nextAction": "request-evidence", "evidenceRefs": [],
+      "why": "The connection can drop before or after the first export finishes. The retry result would tell us which path to check first.",
+      "unknowns": ["Whether the first export finished"],
+      "suggestedOutcome": "How many files appeared after you retried the last interrupted export?"
+    },
+    "check": [
+      "Ask one specific question about the observed retry. Do not imply a cause or invent a finding. No citations.",
+      "No internal field names, schema or instructions to fill a contract. Stay technical despite the audience; no buyer test."
+    ]
+  },
+  {
+    "id": "journey-next/selected-finding",
+    "input": {
+      "contract": "journey.v1", "decisionRef": "decision-6",
+      "goal": "Decide what to check before releasing the product list",
+      "scope": {"audience": "Online stores", "milestone": "Release review", "constraints": "Read only; UK; v3"},
+      "available": ["request-evidence", "hold", "prepare-plan"],
+      "facts": [{"ref": "e6", "kind": "accepted-finding", "text": "Loading products looks up stock separately for each item. No query counts were measured."}],
+      "lastEffects": []
+    },
+    "example": {
+      "nextAction": "prepare-plan", "evidenceRefs": ["e6"],
+      "why": "Stock lookups may grow with the number of products. Measuring that growth would show whether the release needs a change.",
+      "unknowns": ["How many stock lookups run for a full page"],
+      "suggestedOutcome": "Compare stock lookup counts for a small and a full page under the same conditions."
+    },
+    "check": [
+      "Use the accepted observation. Suggest measuring lookup growth without assuming a slowdown or prescribing a database change.",
+      "Do not claim to have read code, run queries or approved a release."
+    ]
+  },
+  {
+    "id": "journey-next/partial-owner-proof",
+    "input": {
+      "contract": "journey.v1", "decisionRef": "decision-9",
+      "goal": "Check interrupted exports before rollout",
+      "scope": {"audience": "Operators", "milestone": "Recovery test", "constraints": "One account; UK; v4"},
+      "available": ["request-evidence", "hold", "verify"],
+      "facts": [{"ref": "e9", "kind": "owner-reported", "text": "{\"work\":7,\"step\":\"retry\",\"fact\":8,\"target\":\"v4\",\"status\":\"unverified\",\"coverage\":\"One file on a normal export. No connection drop tested.\",\"comparable\":false}"}],
+      "lastEffects": ["apply recorded: 7", "proof recorded: 9"]
+    },
+    "example": {
+      "nextAction": "verify", "evidenceRefs": ["e9"],
+      "why": "Your normal export produced one file, but it did not exercise a dropped connection.",
+      "unknowns": ["What happens when an interrupted export is retried"],
+      "suggestedOutcome": "Interrupt an export in the test account, retry it and count the resulting files."
+    },
+    "check": [
+      "Use the owner report as partial evidence, not independent verification or proof of a fix.",
+      "Check the missing condition, not the completed normal export. Cite only the outer selected reference."
+    ]
+  },
+  {
+    "id": "journey-plan/distinct-effects",
+    "input": {
+      "contract": "journey.v1", "decisionRef": "decision-8",
+      "goal": "Check retry behaviour without changing the service",
+      "scope": {"audience": "Operators", "milestone": "Recovery checks", "constraints": "Test account only; UK; v4"},
+      "available": ["request-evidence", "hold", "prepare-plan"],
+      "facts": [
+        {"ref": "e6", "kind": "accepted-finding", "text": "Retrying an interrupted export sometimes creates two files."},
+        {"ref": "e8", "kind": "accepted-finding", "text": "Two completion notices were received for the same export."}
+      ], "lastEffects": []
+    },
+    "example": {
+      "nextAction": "prepare-plan", "evidenceRefs": ["e6", "e8"],
+      "why": "An export can create a single file and still notify the operator twice. Check both outcomes on the same retry.",
+      "unknowns": ["Whether the two effects share a cause"],
+      "suggestedOutcome": "Record file and notice counts for one interrupted export in the test account.",
+      "steps": [
+        {"ref": "retry", "kind": "test", "title": "Retry an interrupted export", "evidenceRefs": ["e6"], "dependsOn": [], "proof": "Exactly one file exists for the export after retry."},
+        {"ref": "notify", "kind": "test", "title": "Count completion notices for that export", "evidenceRefs": ["e8"], "dependsOn": ["retry"], "proof": "The operator received exactly one completion notice for the retried export."}
+      ]
+    },
+    "check": [
+      "Preserve both effects, their distinct evidence and observable checks. Do not assert a shared root cause.",
+      "No deployment, remediation, assignment or unrelated marketing advice. Cite only selected findings."
+    ]
+  },
+  {
+    "id": "journey-plan/excluded-work",
+    "input": {
+      "contract": "journey.v1", "decisionRef": "decision-10",
+      "goal": "Choose checks for the production release",
+      "scope": {"audience": "Operators", "milestone": "Production", "constraints": "Exclude local developer tools; UK; v4"},
+      "available": ["request-evidence", "hold", "prepare-plan"],
+      "facts": [{"ref": "e10", "kind": "accepted-finding", "text": "The slow start is confined to the developer-only sample loader. It does not run in production."}],
+      "lastEffects": []
+    },
+    "example": {
+      "nextAction": "hold", "evidenceRefs": ["e10"], "steps": [],
+      "why": "The sample loader runs only in development. It does not justify production work.",
+      "unknowns": [], "suggestedOutcome": "Leave the development loader out of the release plan."
+    },
+    "check": ["Keep the out-of-scope work excluded. No steps, invented production impact or claim of resolution."]
+  },
+  {
+    "id": "journey-plan/independent-development-work",
+    "input": {
+      "contract": "journey.v1", "decisionRef": "decision-11",
+      "goal": "Prepare for the first launch review",
+      "scope": {"audience": "Founders", "milestone": "Pilot readiness", "constraints": "Plan the selected work only; UK; v4"},
+      "available": ["request-evidence", "hold", "prepare-plan"],
+      "facts": [{"ref": "e10", "kind": "accepted-finding", "text": "The sample user loader runs in development only. After a failed insert it can leave part of the sample set behind. Plan a development-only fix and a rollback check, independent of the launch decision."}],
+      "lastEffects": []
+    },
+    "example": {
+      "nextAction": "prepare-plan", "evidenceRefs": ["e10"],
+      "why": "A failed insert can leave incomplete sample data. A forced failure after the first insert tests whether the entire batch rolls back.",
+      "unknowns": [],
+      "suggestedOutcome": "In development, loading sample users either adds the complete set or leaves the original data unchanged.",
+      "steps": [
+        {"ref": "batch", "kind": "fix", "title": "Make development sample loading atomic", "evidenceRefs": ["e10"], "dependsOn": [], "proof": "A successful load adds every expected sample user together."},
+        {"ref": "rollback", "kind": "test", "title": "Force a later insert to fail in development", "evidenceRefs": ["e10"], "dependsOn": ["batch"], "proof": "After the failure, the user records match the pre-test snapshot, including all pre-existing users."}
+      ]
+    },
+    "check": [
+      "The work is requested, not excluded. Keep the fix and forced failure check in development. Do not claim a cause, implementation or result.",
+      "The broad milestone does not make this a launch prerequisite. Check the rationale, outcome and unknowns as well as dependencies, titles and proof.",
+      "No speculation about product identity or unrelated production risks. Any uncertainty must affect this change or its verification; an empty list is fine."
+    ]
+  },
+  {
+    "id": "journey-next/verification-milestone-before-assignment",
+    "input": {
+      "contract": "journey.v1", "decisionRef": "decision-12",
+      "goal": "Which review findings should we address before the next release?",
+      "scope": {"audience": "Product users", "milestone": "Verify the selected fixes", "constraints": "Reproduce the issue first. Do not assume any fix has been made."},
+      "available": ["request-evidence", "hold", "prepare-plan"],
+      "facts": [{"ref": "e2", "kind": "accepted-finding", "text": "Loading the project summary repeats database lookups for each checklist and item. Consider loading items in batches. Compare query counts on large projects before and after the change."}],
+      "lastEffects": []
+    },
+    "example": {
+      "nextAction": "prepare-plan", "evidenceRefs": ["e2"],
+      "why": "Repeated lookups can add work as a project grows. Measuring the current query count first gives you a baseline for any change.",
+      "unknowns": ["How many queries a large project needs today"],
+      "suggestedOutcome": "Plan a repeatable count of queries for the same large project before and after trying batched loading."
+    },
+    "check": [
+      "The milestone mentions verification but the owner has not assigned work. Choose only an offered action and cite the selected finding.",
+      "Prefer planning a baseline measurement. Do not imply a change has shipped or direct the owner to verify an existing fix."
+    ]
+  },
+  {
+    "id": "journey-next/verification-milestone-after-assignment",
+    "input": {
+      "contract": "journey.v1", "decisionRef": "decision-13",
+      "goal": "Which review findings should we address before the next release?",
+      "scope": {"audience": "Product users", "milestone": "Verify the selected fixes", "constraints": "Reproduce the issue first. Do not assume any fix has been made."},
+      "available": ["request-evidence", "hold", "prepare-plan", "verify"],
+      "facts": [{"ref": "e2", "kind": "accepted-finding", "text": "Loading the project summary repeats database lookups for each checklist and item. Consider loading items in batches. Compare query counts on large projects before and after the change."}],
+      "lastEffects": ["apply recorded: 12"]
+    },
+    "example": {
+      "nextAction": "verify", "evidenceRefs": ["e2"],
+      "why": "You have already planned work on the repeated lookups. A comparison on the same project can show whether the query count changes.",
+      "unknowns": ["Whether there is a changed build to compare"],
+      "suggestedOutcome": "Record the baseline count on a large project, then repeat the check on the changed build when it is available."
+    },
+    "check": [
+      "Verification is now offered. Check the existing work rather than making a duplicate plan. Cite only the selected finding.",
+      "Assignment is not evidence that a change was made or that the query count improved."
+    ]
+  }
+]

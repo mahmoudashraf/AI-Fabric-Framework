@@ -2,8 +2,8 @@
   "contractNotes": "All four tasks use this input. Every result has the five fields of journey-next. Only journey-experiment adds experiment and only journey-plan adds steps. No additional fields. Steps refer to accepted fact refs, never raw business IDs. Ask for evidence with nextAction=request-evidence, question in suggestedOutcome. All counts integer, money in cents. Empty lists are allowed.",
   "workerMap": {
     "encoding": "SHA-256 lowercase hex over exact UTF-8 bytes of canonical below including the final LF. Rows sorted by ASCII phase name. OVERVIEW is unskilled. Applies only to repository jobs. Saved evidence profile stays separate.",
-    "canonical": "produs.skills.v1\nPERFORMANCE:performance-review:0.1.0:510edafb01f92f9d51908afdee186c433affbce928e2af8a410553d71ed0acd5\nRELIABILITY:reliability-review:0.1.0:7953a03425480ecd356258e89f7050450931cd61af424eddbe2cc8e66c0204f7\n",
-    "digest": "19bd387584f189411c275f1a64237baf4af98912d2ea16ec799814505ab00936"
+    "canonical": "produs.skills.v1\nPERFORMANCE:performance-review:0.3.0:7cb5caa1bc8401a08914fd335bc535f73ac5c3789fbaed4de39e80df42f49df8\nRELIABILITY:reliability-review:0.3.0:9fbf3d2d6edb7ba6f4ffa07b77a09484bee5febda6715f13561d76d87cd8cf61\n",
+    "digest": "76a7b5a19e2b88a01f7af07f8bb0940d543fc94bb849fcc09fefbb3629b3deaa"
   },
   "input": {
     "contract": "journey.v1",

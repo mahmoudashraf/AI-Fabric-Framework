@@ -27,6 +27,14 @@ public final class ProdusSkillPackage {
     // Exact reviewed schemas in infra/qualification/produs-journey/managed-tasks.v1.json.
     static final String INPUT = "02094d9347ebd8713c4c1e57c26e4e0e4e7713181e7c8fcbe513b83348084823";
     static final Map<String, String> OUTPUT = Map.of(
+        "journey-interpret", "b61e31c58c678b1804791c4c67d862e051ef00322b976c223d709b055f85e8e7",
+        "journey-plan", "24a30117d456f6902b9c6f6ffc50ae31c4885ccf6ee842680a6eeb02d8cfa0d1");
+    // Narrow choices before the recipient's explanation length limit was declared.
+    static final Map<String, String> PREVIOUS_OUTPUT = Map.of(
+        "journey-interpret", "fb5ba9aa5487024bcbcb358f80f45a4c504e635503dbeb306917b319cff06db2",
+        "journey-plan", "26fd483badb595ed9aba7624dad6a86dbeb1ba676bfe4fd9dd4661bb6f6e934b");
+    // Existing drafts and published receipts use the original six-choice vocabulary.
+    static final Map<String, String> LEGACY_OUTPUT = Map.of(
         "journey-interpret", "408eabef294a4e8d7aba4d21d31f2ea98b993da74ed38208b6676414c00b7375",
         "journey-plan", "4c4653b6157430de19684df2b6c7a384a7770a1f72d9d3268e09c584cd41d92f");
     // The catalogue proposes a binding. Only this reviewed executor contract can authorize one.

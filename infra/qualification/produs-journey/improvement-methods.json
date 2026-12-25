@@ -1,0 +1,8 @@
+{
+  "sourceRevision": "51f44938185741e3b207ea687b82495761345fb7",
+  "catalogDigest": "1d16bb9f2b4b9ff4835864d98cea6537fc86c94d1dd452af86fd77b07d66cab8",
+  "workerMap": {
+    "canonical": "produs.skills.v1\nARCHITECTURE:architecture-review:0.1.0:5d837fc53bb73535e7af3a83317ebefeb81cb6325b5d08a08fdc7240c830dd55\nCODE_SIZE:code-size-review:0.1.0:6bfa1112e622519b745d9b8399864ade076109070c1e40473d5a207c54549395\nCONTROLS:control-evidence:0.1.0:c0a27ec213e6acdaeb39aa81406a7470beb6bc53ac17bb7ff971e808e66fb7b9\nDELIVERY_PIPELINE:delivery-pipeline-review:0.1.0:c92f77dd5afed8a36000eb7108d3c343284262d0791cec307c0dfb3007b0fd39\nDEVOPS:devops-review:0.1.0:c045ae390f5e017768cf14bdfe73441a6fb5320d9a52c3baff14a1e09a1cd37c\nFRONTEND_WEIGHT:frontend-weight-review:0.1.0:ad3736ab87605e11bcd47f2d4cef278b8602e0b21e0391f73585063d35eba248\nMAINTAINABILITY:maintainability-review:0.1.0:98331e3e62c3846b6159f8a927a17d944aee84d3b2d03f8b1077573e34175d58\nPERFORMANCE:performance-review:0.3.0:7cb5caa1bc8401a08914fd335bc535f73ac5c3789fbaed4de39e80df42f49df8\nRELIABILITY:reliability-review:0.3.0:9fbf3d2d6edb7ba6f4ffa07b77a09484bee5febda6715f13561d76d87cd8cf61\nREQUEST_LATENCY:request-latency-review:0.1.0:1fea3d0b3af05e90c3ff435d84f39dc043b486e3ee9cbe9d4e096211c378eb0e\nSQL_QUERIES:sql-query-review:0.1.0:0f2adeffee194aaabcf198204f7e8725bd24d7577f9efe06b34ec53d7fa0324e\n",
+    "digest": "fd57851301214f48a7cf0406ddd41a08f292b163152337697924fdb1a19f9833"
+  }
+}

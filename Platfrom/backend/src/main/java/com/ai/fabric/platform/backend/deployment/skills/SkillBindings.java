@@ -33,6 +33,18 @@ public final class SkillBindings {
         return behavior != null && behavior.has(FIELD) && !(behavior.path(FIELD).isArray() && behavior.path(FIELD).isEmpty());
     }
 
+    static JsonNode selectedTask(JsonNode behavior, String code) {
+        JsonNode selected = null;
+        for (JsonNode task : behavior.at("/managedTasks/tasks")) {
+            if (code.equals(task.path("code").textValue())) {
+                require(selected == null, "Skill target task is ambiguous.");
+                selected = task;
+            }
+        }
+        require(selected != null, "The selected skill requires its corresponding task.");
+        return selected;
+    }
+
     public static List<Pin> pins(JsonNode behavior) {
         if (!bound(behavior)) return List.of();
         JsonNode bindings = behavior.path(FIELD);
@@ -49,14 +61,8 @@ public final class SkillBindings {
             require(pin.digest().matches("[a-f0-9]{64}")
                 && sorted.putIfAbsent(pin.targetKind() + ":" + pin.target(), pin) == null,
                 "Skill targets must be unique and use exact approved SHA-256 pins.");
-            JsonNode selected = null;
-            for (JsonNode task : behavior.at("/managedTasks/tasks")) {
-                if (pin.target().equals(task.path("code").textValue())) {
-                    require(selected == null, "Skill target task is ambiguous.");
-                    selected = task;
-                }
-            }
-            require(ManagedTaskCompiler.enabled(behavior) && selected != null && !selected.has("specialistRef")
+            JsonNode selected = selectedTask(behavior, pin.target());
+            require(ManagedTaskCompiler.enabled(behavior) && !selected.has("specialistRef")
                 && selected.path("instructions").isTextual() && "JSON".equals(selected.path("outputMode").textValue())
                 && selected.path("inputSchema").isObject() && selected.path("outputSchema").isObject(),
                 "A skill requires its enabled inline JSON task. Shared specialist overrides are not permitted.");
@@ -65,8 +71,11 @@ public final class SkillBindings {
                 require(!selected.has(field) || selected.path(field).isArray() && selected.path(field).isEmpty(),
                     "The reviewed task cannot access actions or knowledge collections.");
             }
+            String output = ProdusSkillPackage.schemaDigest(selected.get("outputSchema"));
             require(ProdusSkillPackage.INPUT.equals(ProdusSkillPackage.schemaDigest(selected.get("inputSchema")))
-                && ProdusSkillPackage.schemaDigest(selected.get("outputSchema")).equals(ProdusSkillPackage.OUTPUT.get(pin.target())),
+                && (output.equals(ProdusSkillPackage.OUTPUT.get(pin.target()))
+                    || output.equals(ProdusSkillPackage.PREVIOUS_OUTPUT.get(pin.target()))
+                    || output.equals(ProdusSkillPackage.LEGACY_OUTPUT.get(pin.target()))),
                 "The selected method requires the exact journey.v1 input and task-specific result schema.");
         }
         return List.copyOf(sorted.values());

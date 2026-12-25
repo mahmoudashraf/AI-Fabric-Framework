@@ -1,0 +1,12 @@
+{
+  "configurationVersion": "journey-v1",
+  "inputSchema": "sha256:477493587730ff8525282cf715c01f503eaeffc747812f5783f2d80f49bc96e5",
+  "outputSchema": "sha256:4747dd9dfc447ebbbce3994b7511a565a9ccf0dc434bffd716ff236f41191e03",
+  "taskBundles": {
+    "plain": "sha256:1eb699b767d67499a6f16de11248a8f78a4455b158c6145750c77bc15c02c3ab",
+    "reviewed": "sha256:ec1073cfec716b0e0474228f4113af8abbb3666cc7d2d77bb3c653a4dcbc5061",
+    "originalPlain": "sha256:25c7e41f574047d3a8f8b35ecbc4b745db4dbb0ab4adad55495f21e6c62cdb03",
+    "originalReviewed": "sha256:4c07e1d805e4d0ad4d05f82b776c20ffa5db9723431c204ad799207b50c270cd"
+  },
+  "workflow": "sha256:0c25b157d36c32f2c265d5b8495b8a1bb9c3c04cec80acc860e34f3df43d2f3c"
+}

@@ -144,6 +144,40 @@ class ReviewedSkillCatalogTest {
         assertThatThrownBy(() -> catalog.resolve("d", behavior)).hasMessageContaining("not approved");
     }
 
+    @Test void receiptsRetainTheExactApprovedChoiceSetIncludingEarlierReleases() {
+        var compiler = new ManagedTaskCompiler(mapper);
+        var previous = behavior.deepCopy();
+        for (String code : List.of("journey-plan", "journey-interpret")) {
+            ((ObjectNode) SkillBindings.selectedTask(previous, code).at("/outputSchema/properties/why")).remove("maxLength");
+        }
+        var legacy = previous.deepCopy();
+        for (String code : List.of("journey-plan", "journey-interpret")) {
+            ((ObjectNode) SkillBindings.selectedTask(legacy, code).at("/outputSchema/properties/nextAction"))
+                .set("enum", behavior.at("/managedTasks/tasks/0/outputSchema/properties/nextAction/enum").deepCopy());
+        }
+        for (var source : List.of(behavior, previous, legacy)) {
+            var selection = catalog.resolve(deployment, source);
+            var compiled = selection.compileTasks(compiler, source, null);
+            var receipt = selection.receipt(compiled);
+            var expected = source == behavior ? ProdusSkillPackage.OUTPUT
+                : source == previous ? ProdusSkillPackage.PREVIOUS_OUTPUT : ProdusSkillPackage.LEGACY_OUTPUT;
+            assertThat(receipt.path("bindings")).hasSize(2);
+            for (var binding : receipt.path("bindings")) {
+                assertThat(binding.required("outputSchemaDigest").asText())
+                    .isEqualTo(expected.get(binding.required("target").asText()));
+            }
+            catalog.verifyRelease(deployment, compiled, receipt);
+            ((ObjectNode) receipt.at("/bindings/0")).put("outputSchemaDigest", "0".repeat(64));
+            assertThatThrownBy(() -> catalog.verifyRelease(deployment, compiled, receipt)).isInstanceOf(ResponseStatusException.class);
+        }
+        var changedLimit = behavior.deepCopy();
+        changedLimit.withObject("/managedTasks/tasks/2/outputSchema/properties/why").put("maxLength", 1201);
+        assertThatThrownBy(() -> catalog.resolve("d", changedLimit)).hasMessageContaining("journey.v1");
+        var wider = behavior.deepCopy();
+        wider.withArray("/managedTasks/tasks/3/outputSchema/properties/nextAction/enum").add("prepare-test");
+        assertThatThrownBy(() -> catalog.resolve("d", wider)).hasMessageContaining("journey.v1");
+    }
+
     @Test void repeatCompileAndExportPreserveOnlyAuthoredInputsAndExactApprovals() {
         var selection = catalog.resolve(deployment, behavior);
         var compiler = new ManagedTaskCompiler(mapper);
