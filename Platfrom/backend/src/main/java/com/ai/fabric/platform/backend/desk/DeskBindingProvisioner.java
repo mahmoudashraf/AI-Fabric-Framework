@@ -152,6 +152,30 @@ public class DeskBindingProvisioner {
         var connection = desk.connection(target.getEnvironmentName());
         desk.put(connection, "/api/desk/admin/v1/workspaces/" + binding.getCustomerId(), Map.of(
             "name", deployment.getName(), "owners", workspaceOwners(binding.getCustomerId())));
+        putCallback(deployment,target,connectorBaseUrl,binding,connection);
+        binding.setStatus("APPLYING"); binding.setUpdatedAt(Instant.now()); bindings.save(binding);
+    }
+
+    /** A placement move retains the existing release, owner list and signing keys. */
+    @Transactional
+    public void refreshPlacementCallback(DeploymentEntity deployment, DeploymentTargetProfileEntity target,
+                                         DeploymentReleaseEntity release, String origin) {
+        var binding = bindings.findByDeploymentIdAndTargetProfileId(deployment.getId(),target.getId())
+            .orElseThrow(() -> new ResponseStatusException(CONFLICT,"Missing Desk placement binding."));
+        requireOwnership(binding,deployment,target);
+        var uri = java.net.URI.create(origin);
+        if (!"ENABLED".equals(binding.getStatus()) || !release.getId().equals(binding.getReleaseId())
+            || !release.getDeploymentVersionId().equals(binding.getVersionId())
+            || !deployment.getId().equals(release.getDeploymentId()) || !target.getId().equals(release.getTargetProfileId())
+            || !"https".equals(uri.getScheme()) || uri.getHost()==null || uri.getUserInfo()!=null
+            || uri.getQuery()!=null || uri.getFragment()!=null || !Set.of("","/").contains(uri.getPath())) {
+            throw new ResponseStatusException(CONFLICT,"Desk placement binding has changed.");
+        }
+        putCallback(deployment,target,origin,binding,desk.connection(target.getEnvironmentName()));
+    }
+
+    private void putCallback(DeploymentEntity deployment, DeploymentTargetProfileEntity target, String connectorBaseUrl,
+                             DeskBindingEntity binding, DeskServiceClient.Connection connection) {
         String bridge = environment.getProperty("LOOMAI_DESK_REVIEW_BRIDGE_BASE_URL", "");
         if (!bridge.startsWith("https://") || java.net.URI.create(bridge).getHost() == null) {
             throw new ResponseStatusException(SERVICE_UNAVAILABLE, "Desk review bridge HTTPS origin is not configured.");
@@ -165,7 +189,6 @@ public class DeskBindingProvisioner {
             Map.entry("callbackSigningSecret", secrets.resolveSecret(binding.getCallbackKeyRef())),
             Map.entry("reviewBridgeUrl", bridge.replaceAll("/$", "") + "/api/desk/bridge/v1/bindings/" + binding.getId() + "/reviews"),
             Map.entry("reviewBridgeKey", secrets.resolveSecret(binding.getBridgeKeyRef())), Map.entry("enabled", true)));
-        binding.setStatus("APPLYING"); binding.setUpdatedAt(Instant.now()); bindings.save(binding);
     }
 
     private void requireOwnership(DeskBindingEntity binding, DeploymentEntity deployment, DeploymentTargetProfileEntity target) {

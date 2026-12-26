@@ -288,5 +288,10 @@ public class FleetPlacement {
             p.connector().setUpdatedAt(Instant.now());
         }
         require(inspection.verified(p.snapshot()),"FLEET_LIVE_CHECK_FAILED");
+        if (b.desk()) {
+            var target = targets.requireActiveProfile(p.snapshot().current().getTargetProfileId());
+            provider.refreshPlacementCallback(p.snapshot(),target,embed ? runtime : connector,
+                embed ? p.publicUrl() : p.oldUrl());
+        }
     }
 }

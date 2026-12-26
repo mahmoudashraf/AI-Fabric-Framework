@@ -1439,6 +1439,22 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
 
     private record AuthorizedCoolifyResource(ManagedResourceOwnershipService.Receipt receipt, boolean present) { }
 
+    void refreshPlacementCallback(FleetInspection.Snapshot snapshot, DeploymentTargetProfileEntity target,
+                                  CoolifyApplicationSummary application, String origin) {
+        var fqdn = normalizeRuntimeBaseUrl(application.fqdn());
+        if (fqdn == null && stagingTransfer != null) {
+            String id = snapshot.brain().getId();
+            boolean privateRoute = origin.equals("http://loomai-runtime-" + id + ":8097")
+                || origin.equals("http://loomai-connector-" + id + ":8082");
+            // The private edge is stationary. Its placement pin changes after the Fleet receipt.
+            if (stagingTransfer.privateDeskOrigin(snapshot.brain(),target,snapshot.version().getId(),
+                privateRoute,false,ConnectorPlacement.SEPARATE) != null) return;
+        }
+        if (!origin.equals(fqdn) || deskBindingProvisioner == null)
+            throw FleetReleaseTrust.denied("FLEET_DESK_ORIGIN_DRIFT");
+        deskBindingProvisioner.refreshPlacementCallback(snapshot.brain(),target,snapshot.current(),origin);
+    }
+
     void requirePlacementOwner(CoolifyConnection connection, DeploymentProviderResourceHandleEntity handle) {
         requireOwnedHandle(connection,handle,false);
     }
