@@ -56,8 +56,26 @@ class FleetInspection {
             && version.getAiFabricFrameworkVersion().equals(manifest.path("aiFabricFrameworkVersion").textValue()),
             "FLEET_PUBLICATION_DRIFT");
         var config = (ObjectNode) manifest;
+        normalizeComposition(mapper, config);
         config.remove(List.of("versionId", "versionLabel", "publishedAt", "aiFabricFrameworkVersion","reindexRequired"));
         return config;
+    }
+
+    // The framework version is an input to both copies of the composition digest.
+    // Validate the original receipt first; compare every other field, including section hashes.
+    static void normalizeComposition(ObjectMapper mapper, ObjectNode config) {
+        require(config.get("compositionProvenance") instanceof ObjectNode, "FLEET_COMPOSITION_MISSING");
+        var receipt = (ObjectNode) config.get("compositionProvenance");
+        var version = config.path("aiFabricFrameworkVersion").textValue();
+        require(version != null && version.equals(receipt.path("aiFabricFrameworkVersion").textValue()),
+            "FLEET_COMPOSITION_FRAMEWORK_DRIFT");
+        var evidence = receipt.deepCopy();
+        evidence.remove("compositionHash");
+        String digest = DeploymentEvidenceFingerprint.hash(mapper, evidence);
+        require(digest.equals(receipt.path("compositionHash").textValue())
+            && digest.equals(config.path("compositionHash").textValue()), "FLEET_COMPOSITION_DRIFT");
+        receipt.remove(List.of("compositionHash","aiFabricFrameworkVersion"));
+        config.remove("compositionHash");
     }
 
     static List<String> diff(ObjectNode old, ObjectNode next) {
@@ -80,7 +98,7 @@ class FleetInspection {
             .findFirst().orElseThrow(() -> denied("FLEET_RELEASE_MISSING"));
     }
 
-    Snapshot inspect(String id, String target, String release, Manifest m, boolean compile) {
+    Snapshot inspect(String id, String target, String release, Manifest m, boolean compile, String reservedVersion) {
         var brain = locked(id);
         var r = latest(id,target);
         require(release.equals(r.getId()) && "APPLIED_VERIFIED".equals(r.getStatus())
@@ -104,7 +122,7 @@ class FleetInspection {
             || m.predecessors().contains(before.getAiFabricFrameworkVersion())), "FLEET_INCOMPATIBLE");
         var observed = observe(profile, r, old, mode);
         var next = compile && !m.framework().equals(before.getAiFabricFrameworkVersion())
-            ? publisher.compileFleetVersion(brain,before) : before;
+            ? publisher.compileFleetVersion(brain,before,reservedVersion) : before;
         if (compile) {
             compiler.requireRuntimeArtifactCompatible(next);
             require(next == before || !next.isReindexRequired(), "FLEET_REINDEX_REVIEW_REQUIRED");

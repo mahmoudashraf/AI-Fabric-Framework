@@ -1552,7 +1552,7 @@ public class DeploymentService {
         assertNotArchived(deployment, "publish draft");
         assertActiveEditableDraft(deployment, draft, "be published");
         workspaceSecurityProjection.synchronizeBeforePublication(deploymentId);
-        DeploymentVersionEntity version = compilePublication(deployment, draft);
+        DeploymentVersionEntity version = compilePublication(deployment, draft, null);
         versionRepository.save(version);
         Instant now = version.getPublishedAt();
         String versionLabel = version.getVersionLabel();
@@ -1602,7 +1602,7 @@ public class DeploymentService {
     }
 
     // Fleet releases compile a frozen publication, never the workspace's editable draft.
-    DeploymentVersionEntity compileFleetVersion(DeploymentEntity deployment, DeploymentVersionEntity applied) {
+    DeploymentVersionEntity compileFleetVersion(DeploymentEntity deployment, DeploymentVersionEntity applied, String reservedVersion) {
         deploymentAccessService.requireDeploymentAdminAccess(deployment);
         assertDeletionNotPending(deployment, "upgrade");
         assertNotArchived(deployment, "upgrade");
@@ -1613,10 +1613,14 @@ public class DeploymentService {
         var source = draftRepository.findById(applied.getSourceDraftId())
             .filter(d -> deployment.getId().equals(d.getDeploymentId()) && "PUBLISHED".equals(d.getStatus()))
             .orElseThrow(() -> new ResponseStatusException(CONFLICT, "FLEET_PUBLICATION_MISSING"));
-        return compilePublication(deployment, source);
+        if (reservedVersion != null && (!reservedVersion.matches("ver-[a-f0-9]{8}")
+            || versionRepository.existsById(reservedVersion))) {
+            throw new ResponseStatusException(CONFLICT, "FLEET_VERSION_UNAVAILABLE");
+        }
+        return compilePublication(deployment, source, reservedVersion);
     }
 
-    private DeploymentVersionEntity compilePublication(DeploymentEntity deployment, DeploymentDraftEntity draft) {
+    private DeploymentVersionEntity compilePublication(DeploymentEntity deployment, DeploymentDraftEntity draft, String reservedVersion) {
         String deploymentId = deployment.getId();
         if (!EntityConfigContractService.CONTRACT_VERSION_V04.equals(
             draft.getEntityConfigContractVersion()
@@ -1646,7 +1650,7 @@ public class DeploymentService {
         }
 
         long nextVersion = versionRepository.countByDeploymentId(deployment.getId()) + 1;
-        String versionId = generateId("ver");
+        String versionId = reservedVersion == null ? generateId("ver") : reservedVersion;
         String versionLabel = "v" + nextVersion;
 
         DeploymentVersionEntity activeVersion = deployment.getActiveVersionId() != null

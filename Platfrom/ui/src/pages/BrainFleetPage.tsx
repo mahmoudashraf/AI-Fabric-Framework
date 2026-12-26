@@ -9,7 +9,7 @@ import { usePlatformAuth } from '../auth/PlatformAuthProvider'
 type Target = { deploymentId: string; name: string; customerId: string; targetId: string | null; environment: string
   releaseId: string | null; verifiedRelease: string | null; verifiedAt: string | null; framework: string | null; disposition: string }
 type Run = { id: string; revision: number; state: string; environment: string; scopeHash: string; updatedAt: string }
-type Item = { id: string; deploymentId: string; sourceRelease: string; sourceFramework: string; newRelease?: string
+type Item = { id: string; deploymentId: string; sourceRelease: string; sourceFramework: string; newRelease?: string; desiredVersion?: string
   rollbackRelease?: string; state: string; reason?: string; changedFields: string; mode: string; targetId: string }
 type Report = { run: Run; items: Item[]; manifest: { framework: string; service: string; runtime: { index: string } }
   evidence: { revision: number; phase: string; outcome: string; at: string; freeMiB?: number; requiredMiB?: number; outageSeconds?: number }[] }
@@ -133,6 +133,7 @@ export function BrainFleetPage() {
         <Stack {...line}><Typography fontWeight={600}>{index === 0 ? 'Canary' : index + 1} · {i.deploymentId}</Typography>
           <Chip size="small" label={label(i.state)} />{i.reason && <Typography>{label(i.reason)}</Typography>}</Stack>
         <Typography variant="body2">{i.targetId} · {label(i.mode)} · {i.sourceFramework} → {plan.manifest.framework}</Typography>
+        {i.desiredVersion && <Typography variant="body2">Target version: {i.desiredVersion}</Typography>}
         <Typography variant="body2">Previous: {i.sourceRelease} · New: {i.newRelease ?? 'Pending'} · Rollback: {i.rollbackRelease ?? 'Not requested'}</Typography>
         <Typography variant="body2" color={i.changedFields ? 'warning.main' : 'text.secondary'}>
           {i.changedFields ? 'Configuration changes: ' + i.changedFields : 'Published configuration unchanged'}</Typography>

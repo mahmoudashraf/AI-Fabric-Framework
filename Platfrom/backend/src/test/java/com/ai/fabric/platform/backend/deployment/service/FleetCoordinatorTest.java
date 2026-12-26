@@ -88,7 +88,8 @@ class FleetCoordinatorTest {
         var old=new DeploymentReleaseEntity(); old.setId("old");old.setTargetProfileId("worker");old.setSourceArtifactId("dsa-old");
         source = new FleetInspection.Snapshot(brain,old,before,after,hex,hex,digest,"EMBEDDED",List.of());
         when(inspection.hash(any())).thenAnswer(call -> DeploymentEvidenceFingerprint.hash(mapper, mapper.valueToTree((Object)call.getArgument(0))));
-        when(inspection.inspect(eq("brain"),eq("worker"),eq("old"),any(),eq(true))).thenReturn(source);
+        when(inspection.inspect(eq("brain"),eq("worker"),eq("old"),any(),eq(true),isNull())).thenReturn(source);
+        when(inspection.inspect(eq("brain"),eq("worker"),eq("old"),any(),eq(true),eq("v2"))).thenReturn(source);
         var candidate=mock(DeploymentSourceArtifactSummary.class); when(candidate.id()).thenReturn("dsa-new");
         when(deployments.listCompatibleSourceArtifacts("brain","v2")).thenReturn(List.of(candidate));
         var saved=mock(DeploymentReleaseSummary.class);when(saved.id()).thenReturn("new");
@@ -96,7 +97,7 @@ class FleetCoordinatorTest {
         rel.setId("new");rel.setSourceArtifactId("dsa-new");rel.setDeploymentVersionId("v2");
         rel.setStatus("APPLIED_VERIFIED");rel.setVerificationStatus("PASSED");
         when(inspection.latest("brain","worker")).thenReturn(rel);
-        when(inspection.inspect(eq("brain"),eq("worker"),eq("new"),any(),eq(false))).thenReturn(
+        when(inspection.inspect(eq("brain"),eq("worker"),eq("new"),any(),eq(false),isNull())).thenReturn(
             new FleetInspection.Snapshot(brain,rel,after,after,hex,hex,digest,"EMBEDDED",List.of()));
         when(inspection.verified(any())).thenReturn(true);
     }
@@ -135,6 +136,7 @@ class FleetCoordinatorTest {
 
     @Test void previewCannotWriteOrConsumeAStaleDecision() {
         var r=service.preview(plan);
+        assertThat(r.items().getFirst().desiredVersion()).isEqualTo("v2");
         assertThat(service.preview(plan).run()).isEqualTo(r.run());
         assertThatThrownBy(() -> service.preview(new Plan(plan.operationKey(),plan.release(),List.of(new Selection("x","y","z")))))
             .hasMessageContaining("OPERATION_KEY_REUSED");
@@ -189,6 +191,41 @@ class FleetCoordinatorTest {
         verifyNoInteractions(rollback);
     }
 
+    private com.fasterxml.jackson.databind.node.ObjectNode manifest(String version,String permission) {
+        var config=mapper.createObjectNode().put("aiFabricFrameworkVersion",version);
+        var receipt=config.putObject("compositionProvenance").put("aiFabricFrameworkVersion",version);
+        receipt.putObject("sectionHashes").put("security",permission);
+        var digest=DeploymentEvidenceFingerprint.hash(mapper,receipt);
+        receipt.put("compositionHash",digest);
+        return config.put("compositionHash",digest);
+    }
+
+    @Test void onlyFrameworkMetadataIsNormalizedAfterVerifyingBothHashes() {
+        var old=manifest("0.8.74","read");
+        var next=manifest("0.8.82","read");
+        var write=manifest("0.8.82","write");
+        for (var config:List.of(old,next,write)) {
+            FleetInspection.normalizeComposition(mapper,config);
+            config.remove("aiFabricFrameworkVersion");
+        }
+        assertThat(FleetInspection.diff(old,next)).isEmpty();
+        assertThat(FleetInspection.diff(old,write)).containsExactly("compositionProvenance");
+        var stale=manifest("0.8.82","read");
+        stale.withObject("/compositionProvenance/sectionHashes").put("security","write");
+        assertThatThrownBy(() -> FleetInspection.normalizeComposition(mapper,stale))
+            .hasMessageContaining("COMPOSITION_DRIFT");
+        var altered=manifest("0.8.82","read").put("compositionHash",hex);
+        assertThatThrownBy(() -> FleetInspection.normalizeComposition(mapper,altered))
+            .hasMessageContaining("COMPOSITION_DRIFT");
+    }
+
+    @Test void cannotSubstituteVersionAfterPreview() {
+        var r=service.preview(plan);
+        source.desired().setId("different");
+        assertThatThrownBy(() -> step(r,Op.APPROVE,null)).hasMessageContaining("VERSION_DRIFT");
+        verifyNoInteractions(deployments,versions);
+    }
+
     @Test void semanticDiffDoesNotIgnoreRemovedOrNewCapabilities() {
         var a=mapper.createObjectNode().put("actionsConfig","read").put("securityConfig","restricted");
         var b=mapper.createObjectNode().put("actionsConfig","write").put("providerConfig","new");
@@ -219,7 +256,7 @@ class FleetCoordinatorTest {
         var restore=step(failed,Op.ROLLBACK,proof(r,"ROLLBACK","new",0));
         assertThat(restore.run().state()).isEqualTo("ROLLING_BACK");
         rel.setId("replacement");rel.setSourceArtifactId("dsa-old");rel.setDeploymentVersionId("v1");
-        when(inspection.inspect(eq("brain"),eq("worker"),eq("replacement"),any(),eq(false))).thenReturn(source);
+        when(inspection.inspect(eq("brain"),eq("worker"),eq("replacement"),any(),eq(false),isNull())).thenReturn(source);
         assertThatThrownBy(() -> step(restore,Op.VERIFY,proof(r,"RESTORED","old",0))).hasMessageContaining("FRESH_PROOF");
         var complete=step(restore,Op.VERIFY,proof(r,"RESTORED","replacement",0));
         assertThat(complete.run().state()).isEqualTo("ROLLED_BACK");

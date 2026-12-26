@@ -54,9 +54,9 @@ public class FleetCoordinator {
             require(target!=null && target.deploymentId()!=null && target.targetId()!=null && target.releaseId()!=null
                 && ids.add(target.deploymentId()),"FLEET_DISTINCT_BRAINS_REQUIRED");
             mutation.requireAvailableForMutation(target.deploymentId(),target.targetId());
-            var s = inspection.inspect(target.deploymentId(),target.targetId(),target.releaseId(),m,true);
+            var s = inspection.inspect(target.deploymentId(),target.targetId(),target.releaseId(),m,true,null);
             snapshots.add(s);
-            fingerprints.add(List.of(target,s.observed(),s.config(),s.mode(),s.changes()));
+            fingerprints.add(List.of(target,s.observed(),s.config(),s.desired().getId(),s.mode(),s.changes()));
         }
         String run = id("fleet");
         String digest = inspection.hash(request.release().payload());
@@ -202,7 +202,9 @@ public class FleetCoordinator {
 
     private FleetInspection.Snapshot preflight(Item i,Manifest m) {
         mutation.requireAvailableForMutation(i.deploymentId(),i.targetId());
-        var s = inspection.inspect(i.deploymentId(),i.targetId(),i.sourceRelease(),m,true);
+        require(i.desiredVersion()!=null, "FLEET_REPLAN_REQUIRED");
+        var s = inspection.inspect(i.deploymentId(),i.targetId(),i.sourceRelease(),m,true,i.desiredVersion());
+        require(i.desiredVersion().equals(s.desired().getId()), "FLEET_VERSION_DRIFT");
         require(i.fingerprint().equals(s.observed()) && i.desiredConfig().equals(s.config()) && s.changes().isEmpty(),
             "FLEET_PLAN_DRIFT");
         return s;
@@ -227,7 +229,7 @@ public class FleetCoordinator {
             ledger.state(i.id(),"FAILED","RELEASE_NOT_VERIFIED");
             return new Outcome("FAILED",null);
         }
-        var s = inspection.inspect(i.deploymentId(),i.targetId(),expected,m,false);
+        var s = inspection.inspect(i.deploymentId(),i.targetId(),expected,m,false,null);
         require(i.desiredConfig().equals(s.config()) && i.mode().equals(s.mode()) &&
             (rollback ? i.sourceImage() : m.runtime().index()).equals(s.image()),"FLEET_POST_APPLY_DRIFT");
         var proof = proof(report,i,command,rollback?"RESTORED":"VERIFIED",expected,s.image());

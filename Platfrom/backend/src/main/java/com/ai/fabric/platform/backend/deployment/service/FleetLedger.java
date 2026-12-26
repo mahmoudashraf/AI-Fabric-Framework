@@ -61,10 +61,10 @@ public class FleetLedger {
     void add(String runId,int index,FleetInspection.Snapshot s,boolean unchanged) {
         db.update("""
             insert into platform_fleet_item(id,run_id,position_index,deployment_id,target_id,source_release,source_version,
-                source_artifact,source_fingerprint,desired_config,source_image,source_framework,mode,changed_fields,state,updated_at)
-            values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,current_timestamp)
+                source_artifact,source_fingerprint,desired_config,desired_version,source_image,source_framework,mode,changed_fields,state,updated_at)
+            values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,current_timestamp)
             """,id("item"),runId,index,s.brain().getId(),s.current().getTargetProfileId(),s.current().getId(),
-            s.version().getId(),s.current().getSourceArtifactId(),s.observed(),s.config(),s.image(),
+            s.version().getId(),s.current().getSourceArtifactId(),s.observed(),s.config(),s.desired().getId(),s.image(),
             s.version().getAiFabricFrameworkVersion(),s.mode(),String.join(",",s.changes()),
             !s.changes().isEmpty() ? "NEEDS_REVIEW" : unchanged ? "CHECK_CURRENT" : "PREFLIGHT");
     }
