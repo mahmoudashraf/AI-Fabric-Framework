@@ -3,6 +3,7 @@ package com.ai.fabric.platform.backend.deployment.service;
 import com.ai.fabric.platform.backend.deployment.entity.*;
 import com.ai.fabric.platform.backend.deployment.lifecycle.DeploymentTargetMutationService;
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentProviderResourceHandleRepository;
+import com.ai.fabric.platform.backend.deployment.repository.DeploymentReleaseRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -27,6 +28,7 @@ public class FleetPlacement {
     private final FleetInspection inspection;
     private final DeploymentTargetMutationService mutation;
     private final DeploymentProviderResourceHandleRepository handles;
+    private final DeploymentReleaseRepository releases;
     private final DeploymentTargetProfileService targets;
     private final DeploymentSourceArtifactService artifacts;
     private final DeploymentReleaseEndpointService endpoints;
@@ -145,11 +147,22 @@ public class FleetPlacement {
         boolean desk = "true".equals(values.get("REST_CONNECTOR_CONVERSATION_CHANNEL_ENABLED"));
         boolean policy = "REMOTE_HTTP".equals(ManagedDeploymentProfileCatalog.resolveAuthzMode(security));
         String policyOrigin = security.path("authzBaseUrl").asText("").trim();
-        if (policy && !policyOrigin.isEmpty() && !policyOrigin.equals(old)) policy = false;
         require(old!=null && url!=null && !old.equals(url),"FLEET_ENDPOINT_DRIFT");
+        // An older publication can pin a previous placement. It is not proof of the active
+        // policy endpoint: bind the actual pre-move origin to the independent host observation.
+        if (policy && !policyOrigin.isEmpty() && !policyOrigin.equals(old)) {
+            require(releases.findByDeploymentIdOrderByCreatedAtDesc(r.getDeploymentId()).stream()
+                .filter(prior -> r.getDeploymentId().equals(prior.getDeploymentId())
+                    && "APPLIED_VERIFIED".equals(prior.getStatus()) && "PASSED".equals(prior.getVerificationStatus())
+                    && prior.getProvisioningDetailsJson()!=null)
+                .anyMatch(prior -> policyOrigin.equals(endpoints.connectorBaseUrl(prior))),
+                "FLEET_INDEPENDENT_POLICY_REQUIRES_SEPARATE");
+        }
+        var observed = new TreeMap<>(values);
+        if (policy) observed.put("AUTHZ_BASE_URL",old);
         String internal = desk ? "http://loomai-connector-"+r.getDeploymentId()+":8082" : old;
         return new Prepared(s,c,runtime,connector,new Binding(runtime.getProviderResourceUuid(),
-            connector.getProviderResourceUuid(),s.version().getId(),s.observed(),inspection.hash(values),desk,policy),
+            connector.getProviderResourceUuid(),s.version().getId(),s.observed(),inspection.hash(observed),desk,policy),
             values,old,internal,url);
     }
 
@@ -190,13 +203,15 @@ public class FleetPlacement {
                 boolean embed = "apply".equals(action);
                 require(embed ? "AWAITING_HOST".equals(run.state())
                     : Set.of("AWAITING_CHECKS","INTERRUPTED").contains(run.state()),"FLEET_NOT_READY");
-                require(proof.checkDigest().equals("sha256:"+plan.binding().contract()),"FLEET_CREDENTIAL_DRIFT");
+                // Restore uses the retained pre-move pair even if dispatch stopped part way through.
+                requireContract(plan,proof,false);
                 require(proof.requiredMiB()>=(embed?1280:1792),"FLEET_CAPACITY_UNVERIFIED");
                 state=dispatch(plan,embed);
             } else {
                 boolean embed = "verify".equals(action);
                 require(embed ? "AWAITING_CHECKS".equals(run.state()) :
                     ("restored".equals(action) && "RESTORING".equals(run.state())),"FLEET_NOT_READY");
+                requireContract(plan,proof,embed);
                 finish(plan,embed,id,proof);
                 state = embed ? "VERIFIED" : "ROLLED_BACK";
             }
@@ -209,6 +224,16 @@ public class FleetPlacement {
         ledger.event(id,run.revision(),item.id(),command.operationKey(),hash,actor,phase,state,
             proof==null ? hash : proof.checkDigest().substring(7),proof,start);
         return ledger.read(id,false);
+    }
+
+    private void requireContract(Prepared plan, Proof proof, boolean embedded) {
+        String expected = plan.binding().contract();
+        if (embedded && plan.binding().remotePolicy()) {
+            var observed = new TreeMap<>(plan.values());
+            observed.put("AUTHZ_BASE_URL",ConnectorPlacement.ORIGIN);
+            expected = inspection.hash(observed);
+        }
+        require(proof.checkDigest().equals("sha256:"+expected),"FLEET_CREDENTIAL_DRIFT");
     }
 
     static CoolifyApplicationRuntimeSettings limits(boolean embedded) {
