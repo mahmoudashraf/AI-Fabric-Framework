@@ -1088,6 +1088,74 @@ class DocumentKnowledgeServiceLifecycleTest {
         return newService(new DocumentRuntimeIdentity("tenant-a", "customer-a", "deployment-a", target, release));
     }
 
+    @Test
+    void exactDocumentsKeepPublicationAndProcessingThroughPreviewIndexAndRecovery() throws Exception {
+        var files = new ExactFiles(testRoot, documentProperties);
+        documentConnector = files.connector();
+        service = newService();
+        var filter = new DocumentActiveVersionFilter(sourceRepository, files.identity, documentProperties, new ObjectMapper());
+        assertThat(service.connectorStatus(tenantA()).ready()).isTrue();
+        for (var entry : files.documents) {
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            metadata.put("sourceCategory", "customer-document");
+            if (entry.publicApproved()) metadata.put("publicationStatus", "PUBLIC_APPROVED");
+            var command = new DocumentKnowledgeService.RegisterSourceCommand(
+                "document-knowledge", entry.reference(), "tenant", metadata);
+            var id = service.register(tenantA(), command, "register-" + entry.versionId()).sourceId();
+            var settings = service.preparation(tenantA(), id);
+            assertThat(settings.configuration().processing()).isEqualTo(entry.processing());
+            assertThat(service.preview(tenantA(), id).chunkCount()).isPositive();
+            int previous = queuedDocuments.size();
+            var indexed = service.index(tenantA(), id, "index-" + entry.versionId());
+            complete(indexWorkIds(indexed));
+            service.reconcile(tenantA(), id, "complete-" + entry.versionId());
+            assertThat(queuedDocuments.size()).isGreaterThan(previous);
+            var evidence = new LinkedHashMap<>(queuedDocuments.get(previous).vectorMetadata());
+            assertThat(filter.accepts("document", evidence)).isTrue();
+            evidence.put("tenantId", "other");
+            assertThat(filter.accepts("document", evidence)).isFalse();
+            evidence.put("tenantId", "tenant-a");
+            if (entry.publicApproved()) evidence.remove("publicationStatus");
+            else evidence.put("publicationStatus", "PUBLIC_APPROVED");
+            assertThat(filter.accepts("document", evidence)).isFalse();
+        }
+        assertThat(service.list(tenantA())).hasSize(14);
+        var reloaded = newService();
+        assertThat(reloaded.list(tenantA())).hasSize(14);
+        var settings = reloaded.preparation(tenantA(), reloaded.list(tenantA()).getFirst().sourceId());
+        var altered = files.documents.stream().map(ApprovedS3Documents.Entry::processing)
+            .filter(value -> !value.equals(settings.configuration().processing())).findFirst().orElseThrow();
+        var update = new DocumentKnowledgeService.PreparationUpdate(settings.revision(), new DocumentPreparation(altered, null, null));
+        assertThatThrownBy(() -> reloaded.savePreparation(tenantA(), settings.sourceId(), update))
+            .isInstanceOf(DocumentKnowledgeException.class);
+        Files.delete(files.manifest);
+        assertThat(reloaded.list(tenantA())).isEmpty();
+        assertThatThrownBy(() -> reloaded.preview(tenantA(), settings.sourceId())).isInstanceOf(RuntimeException.class);
+        assertThat(filter.accepts("document", queuedDocuments.getFirst().vectorMetadata())).isFalse();
+    }
+
+    @Test
+    void exactRegistrationRejectsUnapprovedPathsVisibilityAndOwnersBeforeContactingStorage() throws Exception {
+        var files = new ExactFiles(testRoot, documentProperties);
+        documentConnector = files.connector();
+        documentProperties.setAllowedDatasetIds(List.of("document-knowledge", "alternate"));
+        service = newService();
+        Map<String, Object> published = Map.of("publicationStatus", "PUBLIC_APPROVED");
+        var valid = new DocumentKnowledgeService.RegisterSourceCommand("document-knowledge", "file-0.txt", "tenant", published);
+        assertThatThrownBy(() -> service.register(tenantB(), valid, "wrong-owner")).isInstanceOf(DocumentKnowledgeException.class);
+        for (var invalid : List.of(
+                new DocumentKnowledgeService.RegisterSourceCommand("alternate", "file-0.txt", "tenant", published),
+                new DocumentKnowledgeService.RegisterSourceCommand("document-knowledge", "file-14.txt", "tenant", published),
+                new DocumentKnowledgeService.RegisterSourceCommand("document-knowledge", "file-0.txt", "private", published),
+                new DocumentKnowledgeService.RegisterSourceCommand("document-knowledge", "file-0.txt", "tenant", Map.of()),
+                new DocumentKnowledgeService.RegisterSourceCommand("document-knowledge", "file-13.txt", "tenant", published))) {
+            assertThatThrownBy(() -> service.register(tenantA(), invalid, "invalid"))
+                .isInstanceOf(DocumentKnowledgeException.class).hasMessageContaining("not approved");
+        }
+        verifyNoInteractions(files.client, queueService);
+    }
+
+
     private DocumentKnowledgeProperties properties() {
         DocumentKnowledgeProperties properties = new DocumentKnowledgeProperties();
         properties.setEnabled(true);

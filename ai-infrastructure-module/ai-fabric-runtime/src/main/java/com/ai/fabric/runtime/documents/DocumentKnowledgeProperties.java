@@ -197,6 +197,23 @@ public class DocumentKnowledgeProperties {
         private String allowedEndpointHost;
         private boolean allowPrivateEndpoint;
         private boolean objectVersioningAvailable;
+        private String approvedManifestPath;
+        private String approvedManifestSha256;
+        private ApprovedS3Documents approvedDocuments;
+
+        public String getApprovedManifestPath() { return approvedManifestPath; }
+        public void setApprovedManifestPath(String path) { approvedManifestPath = path; }
+        public String getApprovedManifestSha256() { return approvedManifestSha256; }
+        public void setApprovedManifestSha256(String sha256) { approvedManifestSha256 = sha256; }
+
+        // This is not a bindable property. Only the connector can install a verified selection.
+        void install(ApprovedS3Documents documents) { approvedDocuments = documents; }
+
+        ApprovedS3Documents selection() {
+            if (approvedDocuments == null && (approvedManifestPath != null || approvedManifestSha256 != null))
+                throw ApprovedS3Documents.unavailable();
+            return approvedDocuments;
+        }
 
         public String getEndpoint() { return endpoint; }
         public void setEndpoint(String endpoint) { this.endpoint = endpoint; }

@@ -74,12 +74,18 @@ public class DocumentConnectorConfiguration {
     @Bean(destroyMethod = "close")
     DocumentSourceConnector documentSourceConnector(
         DocumentKnowledgeProperties properties,
-        DocumentTemporaryFileManager temporaryFiles
+        DocumentTemporaryFileManager temporaryFiles,
+        DocumentRuntimeIdentity identity
     ) {
         DocumentKnowledgeProperties.Connector connector = properties.getConnector();
         if (connector.getType() == null) {
             throw new IllegalStateException("loomai.documents.connector.type is required when document knowledge is enabled");
         }
+        var selection = ApprovedS3Documents.load(properties, identity);
+        // A missing recovery reader must never select the host's default credentials.
+        if (selection != null && (!StringUtils.hasText(connector.getS3().getAccessKey())
+            || !StringUtils.hasText(connector.getS3().getSecretKey()))) throw ApprovedS3Documents.unavailable();
+        connector.getS3().install(selection);
         return switch (connector.getType()) {
             case MOUNTED_FOLDER -> new MountedFolderDocumentSourceConnector(
                 Path.of(required(connector.getMountedFolder().getRoot(), "Mounted document root")),
@@ -94,7 +100,8 @@ public class DocumentConnectorConfiguration {
                 connector.getBindingRef(),
                 connector.getS3().isObjectVersioningAvailable(),
                 properties.getPolicy(),
-                temporaryFiles
+                temporaryFiles,
+                selection
             );
         };
     }

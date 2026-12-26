@@ -32,7 +32,9 @@ final class DocumentSourceScope {
             && properties.getAllowedDatasetIds() != null
             && properties.getAllowedDatasetIds().contains(source.getDatasetId())
             && source.getConnectorScopeDigest() != null
-            && source.getConnectorScopeDigest().equals(storageDigest(properties, mapper));
+            && source.getConnectorScopeDigest().equals(storageDigest(properties, mapper))
+            && (properties.getConnector().getS3().selection() == null
+                || properties.getConnector().getS3().selection().permits(boundary, source, mapper));
     }
 
     static String storageDigest(DocumentKnowledgeProperties properties, ObjectMapper mapper) {
@@ -43,8 +45,10 @@ final class DocumentSourceScope {
                     Path.of(required(connector.getMountedFolder().getRoot())).toRealPath(LinkOption.NOFOLLOW_LINKS).toString());
                 case S3_COMPATIBLE_OBJECT_STORAGE -> {
                     var s3 = connector.getS3();
-                    yield List.of(connector.getType().name(), origin(s3.getEndpoint()), required(s3.getRegion()),
-                        required(s3.getBucket()), DocumentConnectorSupport.normalizePrefix(s3.getPrefix()));
+                    var location = new java.util.ArrayList<>(List.of(connector.getType().name(), origin(s3.getEndpoint()),
+                        required(s3.getRegion()), required(s3.getBucket()), DocumentConnectorSupport.normalizePrefix(s3.getPrefix())));
+                    if (s3.selection() != null) location.add(s3.selection().digest());
+                    yield location;
                 }
             };
             return DocumentConnectorSupport.sha256(mapper.writeValueAsString(identity));
