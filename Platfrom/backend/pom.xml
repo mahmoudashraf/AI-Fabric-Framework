@@ -14,7 +14,7 @@
 
     <groupId>com.ai.fabric</groupId>
     <artifactId>ai-enablement-platform-backend</artifactId>
-    <version>1.1.1</version>
+    <version>1.1.2</version>
     <name>AI Enablement Platform Backend</name>
     <description>Control-plane backend for configurable AI enablement deployments</description>
 

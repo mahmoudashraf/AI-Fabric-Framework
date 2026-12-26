@@ -4,6 +4,7 @@ import com.ai.fabric.platform.backend.deployment.entity.*;
 import com.ai.fabric.platform.backend.deployment.lifecycle.DeploymentTargetMutationService;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentReleaseSummary;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentSourceArtifactSummary;
+import com.ai.fabric.platform.backend.deployment.repository.DeploymentRepository;
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentVersionRepository;
 import com.ai.fabric.platform.backend.security.PlatformPrincipal;
 import com.ai.fabric.platform.backend.security.PlatformRole;
@@ -168,6 +169,65 @@ class FleetCoordinatorTest {
         assertThatThrownBy(() -> step(paused,Op.DRAIN,proof(r,"PREPARE","old",0))).hasMessageContaining("NOT_READY");
         assertThat(step(paused,Op.CANCEL,null).run().state()).isEqualTo("CANCELLED");
         verifyNoInteractions(deployments);
+    }
+
+    @Test void reservationStopsPlanningAndDrainButNotSignedReleaseOfOriginalWriter() throws Exception {
+        when(inspection.recoveryReserved("worker")).thenReturn(true);
+        assertThatThrownBy(() -> service.preview(plan)).hasMessageContaining("RECOVERY_RESERVED");
+        assertThat(ledger.list(null)).isEmpty();
+        when(inspection.recoveryReserved("worker")).thenReturn(false);
+        var r = running();
+        when(inspection.recoveryReserved("worker")).thenReturn(true);
+        assertThatThrownBy(() -> step(r,Op.DRAIN,proof(r,"PREPARE","old",0))).hasMessageContaining("RECOVERY_RESERVED");
+        when(inspection.recoveryReserved("worker")).thenReturn(false);
+        var drain = step(r,Op.DRAIN,proof(r,"PREPARE","old",0));
+        when(inspection.recoveryReserved("worker")).thenReturn(true);
+        assertThatThrownBy(() -> step(drain,Op.APPLY,proof(drain,"DRAINED","old",0))).hasMessageContaining("RECOVERY_RESERVED");
+        assertThat(step(drain,Op.RELEASE,proof(r,"REOPENED","old",0)).run().state()).isEqualTo("CANCELLED");
+        verifyNoInteractions(deployments,versions);
+    }
+
+    @Test void customerSeesOnlyTheExactTargetsLatestAttemptAndApprovedUpgrade() {
+        jdbc.execute("""
+            create table platform_deployment_versions (
+                deployment_id varchar(64), id varchar(64), ai_fabric_framework_version varchar(64))
+            """);
+        jdbc.execute("""
+            create table platform_deployment_releases (
+                deployment_id varchar(64), target_profile_id varchar(64), id varchar(64),
+                deployment_version_id varchar(64), status varchar(64), verification_status varchar(64), created_at int)
+            """);
+        jdbc.update("""
+            insert into platform_deployment_versions values ('brain','v1','0.8.81'),('brain','v0','0.8.75')
+            """);
+        jdbc.update("""
+            insert into platform_deployment_releases values
+              ('brain','worker','old','v1','APPLIED_VERIFIED','PASSED',1),
+              ('brain','elsewhere','earlier','v0','APPLIED_VERIFIED','PASSED',1),
+              ('other','foreign','outside','v1','APPLIED_VERIFIED','PASSED',1)
+            """);
+        var deployments = mock(DeploymentRepository.class);
+        var access = mock(DeploymentAccessService.class);
+        var inventory = new FleetInventory(jdbc,mapper,deployments,access,inspection);
+        var brain = source.brain();
+        brain.setActiveVersionId("v1");
+        when(deployments.findById("brain")).thenReturn(Optional.of(brain));
+        when(access.requireDeploymentAccess(brain)).thenReturn(brain);
+        var preview = service.preview(plan);
+        assertThat(inventory.customer("brain","worker").proposedFramework()).isNull();
+        step(preview,Op.APPROVE,null);
+        assertThat(inventory.customer("brain","worker"))
+            .isEqualTo(new FleetInventory.CustomerView("brain","0.8.81","0.8.82","PREFLIGHT"));
+        assertThat(inventory.customer("brain",null)).isEqualTo(inventory.customer("brain","worker"));
+        assertThat(inventory.customer("brain","elsewhere"))
+            .isEqualTo(new FleetInventory.CustomerView("brain","0.8.75",null,null));
+        assertThat(inventory.customer("brain","foreign"))
+            .isEqualTo(new FleetInventory.CustomerView("brain",null,null,null));
+        jdbc.update("insert into platform_deployment_releases values ('brain','worker','later','v1','FAILED','FAILED',2)");
+        assertThat(inventory.customer("brain","worker"))
+            .isEqualTo(new FleetInventory.CustomerView("brain",null,null,null));
+        when(access.requireDeploymentAccess(brain)).thenThrow(new ResponseStatusException(org.springframework.http.HttpStatus.FORBIDDEN));
+        assertThatThrownBy(() -> inventory.customer("brain","elsewhere")).isInstanceOf(ResponseStatusException.class);
     }
 
     @Test void lostReplyRestartAndBusyCanaryDoNotDuplicateAWrite() throws Exception {

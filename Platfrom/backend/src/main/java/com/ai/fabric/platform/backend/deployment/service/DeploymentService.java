@@ -1601,6 +1601,10 @@ public class DeploymentService {
         return toVersionSummary(version);
     }
 
+    boolean isRecoveryDestination(String targetId) {
+        return productionRecovery != null && productionRecovery.destination().equals(targetId);
+    }
+
     // Fleet releases compile a frozen publication, never the workspace's editable draft.
     DeploymentVersionEntity compileFleetVersion(DeploymentEntity deployment, DeploymentVersionEntity applied, String reservedVersion) {
         deploymentAccessService.requireDeploymentAdminAccess(deployment);
@@ -1917,7 +1921,7 @@ public class DeploymentService {
         if (recoverySource != null) {
             if (productionRecovery == null) throw new ResponseStatusException(CONFLICT, "Recovery is disabled.");
             retained = productionRecovery.requireApply(deployment, recoverySource, version, targetProfile);
-        } else if (productionRecovery != null && productionRecovery.destination().equals(targetProfile.getId())) {
+        } else if (isRecoveryDestination(targetProfile.getId())) {
             throw new ResponseStatusException(CONFLICT, "This destination is reserved for reviewed recovery.");
         }
         if (CustomerHostedTargetOwnership.isCustomerHosted(targetProfile)) {

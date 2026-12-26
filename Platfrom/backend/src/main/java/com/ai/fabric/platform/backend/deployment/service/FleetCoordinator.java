@@ -54,6 +54,7 @@ public class FleetCoordinator {
             require(target!=null && target.deploymentId()!=null && target.targetId()!=null && target.releaseId()!=null
                 && ids.add(target.deploymentId()),"FLEET_DISTINCT_BRAINS_REQUIRED");
             mutation.requireAvailableForMutation(target.deploymentId(),target.targetId());
+            require(!inspection.recoveryReserved(target.targetId()),"FLEET_RECOVERY_RESERVED");
             var s = inspection.inspect(target.deploymentId(),target.targetId(),target.releaseId(),m,true,null);
             snapshots.add(s);
             fingerprints.add(List.of(target,s.observed(),s.config(),s.desired().getId(),s.mode(),s.changes()));
@@ -130,7 +131,8 @@ public class FleetCoordinator {
                     }
                     case RELEASE -> {
                         require(!pending && "DRAINING".equals(current.state()),"FLEET_RECONCILE_FIRST");
-                        preflight(current,report.manifest());
+                        // A reservation added after drain must not block proof that the original writer is back.
+                        checkSource(current,report.manifest());
                         proof = proof(report,current,request,"REOPENED",current.sourceRelease(),current.sourceImage());
                         ledger.state(itemId,"CANCELLED","ORIGINAL_RESTORED");
                         ledger.active(null);
@@ -201,6 +203,11 @@ public class FleetCoordinator {
     }
 
     private FleetInspection.Snapshot preflight(Item i,Manifest m) {
+        require(!inspection.recoveryReserved(i.targetId()),"FLEET_RECOVERY_RESERVED");
+        return checkSource(i,m);
+    }
+
+    private FleetInspection.Snapshot checkSource(Item i,Manifest m) {
         mutation.requireAvailableForMutation(i.deploymentId(),i.targetId());
         require(i.desiredVersion()!=null, "FLEET_REPLAN_REQUIRED");
         var s = inspection.inspect(i.deploymentId(),i.targetId(),i.sourceRelease(),m,true,i.desiredVersion());

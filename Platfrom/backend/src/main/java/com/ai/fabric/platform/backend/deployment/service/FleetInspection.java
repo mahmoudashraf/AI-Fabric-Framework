@@ -36,6 +36,10 @@ class FleetInspection {
                     DeploymentVersionEntity desired, String observed, String config, String image,
                     String mode, List<String> changes) {}
 
+    boolean recoveryReserved(String targetId) {
+        return publisher.isRecoveryDestination(targetId);
+    }
+
     void checkRelease(Manifest m) {
         trust.artifact(m, artifacts.require(m.runtimeArtifact()), compiler.frameworkVersion());
     }

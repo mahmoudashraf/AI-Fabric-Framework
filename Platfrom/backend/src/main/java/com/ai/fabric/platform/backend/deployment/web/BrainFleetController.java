@@ -26,8 +26,9 @@ public class BrainFleetController {
 
     @GetMapping("/brains/{deploymentId}")
     @PreAuthorize("hasAnyRole('CUSTOMER_ADMIN','PLATFORM_ADMIN','PLATFORM_OPERATOR')")
-    public FleetInventory.CustomerView customer(@PathVariable String deploymentId) {
-        return inventory.customer(deploymentId);
+    public FleetInventory.CustomerView customer(@PathVariable String deploymentId,
+        @RequestParam(required=false) String targetProfileId) {
+        return inventory.customer(deploymentId,targetProfileId);
     }
 
     @PostMapping("/plans")

@@ -19,6 +19,7 @@ public class FleetInventory {
     private final com.fasterxml.jackson.databind.ObjectMapper mapper;
     private final DeploymentRepository deployments;
     private final DeploymentAccessService access;
+    private final FleetInspection inspection;
 
     public record Row(String deploymentId, String name, String customerId, String tenantId, String environment,
         String targetId, String releaseId, String versionId, String framework, String artifactId, String image,
@@ -73,6 +74,8 @@ public class FleetInventory {
                     .contains(rs.getString("brain_state"))) reason = "SKIPPED_INACTIVE";
                 else if (!rs.getString("deployment_version_id").equals(rs.getString("active_version_id")))
                     reason = "VERSION_DRIFT";
+                else if (inspection.recoveryReserved(rs.getString("target_profile_id")))
+                    reason = "RESERVED_FOR_RECOVERY";
                 else reason = "LIVE_CHECK_REQUIRED";
                 return new Row(rs.getString("id"), rs.getString("name"), rs.getString("customer_id"),
                     rs.getString("tenant_id"), rs.getString("env"), rs.getString("target_profile_id"),
@@ -82,27 +85,40 @@ public class FleetInventory {
             });
     }
 
-    public CustomerView customer(String deploymentId) {
+    public CustomerView customer(String deploymentId, String targetProfileId) {
         var brain = access.requireDeploymentAccess(deployments.findById(deploymentId)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND)));
-        var live = jdbc.query("""
-            select v.ai_fabric_framework_version from platform_deployment_versions v
-              join platform_deployment_releases r on r.deployment_version_id=v.id and r.deployment_id=v.deployment_id
-            where v.deployment_id=? and v.id=? and r.status='APPLIED_VERIFIED' and r.verification_status='PASSED'
-              and not exists(select 1 from platform_deployment_releases n where n.deployment_id=r.deployment_id
-              and n.target_profile_id=r.target_profile_id and n.created_at>r.created_at)
-            """, (rs,n) -> rs.getString(1), brain.getId(), brain.getActiveVersionId());
-        String current = live.size()==1 ? live.getFirst() : null;
-        var views = jdbc.query("""
-            select i.state,f.manifest from platform_fleet_item i
-            join platform_fleet_run r on r.id=i.run_id join platform_fleet_release f on f.digest=r.manifest_digest
-            where i.deployment_id=? and r.approved_at is not null and r.state<>'CANCELLED'
-            and (i.source_version=? or i.desired_version=?) order by i.updated_at desc limit 1
-            """, (rs,n) -> new CustomerView(deploymentId, current,
-                framework(rs.getString(2)), rs.getString(1)), deploymentId,
-            brain.getActiveVersionId(),brain.getActiveVersionId());
-        return views.isEmpty() ? new CustomerView(deploymentId,current,null,null) : views.getFirst();
+        if (targetProfileId != null && (targetProfileId.isBlank() || targetProfileId.length() > 128))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "FLEET_TARGET_REQUIRED");
+        // Only the latest attempt on this exact destination can describe its status.
+        // Ambiguous ordering, an unrelated replacement, or a failed release cannot inherit a pass.
+        var rows = jdbc.query("""
+            select case when l.status='APPLIED_VERIFIED' and l.verification_status='PASSED'
+                         then v.ai_fabric_framework_version end as framework,
+                   l.target_profile_id,approved.state,approved.manifest
+            from platform_deployment_releases l
+            join platform_deployment_versions v on v.deployment_id=l.deployment_id and v.id=l.deployment_version_id
+            left join (
+                select i.deployment_id,i.target_id,i.source_release,i.new_release,i.rollback_release,
+                       i.state,f.manifest,i.updated_at
+                from platform_fleet_item i
+                join platform_fleet_run r on r.id=i.run_id join platform_fleet_release f on f.digest=r.manifest_digest
+                where i.deployment_id=? and r.approved_at is not null and r.state<>'CANCELLED'
+            ) approved on approved.deployment_id=l.deployment_id and approved.target_id=l.target_profile_id
+                and l.id in (approved.source_release,approved.new_release,approved.rollback_release)
+            where l.deployment_id=? and ((? and v.id=?) or l.target_profile_id=?)
+              and not exists(select 1 from platform_deployment_releases n where n.deployment_id=l.deployment_id
+                and n.target_profile_id=l.target_profile_id and n.id<>l.id and n.created_at>=l.created_at)
+            order by approved.updated_at desc
+            """, (rs,n) -> new TargetView(rs.getString("framework"),rs.getString("manifest")==null ? null : framework(rs.getString("manifest")),rs.getString("state"),
+                rs.getString("target_profile_id")),brain.getId(),brain.getId(),targetProfileId==null,
+            brain.getActiveVersionId(),targetProfileId);
+        if (rows.isEmpty() || rows.stream().anyMatch(row -> !java.util.Objects.equals(row.target(),rows.getFirst().target())))
+            return new CustomerView(deploymentId,null,null,null);
+        var latest = rows.getFirst();
+        return new CustomerView(deploymentId,latest.framework(),latest.proposed(),latest.state());
     }
+    private record TargetView(String framework,String proposed,String state,String target) {}
     private String framework(String manifest) throws java.sql.SQLException {
         try { return mapper.readTree(manifest).path("framework").asText(); }
         catch (java.io.IOException invalid) { throw new java.sql.SQLException("Invalid release record"); }

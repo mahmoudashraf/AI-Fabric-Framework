@@ -26,7 +26,7 @@ import {
   applyDeploymentVersion, fetchCompatibleDeploymentSourceArtifacts, fetchDeploymentAiBehaviourProfiles, fetchDeploymentConfigDiffCenter,
   fetchDeploymentDraft, fetchDeploymentReleases, fetchDeploymentTargetContext,
   fetchDeploymentVerificationRuns, fetchDeploymentVersionManifest, fetchDeploymentVersions, fetchDeploymentTargetOptions, fetchDeploymentTargetProfiles,
-  publishDeploymentDraft, reconcileDeploymentRelease, rerunDeploymentVerification, validateDeploymentDraft,
+  platformRequest, publishDeploymentDraft, reconcileDeploymentRelease, rerunDeploymentVerification, validateDeploymentDraft,
   type DeploymentConfigDiffCenterSummary, type DeploymentDraftResponse, type DeploymentReleaseSummary,
   type DeploymentVersionSummary, type AiBehaviourCatalogue,
 } from '../api/platformApi'
@@ -246,6 +246,15 @@ function UpdatesWorkspace() {
   const canAdmin = access?.canAdmin === true
   const auth = usePlatformAuth()
   const customer = auth.session?.role === 'CUSTOMER_ADMIN'
+  const fleet = useQuery({
+    queryKey: ['customer-brain-upgrade', brainId, targetProfileId, auth.session?.customerId, auth.session?.actorId],
+    enabled: customer && !!auth.session?.customerId && !!brainId && selectedDeploymentId === brainId && !!targetProfileId,
+    gcTime: 0, retry: false,
+    queryFn: ({ signal }) => platformRequest<{ deploymentId: string; currentFramework: string | null; proposedFramework: string | null; state: string | null }>(
+      '/api/platform/brain-upgrades/brains/' + encodeURIComponent(brainId) + '?targetProfileId=' + encodeURIComponent(targetProfileId ?? ''), { signal }),
+  })
+  const upgrade = customer && selectedDeploymentId === brainId && fleet.isSuccess && !fleet.isPlaceholderData &&
+    fleet.data.deploymentId === brainId ? fleet.data : undefined
   const navigate = useNavigate()
   const location = useLocation()
   const client = useQueryClient()
@@ -339,7 +348,7 @@ function UpdatesWorkspace() {
 
   const refresh = useCallback(async () => {
     await Promise.all(['deployment-draft', 'deployment-config-diff-center', 'deployment-versions', 'deployment-releases',
-      'deployment-workspace', 'deployment-verification-runs', 'brain-updates-target', 'deployments'].map(key =>
+      'deployment-workspace', 'deployment-verification-runs', 'brain-updates-target', 'customer-brain-upgrade', 'deployments'].map(key =>
       client.invalidateQueries({ queryKey: key === 'deployments' ? [key] : [key, brainId] })))
   }, [brainId, client])
   const wasReleasing = useRef(false)
@@ -461,7 +470,7 @@ function UpdatesWorkspace() {
 
   return <Box data-brain-updates sx={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, minWidth: 0,
     '& td, & th': { overflowWrap: 'anywhere' } }}>
-    <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1} sx={{ flexShrink: 0, mb: 2, flexWrap: view === 'customer-hosted' ? 'wrap' : undefined }}>
+    <Stack direction="row" justifyContent="space-between" alignItems="center" gap={1} sx={{ flexShrink: 0, mb: 2, flexWrap: 'wrap' }}>
       <Stack direction="row" alignItems="center" gap={1}>
         {view !== 'review' && <Tooltip title="Back to update review"><IconButton aria-label="Back to update review" disabled={busy} onClick={() => changeView('review')}><ArrowBackRounded /></IconButton></Tooltip>}
         <Typography component="h1" sx={{ fontSize: 26, fontWeight: 650, lineHeight: 1.3 }}>{view === 'customer-hosted' ? 'Run on your infrastructure' : customerTask ? view === 'promotion' ? 'Promote tested staging' : view === 'assignment' ? 'Connect Engage app' : 'Required connections' : view === 'history' ? 'Update activity' : view === 'technical' ? 'Technical version tools' : 'Updates'}</Typography>
@@ -472,6 +481,13 @@ function UpdatesWorkspace() {
         <Tooltip title="Refresh saved draft and release status"><IconButton aria-label="Refresh updates" disabled={busy} onClick={() => void refresh()}><RefreshRounded /></IconButton></Tooltip>
       </Stack>
     </Stack>
+    {upgrade && (upgrade.currentFramework || upgrade.proposedFramework) && (
+      <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mb: 1.5, flexShrink: 0 }} aria-label="Framework status">
+        {upgrade.currentFramework && <Chip variant="outlined" size="small" label={'Last verified framework ' + upgrade.currentFramework} />}
+        {upgrade.proposedFramework && upgrade.state && <Chip size="small" label={upgrade.state === 'ROLLED_BACK'
+          ? 'Upgrade rolled back' : 'Upgrade ' + upgrade.proposedFramework + ' · ' + upgrade.state.toLowerCase().replace(/_/g, ' ')} />}
+      </Stack>
+    )}
     {view === 'review' && <Stepper activeStep={activeStep} aria-label="Update sequence" sx={{ flexShrink: 0, pb: 2, mb: 2, borderBottom: 1, borderColor: 'divider', '& .MuiStepLabel-label': { fontSize: { xs: 10, sm: 13 } }, '& .MuiStep-root': { px: { xs: 0.25, sm: 1 } } }}>
       {['Review changes', 'Publish version', `Apply to ${environment}`, 'Verify'].map(label => <Step key={label}><StepLabel>{label}</StepLabel></Step>)}
     </Stepper>}
