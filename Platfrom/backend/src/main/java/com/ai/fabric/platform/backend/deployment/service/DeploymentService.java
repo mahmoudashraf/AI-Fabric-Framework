@@ -461,7 +461,8 @@ public class DeploymentService {
             sourceCapabilityManifestService.requireSupports(artifact.capabilityManifest(), requirements);
             if (managedMcpRequired) sourceCapabilityManifestService.requireManagedMcpSupport(artifact.capabilityManifest());
             if (decisionRecoveryRequired) DeploymentDecisionRecoveryConfig.requireSupport(artifact.capabilityManifest());
-            if (autonomyRequired) DeploymentConversationalAutonomyConfig.requireSupport(artifact.capabilityManifest());
+            if (autonomyRequired) DeploymentConversationalAutonomyConfig.requireSupport(
+                artifact.capabilityManifest(), readJson(version.getProviderConfigJson()));
             KnowledgeRetrievalSettings.requireRuntimeSupport(readJson(version.getProviderConfigJson()), artifact.capabilityManifest());
             if (documentKnowledgeRequired) {
                 sourceCapabilityManifestService.requireDocumentKnowledgeSupport(artifact.capabilityManifest());
@@ -2376,7 +2377,7 @@ public class DeploymentService {
         );
         if (managedMcpRequired) sourceCapabilityManifestService.requireManagedMcpSupport(manifest);
         if (decisionRecoveryRequired) DeploymentDecisionRecoveryConfig.requireSupport(manifest);
-        if (autonomyRequired) DeploymentConversationalAutonomyConfig.requireSupport(manifest);
+        if (autonomyRequired) DeploymentConversationalAutonomyConfig.requireSupport(manifest, readJson(version.getProviderConfigJson()));
         KnowledgeRetrievalSettings.requireRuntimeSupport(readJson(version.getProviderConfigJson()), manifest);
         if (operationalDrainRequired) {
             com.ai.fabric.platform.backend.deployment.operations.lifecycle.RuntimeDrainArtifactGate.require(manifest);

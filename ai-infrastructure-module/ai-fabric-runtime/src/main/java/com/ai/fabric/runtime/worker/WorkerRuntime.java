@@ -195,6 +195,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
 
     private void pinned(JsonNode s) {
         if (!bundle.contentHash().equals(s.path("bindingHash").asText()) || !release.equals(s.path("release").asText())
+            || !binding.path("decisionProfile").equals(s.path("decisionProfile"))
             || !profile.id().equals(s.path("specialistId").textValue()) || !binding.required("bindingId").equals(s.path("bindingId"))
             || !binding.required("applicationSubject").equals(s.path("applicationSubject"))
             || !deployment.equals(s.path("deployment").asText()) || !tenant.equals(s.path("tenant").asText())
@@ -264,6 +265,10 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
             .put("delegationId", UUID.randomUUID().toString()).put("created", System.currentTimeMillis())
             .put("revision", 1).put("status", "ADMITTING");
         s.set("audiences", mapper.valueToTree(auth.getAudiences()));
+        if (binding.has("decisionProfile")) {
+            s.set("decisionProfile",binding.required("decisionProfile").deepCopy());
+            s.set("bindingRevision",binding.required("revision"));
+        }
         if (parent != null) {
             s.put("parentGoalId", parent.invocationId()).put("parentAuthority", parent.authorityReference())
                 .put("assignmentId", assignment.operationId()).put("ownerHash", ownerHash)
@@ -279,6 +284,9 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
         if (parent != null) deadline = Math.min(deadline, parent.deadline().toEpochMilli());
         check(deadline > System.currentTimeMillis());
         s.put("deadline", deadline);
+        if (s.has("decisionProfile")) {
+            s.put("deliveryCutoff", Math.min(s.required("grantExpiry").longValue(), deadline + 60_000L));
+        }
         journal.admit(ref, s);
         return grant;
     }
@@ -496,10 +504,11 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
         channel.verify("/api/worker-runs/v1/bindings/" + id + "/events", key, time, nonce, proof, bytes);
         journal.nonce(security.canonicalHash(List.of(id, nonce)));
     }
-    ObjectNode event(ObjectNode event) {
+    ObjectNode event(ObjectNode event) { return event(event,null); }
+    ObjectNode event(ObjectNode event, byte[] body) {
         String ref = journal.lookup(id(event, "runId"));
         owned(ref);
-        return journal.edit(ref, row -> accept(row, event, binding));
+        return journal.edit(ref, row -> accept(row, event, binding, body));
     }
 
     private boolean cleanupAllowed(JsonNode row) {
@@ -593,6 +602,14 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
                 return target.receipt(ref, parent, clarificationRevision);
             }
             public Receipt steer(WorkflowGoalProgress.Delegation assignment, Receipt seen, String message, List<String> refs) {
+                if (seen.offer()!=null) throw new SecurityException("WORKER_TYPED_CHOICE_REQUIRED");
+                return dispatch(assignment,seen,refs,Map.of("instruction",message,"evidenceRefs",refs));
+            }
+            public Receipt steer(WorkflowGoalProgress.Delegation assignment, Receipt seen, ExternalDecision choice) {
+                if (seen.offer()==null) throw new SecurityException("WORKER_FIXED_CHOICE_REQUIRED");
+                return dispatch(assignment,seen,choice.evidenceRefs(),choice.parameters());
+            }
+            private Receipt dispatch(WorkflowGoalProgress.Delegation assignment, Receipt seen, List<String> refs, Map<String,Object> params) {
                 var target = target(assignment);
                 String ref = assignmentRef(parent.invocationId(), assignment.operationId());
                 var row = journal.read(ref);
@@ -600,8 +617,28 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
                     || seen.revision() != row.path("wake").asLong() || !needsManagerDecision(row, target.binding)
                     || refs.isEmpty() || !seen.evidenceRefs().containsAll(refs))
                     throw new SecurityException("WORKER_DECISION_CHANGED");
-                target.command(ref, row, parent, "steer", Map.of("instruction", message, "evidenceRefs", refs), guard);
+                if ((seen.offer()!=null)!=target.binding.has("decisionProfile")) throw new SecurityException("WORKER_PROFILE_CHANGED");
+                target.command(ref, row, parent, "steer", params, guard);
                 return target.receipt(ref, parent, clarificationRevision);
+            }
+            public ExternalReview review(WorkflowCheckpoint checkpoint) {
+                ExternalReview review = null;
+                for (var step : checkpoint.steps()) {
+                    if (!step.assignment() || !"COMPLETE".equals(step.observation().get("state"))) continue;
+                    var id = step.action().substring("profile:".length());
+                    if (!approved.containsKey(id) || !member(id).binding.has("decisionProfile")) continue;
+                    guard.run();
+                    var row = journal.read(assignmentRef(parent.invocationId(),step.operationId()));
+                    member(id).live(row);
+                    consistent(review==null && parent.invocationId().equals(row.required("parentGoalId").asText())
+                        && record.accessFingerprint().equals(row.required("ownerHash").asText())
+                        && step.operationId().equals(row.required("assignmentId").asText())
+                        && approved.get(id).reviewGrantRef().equals(row.required("reviewGrantRef").asText())
+                        && approved.get(id).snapshotRef().equals(row.required("snapshotRef").asText())
+                        && "COMPLETED".equals(row.path("handback").textValue()));
+                    review = AdaptiveReview.review(row);
+                }
+                return review;
             }
         };
     }
@@ -658,6 +695,12 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
                 evidence.insert(0, text + "\n");
                 for (var value : item.path("evidenceRefs")) refs.add(value.textValue());
             }
+            ExternalDecision.Offer offer = null;
+            if (state == ExternalAssignmentHost.State.DECISION && binding.has("decisionProfile")) {
+                refs.clear();
+                refs.addAll(AdaptiveReview.strings(event.at("/data/evidenceRefs")));
+                offer = AdaptiveReview.offer(event.required("data"));
+            }
             if (state == ExternalAssignmentHost.State.DECISION && refs.isEmpty())
                 state = ExternalAssignmentHost.State.INPUT_REQUIRED;
             if (state == ExternalAssignmentHost.State.INPUT_REQUIRED) {
@@ -669,7 +712,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
             if (state == ExternalAssignmentHost.State.COMPLETED || state == ExternalAssignmentHost.State.FAILED
                 || state == ExternalAssignmentHost.State.CANCELLED) row.put("handback", state.name());
             return new ExternalAssignmentHost.Receipt(row.required("assignmentId").textValue(), revision,
-                state, evidence.toString(), List.copyOf(refs));
+                state, evidence.toString(), List.copyOf(refs),offer);
         });
     }
 
@@ -717,6 +760,37 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
         });
     }
 
+    // Reconstruct solely from committed records, never a browser-supplied answer.
+    // The immutable bytes survive retries and an ACK lost after receiver commit.
+    private void deliverReview(String ref, DurableExecutionRecord execution, long now) {
+        if (!execution.terminal()) return;
+        ObjectNode staged = journal.edit(ref, row -> {
+            pinned(row);
+            ReviewDelivery.reconcile(row);
+            if (!ReviewDelivery.pending(row) || row.path("reviewRetryAt").asLong()>now
+                    || System.currentTimeMillis() >= row.required("deliveryCutoff").longValue()) return null;
+            if (!row.has("reviewBody")) {
+                var cp = codec().unprotectWorkflowCheckpoint(execution).orElse(null);
+                ReviewDelivery.stage(mapper,row,execution.status(),execution.completedAt(),cp);
+            }
+            if (!row.has("reviewBody")) return null;
+            int failures = row.path("reviewFailures").asInt();
+            row.put("reviewFailures",failures+1).put("reviewRetryAt",now+Math.min(60L,1L<<Math.min(6,failures)));
+            return row;
+        });
+        if (staged==null) return;
+        var ack = channel.deliverReview(staged);
+        journal.edit(ref, row -> {
+            ReviewDelivery.acknowledge(row,staged.required("reviewDigest").textValue(),ack);
+            return null;
+        });
+    }
+
+    private static long nextDelivery(ObjectNode s, long now) {
+        if (!ReviewDelivery.pending(s)) return Long.MAX_VALUE;
+        return System.currentTimeMillis() < s.required("deliveryCutoff").longValue() ? now+2 : s.required("purge").longValue();
+    }
+
     private void assignmentTick(String ref, ObjectNode row, long now) {
         var parent = repository.findById(row.required("parentGoalId").textValue()).orElseThrow();
         if (!parent.assignmentParent() || !parent.accessFingerprint().equals(row.required("ownerHash").textValue())
@@ -725,9 +799,10 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
             if (!row.has("handback") && !row.has("stop")) journal.edit(ref, s -> s.put("stop", "PARENT_STOPPED"));
             if (parent.terminal()) {
                 if (remotePending(row)) cleanup(ref, now);
+                if (row.has("decisionProfile")) deliverReview(ref,parent,now);
                 journal.edit(ref, s -> {
-                    if (!remotePending(s)) s.put("due", Long.MAX_VALUE);
                     if (!s.has("purge")) s.put("purge", now + binding.path("retentionSeconds").asLong());
+                    if (!remotePending(s)) s.put("due", nextDelivery(s,now));
                     return null;
                 });
             } else gateways.getObject().controlGoal(parent.invocationId(), GoalExecutionControl.CANCEL,
@@ -795,6 +870,15 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
                     }
                 }
             } else if (cleanupAllowed(s)) cleanup(ref, now);
+            if (s.has("decisionProfile") && s.has("outcome")) {
+                var direct = repository.findById(run).orElseThrow();
+                if (!direct.externalGoal() || !ref.equals(direct.goalAuthorityReference())) throw new SecurityException();
+                try { deliverReview(ref,direct,now); }
+                catch (RuntimeException pendingReview) {
+                    // Do not block the existing direct report callback on the separate review receipt.
+                    log.log(System.Logger.Level.WARNING, "Worker review receipt pending");
+                }
+            }
             int index = s.path("delivered").asInt();
             if (s.path("retryDelivery").asLong() > now) return;
             if (index < s.path("timeline").size() && s.path("deliveryFailures").asInt() < 10) {
@@ -817,7 +901,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
                 boolean delivered = row.path("delivered").asInt() == row.path("timeline").size();
                 if (cleanupAllowed(row) && row.path("cleanupAttempts").asInt() < CLEANUP_ATTEMPTS)
                     return row.put("due", row.path("cleanupAfter").asLong());
-                return row.put("due", delivered ? Long.MAX_VALUE : row.required("purge").asLong());
+                return row.put("due", delivered ? nextDelivery(row,now) : row.required("purge").asLong());
             });
         } catch (RuntimeException failure) {
             log.log(System.Logger.Level.WARNING, "Worker reconciliation pending: " + failure.getClass().getSimpleName());

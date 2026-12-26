@@ -12,7 +12,7 @@ public final class DeploymentConversationalAutonomyConfig {
     public static final String CAPABILITY = "conversational-autonomy-v1";
     public static final String KNOWLEDGE_ACTION = "ai_search_knowledge";
     private static final Map<String, int[]> LIMITS = Map.of(
-        "maxElapsedSeconds", new int[]{5, 300, 120}, "segmentSeconds", new int[]{5, 120, 30},
+        "maxElapsedSeconds", new int[]{5, 600, 120}, "segmentSeconds", new int[]{5, 120, 30},
         "maxActionsPerSegment", new int[]{1, 64, 8}, "maxWritesPerSegment", new int[]{0, 64, 3},
         "maxModelCallsPerSegment", new int[]{1, 64, 12}, "maxCorrectionsPerSegment", new int[]{0, 8, 3},
         "maxConsecutiveNoProgress", new int[]{1, 100, 8}, "maxConsecutivePlannerFailures", new int[]{1, 20, 4});
@@ -57,6 +57,14 @@ public final class DeploymentConversationalAutonomyConfig {
             if (CAPABILITY.equals(capability.asText())) return;
         throw new ResponseStatusException(HttpStatus.CONFLICT,
             "The selected runtime does not support autonomous conversations. Choose a compatible runtime update.");
+    }
+    public static void requireSupport(JsonNode manifest, JsonNode provider) {
+        requireSupport(manifest);
+        if (provider.path(FIELD).path("maxElapsedSeconds").asInt() <= 300) return;
+        for (var capability : manifest.path("capabilities"))
+            if ("conversational-autonomy-600s-v1".equals(capability.asText())) return;
+        throw new ResponseStatusException(HttpStatus.CONFLICT,
+            "Choose a runtime supporting conversation deadlines above 300 seconds.");
     }
     public static boolean statusMatches(JsonNode provider, JsonNode actual) {
         if (!enabled(provider)) return actual == null || !actual.path("enabled").asBoolean(false);

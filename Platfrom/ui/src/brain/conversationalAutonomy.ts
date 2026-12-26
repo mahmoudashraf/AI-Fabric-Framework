@@ -1,5 +1,5 @@
 export const autonomyLimitFields = [
-  ['maxElapsedSeconds', 'Time per request (seconds)', 5, 300, 120],
+  ['maxElapsedSeconds', 'Time per request (seconds)', 5, 600, 120],
   ['segmentSeconds', 'Time per segment (seconds)', 5, 120, 30],
   ['maxActionsPerSegment', 'Tools per segment', 1, 64, 8],
   ['maxWritesPerSegment', 'Writes per segment', 0, 64, 3],

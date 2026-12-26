@@ -41,4 +41,6 @@ test('finite execution ceilings and typed flags are enforced without interpretin
     { maxWritesPerSegment: 4, maxActionsPerSegment: 3 }, { enabled: 'true' }, { maxModelCallsPerSegment: -1 },
     { instructions: 'x'.repeat(8001) }]) assert.equal(typeof conversationalAutonomyError(patch), 'string')
   assert.equal(conversationalAutonomyError({ enabled: true, maxWritesPerSegment: 0, maxElapsedSeconds: 300 }), null)
+  assert.equal(conversationalAutonomyError({ enabled: true, maxElapsedSeconds: 600 }), null)
+  assert.ok(conversationalAutonomyError({ enabled: true, maxElapsedSeconds: 601 }))
 })

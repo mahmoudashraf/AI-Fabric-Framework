@@ -97,6 +97,7 @@ public class ExternalWorkerPublication {
     // The trusted host has a fixed wire contract. A current hash alone does not make a steer tool a start tool.
     private static void requireCommandInputs(JsonNode worker, String name, JsonNode schema) {
         var fields = new HashMap<String, String>();
+        boolean adaptive = worker.has("decisionProfile") && name.equals(worker.path("steerAction").textValue());
         fields.put("version", "integer");
         for (String key : java.util.List.of("runId", "delegationId", "commandId", "reviewGrantRef", "snapshotRef", "deadline"))
             fields.put(key, "string");
@@ -108,6 +109,13 @@ public class ExternalWorkerPublication {
             fields.put("evidenceRefs", "array");
             fields.put("jobId", "string");
             fields.put("expectedJobRevision", "integer");
+            if (adaptive) {
+                fields.put("option", "string");
+                fields.put("resultRefs", "array");
+                fields.put("eventId", "string");
+                fields.put("eventSeq", "integer");
+                fields.put("respondingToCommandId", "string");
+            }
         } else if (name.equals(worker.path("cancelAction").textValue())) {
             fields.put("reason", "string");
         } else {
@@ -118,7 +126,9 @@ public class ExternalWorkerPublication {
             .allMatch(entry -> entry.getValue().equals(schema.path("properties").path(entry.getKey()).path("type").textValue()));
         for (var required : schema.path("required")) {
             if (!fields.containsKey(required.textValue()) || "lookupCommandId".equals(required.textValue())) compatible = false;
+            if (adaptive && ("instruction".equals(required.textValue()) || "resultRefs".equals(required.textValue()))) compatible = false;
         }
+        if (adaptive && schema.path("properties").size() != fields.size()) compatible = false;
         if (!compatible) throw new ResponseStatusException(CONFLICT, "The selected tool does not accept the mapped v1 worker command arguments.");
     }
 

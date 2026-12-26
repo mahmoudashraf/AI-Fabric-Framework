@@ -1,6 +1,6 @@
 {
   "schemaVersion": "loomai-runtime-capabilities-v1",
-  "aiFabricVersion": "0.8.82",
+  "aiFabricVersion": "0.8.83",
   "supportedBehaviorTypes": [
     "AGENTIC_SPECIALIST_TEAM",
     "CONVERSATIONAL",
@@ -28,6 +28,7 @@
   "capabilities": [
     "customer-aws-document-role-reader-v1",
     "conversational-autonomy-v1",
+    "conversational-autonomy-600s-v1",
     "configured-workflow-assistance",
     "conversation-delegation-v1",
     "managed-workflow-team-v1",
@@ -35,6 +36,7 @@
     "background-connector-write-v1",
     "external-worker-runs-v1",
     "external-specialists-v2",
+    "external-worker-adaptive-v1",
     "mcp-live-progress-v1",
     "workflow-bundle-capacity-v2",
     "goal-driven-workflow-assistance",

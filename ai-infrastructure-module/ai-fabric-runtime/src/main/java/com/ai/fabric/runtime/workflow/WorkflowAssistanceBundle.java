@@ -211,7 +211,7 @@ public final class WorkflowAssistanceBundle {
         var worker = external.get(id);
         var pins = content.path("workerActionPins");
         if (defaultProfile.equals(id) || !root.delegatedProfiles().isEmpty() || root.requiredScopes().contains("configuration:author")
-            || !worker.isObject() || worker.size() != WORKER_LIMITS.size() + WORKER_COMMANDS.size() + 5
+            || !worker.isObject() || worker.size() != WORKER_LIMITS.size() + WORKER_COMMANDS.size() + 5 + (worker.has("decisionProfile") ? 1 : 0)
             || !pins.isObject() || pins.size() != WORKER_COMMANDS.size() * external.size()
             || !content.at("/policy/maxWriteSteps").isIntegralNumber() || content.at("/policy/maxWriteSteps").intValue() < 1) throw invalid();
         for (var field : List.of("bindingId", "workerKeyId", "deliveryKeyId")) {
@@ -232,6 +232,14 @@ public final class WorkflowAssistanceBundle {
             if (!n.isIntegralNumber() || !n.canConvertToInt() || n.intValue() < 1 || n.intValue() > max) throw invalid();
         });
         if (worker.get("retentionSeconds").intValue() < worker.get("gapSeconds").intValue()) throw invalid();
+        if (worker.has("decisionProfile")) {
+            var profile = worker.path("decisionProfile");
+            if (!profile.isObject() || profile.size() != 3 || !"adaptive.v1".equals(profile.path("id").textValue())
+                || !"sha256:2b16dbcd8d51fef21b2b7eaeb84a9bd4489dde819bc42da7a0d8d10edb9ff1f5".equals(profile.path("decisionDigest").textValue())
+                || !"sha256:92627cf45f2b1de6169c65ffec5712cc08572ba44f1b90b126b6cd2237517198".equals(profile.path("outcomeDigest").textValue())
+                || worker.path("maxSteers").asInt() > 6 || worker.path("maxEvents").asInt() <= worker.path("maxSteers").asInt())
+                throw invalid();
+        }
         var names = new LinkedHashSet<>(Set.of(WORKER_PROPOSAL));
         var tools = new LinkedHashSet<String>();
         JsonNode first = null;

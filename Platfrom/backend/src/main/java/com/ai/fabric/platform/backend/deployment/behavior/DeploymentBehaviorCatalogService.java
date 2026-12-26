@@ -622,6 +622,9 @@ public class DeploymentBehaviorCatalogService {
             if (com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(behaviorConfig)) {
                 capabilities.add(com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.CAPABILITY);
                 capabilities.add(com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.CAPABILITY_GRANTS);
+                if (com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.profiles(behaviorConfig)
+                        .stream().anyMatch(p -> p.path("external").has("decisionProfile")))
+                    capabilities.add(com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.CAPABILITY_ADAPTIVE);
                 capabilities.add("mcp-live-progress-v1");
                 migrationIds.add("external-worker-runs-v31");
                 if (managedTasks) {

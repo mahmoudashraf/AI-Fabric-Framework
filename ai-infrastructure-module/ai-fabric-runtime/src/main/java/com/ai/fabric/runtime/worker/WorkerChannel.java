@@ -109,6 +109,16 @@ final class WorkerChannel {
         requireReceipt(entry, post(destination, entry));
     }
 
+    JsonNode deliverReview(JsonNode row) {
+        byte[] bytes = row.required("reviewBody").textValue().getBytes(StandardCharsets.UTF_8);
+        WorkerEvents.consistent(AdaptiveReview.digest(bytes).equals(row.required("reviewDigest").textValue()));
+        var grant = authorize(row);
+        if (grant.required("expiresAt").longValue()!=row.required("grantExpiry").longValue()
+            || System.currentTimeMillis() >= row.required("deliveryCutoff").longValue())
+            throw new ResponseStatusException(FORBIDDEN,"WORKER_REVIEW_AUTHORITY_ENDED");
+        return postBytes(destination,bytes);
+    }
+
     static void requireReceipt(ObjectNode entry, JsonNode receipt) {
         if (receipt == null || !entry.required("cursor").equals(receipt.path("cursor"))
             || !Set.of("stored", "duplicate").contains(receipt.path("disposition").asText()))
@@ -127,10 +137,14 @@ final class WorkerChannel {
     }
 
     private JsonNode post(URI uri, JsonNode data) {
+        try { return postBytes(uri,mapper.writeValueAsBytes(data)); }
+        catch (java.io.IOException failure) { throw new ResponseStatusException(SERVICE_UNAVAILABLE,"WORKER_CHANNEL_UNAVAILABLE"); }
+    }
+
+    private JsonNode postBytes(URI uri, byte[] body) {
         var request = new HttpPost(uri);
         var timer = TIMER.schedule(request::cancel, 7, TimeUnit.SECONDS);
         try {
-            byte[] body = mapper.writeValueAsBytes(data);
             String now = Long.toString(Instant.now().getEpochSecond()), nonce = UUID.randomUUID().toString();
             request.setHeader("X-LoomAI-Key-Id", binding.path("deliveryKeyId").asText());
             request.setHeader("X-LoomAI-Timestamp", now);

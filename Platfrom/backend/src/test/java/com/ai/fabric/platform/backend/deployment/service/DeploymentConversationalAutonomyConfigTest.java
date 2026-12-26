@@ -6,6 +6,23 @@ import org.junit.jupiter.api.Test;
 
 class DeploymentConversationalAutonomyConfigTest {
     private final ObjectMapper mapper = new ObjectMapper();
+    @Test void tenMinutesRequiresExplicitRuntimeSupport() throws Exception {
+        var provider=mapper.createObjectNode();
+        var policy=provider.putObject("conversationalAutonomy").put("enabled",true).put("maxElapsedSeconds",300);
+        var manifest=mapper.createObjectNode();
+        var caps=manifest.putArray("capabilities").add("conversational-autonomy-v1");
+        DeploymentConversationalAutonomyConfig.requireSupport(manifest,provider);
+        policy.put("maxElapsedSeconds",600);
+        assertThatThrownBy(()->DeploymentConversationalAutonomyConfig.requireSupport(manifest,provider))
+            .hasMessageContaining("above 300 seconds");
+        caps.add("conversational-autonomy-600s-v1");
+        DeploymentConversationalAutonomyConfig.requireSupport(manifest,provider);
+        assertThat(DeploymentConversationalAutonomyConfig.environment(provider))
+            .containsEntry("AI_ORCHESTRATION_AUTONOMY_MAX_ELAPSED_SECONDS","600");
+        policy.put("maxElapsedSeconds",601);
+        assertThatThrownBy(()->DeploymentConversationalAutonomyConfig.validate(provider))
+            .isInstanceOf(IllegalArgumentException.class);
+    }
     @Test void ordinaryProductsRetainStandardDefaultsAndExistingStoredValues() throws Exception {
         var provider = mapper.readTree("{\"openaiModel\":\"existing\",\"conversationalAutonomy\":{\"enabled\":false,\"maxWritesPerSegment\":0,\"future\":true}}");
         var before = provider.deepCopy();

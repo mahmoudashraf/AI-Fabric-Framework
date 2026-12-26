@@ -200,6 +200,12 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
         var findings = directive.putObject("findings");
         var presented = new LinkedHashMap<String,SeenFinding>();
         observedThrough = latest.path("through").asInt();
+        if (binding.has("decisionProfile") && needsManagerDecision(latest,binding)) {
+            var data = AdaptiveReview.current(latest).required("data");
+            var offer = host.mapper.<ObjectNode>valueToTree(AdaptiveReview.offer(data).view());
+            offer.set("evidenceRefs",data.required("evidenceRefs"));
+            directive.set("decision",offer);
+        }
         var review = pendingReview(latest);
         labels(latest).forEach((id,label) -> {
             var item = latest.required("proposals").required(id);
@@ -298,6 +304,11 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
         if (!s.has("startIntent")) return "Start the approved job first.";
         if (s.has("gapUntil") || s.has("pending")) return "Check missing events or receipts via " + binding.path("statusAction").asText() + ".";
         // The planner and a premature COMPLETE must agree on who can advance this job.
+        if (needsManagerDecision(s,binding) && binding.has("decisionProfile"))
+            return "Use " + binding.path("steerAction").asText() + " with one offered option and evidenceRefs from decision. "
+                + "ADVANCE requires instruction for the next approved check. FOLLOW_UP requires an instruction "
+                + "about the current topic and resultRefs (one or two exact ref/revision pairs from decision.results). "
+                + "FINISH closes the worker without inference; omit instruction and resultRefs. Wait for actual coverage before COMPLETE.";
         if (needsManagerDecision(s,binding))
             return "The worker is waiting for your decision. No result is pending. WAIT_EXTERNAL cannot advance the job. "
                 + "Use " + binding.path("steerAction").asText() + " now for the next authorized check with observed evidenceRefs. "
@@ -351,6 +362,14 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
             }
         }
         return pending;
+    }
+
+    @Override public ExternalReview review(WorkflowCheckpoint checkpoint) {
+        if (!binding.has("decisionProfile")) return null;
+        lease();
+        var row = host.journal.read(ref);
+        active(row);
+        return complete(row) ? AdaptiveReview.review(row) : null;
     }
 
     public BoundedWorkflowRunner.CompletionFinding validateCompletion(WorkflowCheckpoint checkpoint) {
@@ -508,6 +527,7 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
                         || awaitingDecisionResult(row))
                         return null;
                     // A decision may be answered once, and only after this planner has seen it.
+                    if (binding.has("decisionProfile") && !needsManagerDecision(row,binding)) return null;
                     if (needsManagerDecision(row,binding)) {
                         if (observedThrough < row.path("wake").asInt()) return null;
                         row.set("pendingDecision",row.required("wake"));
@@ -516,7 +536,8 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
                     refs(row.path("scope"), input.path("evidenceRefs"));
                     check(!input.path("evidenceRefs").isEmpty());
                     wire.set("evidenceRefs",input.get("evidenceRefs"));
-                    wire.put("instruction",text(input, "instruction",2048));
+                    if (binding.has("decisionProfile")) AdaptiveReview.attachChoice(row,wire,params,input);
+                    else wire.put("instruction",text(input, "instruction",2048));
                     wire.set("jobId",row.required("jobId"));
                     wire.set("expectedJobRevision",row.required("jobRevision"));
                     row.put("steers",row.path("steers").asInt()+1);
@@ -601,6 +622,9 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
             terminalReceipt(s, status);
         }
         boolean advanced = receipt.path("jobRevision").asInt() > s.path("jobRevision").asInt();
+        if (binding.has("decisionProfile") && "steer".equals(kind)
+                && ("applied".equals(status) || "already_applied".equals(status)))
+            consistent(receipt.path("jobRevision").asLong()==s.path("jobRevision").asLong()+1);
         s.put("jobId", job).put("jobRevision",Math.max(s.path("jobRevision").asInt(),receipt.path("jobRevision").asInt()));
         s.withObject("/receipts").putObject(op).put("jobId",job).put("status",status)
             .put("jobRevision",receipt.path("jobRevision").asInt());
@@ -630,7 +654,17 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
         }
         consistent(id(receipt, "jobId").equals(s.path("jobId").textValue()));
         check(receipt.path("events").isArray() && receipt.path("events").size() <= 16);
-        for (var event : receipt.path("events")) accept(s,event,binding);
+        if (binding.has("decisionProfile")) {
+            // The status response carries the original bytes, not a reformatted JSON projection.
+            check(receipt.get("events").isEmpty() && receipt.path("eventBodies").isArray()
+                && receipt.get("eventBodies").size()<=16);
+            for (var body : receipt.get("eventBodies")) {
+                check(body.isTextual());
+                var bytes = body.textValue().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                try { accept(s,WorkerJson.input(host.mapper).readTree(bytes),binding,bytes); }
+                catch (java.io.IOException malformed) { throw new IllegalArgumentException("INVALID_WORKER_STATUS"); }
+            }
+        } else for (var event : receipt.path("events")) accept(s,event,binding);
         String state = id(receipt,"jobState");
         if (receipt.path("jobRevision").isInt() && receipt.path("jobRevision").asInt() >= s.path("jobRevision").asInt()) {
             s.set("jobRevision",receipt.get("jobRevision"));

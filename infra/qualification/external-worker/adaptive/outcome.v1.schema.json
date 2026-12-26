@@ -1,0 +1,229 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "adaptive.v1 manager outcome or settlement payload",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "reviewed-outcome.v1"
+        },
+        "outcomeRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "committedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "outcome": {
+          "const": "completed"
+        },
+        "terminalSequence": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "results": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 12,
+          "uniqueItems": true,
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "eventId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "eventSeq": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "digest": {
+                    "type": "string",
+                    "pattern": "^sha256:[a-f0-9]{64}$"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 240
+                  },
+                  "decision": {
+                    "enum": [
+                      "retain",
+                      "inconclusive"
+                    ]
+                  }
+                },
+                "required": [
+                  "ref",
+                  "revision",
+                  "eventId",
+                  "eventSeq",
+                  "digest",
+                  "reason",
+                  "decision"
+                ]
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "eventId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "eventSeq": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "digest": {
+                    "type": "string",
+                    "pattern": "^sha256:[a-f0-9]{64}$"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 240
+                  },
+                  "decision": {
+                    "const": "withdraw"
+                  },
+                  "contraryRefs": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 6,
+                    "uniqueItems": true,
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    }
+                  }
+                },
+                "required": [
+                  "ref",
+                  "revision",
+                  "eventId",
+                  "eventSeq",
+                  "digest",
+                  "reason",
+                  "decision",
+                  "contraryRefs"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "kind",
+        "outcomeRevision",
+        "committedAt",
+        "outcome",
+        "terminalSequence",
+        "results"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "review-settlement.v1"
+        },
+        "outcomeRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "committedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "terminal": {
+          "const": true
+        },
+        "reason": {
+          "enum": [
+            "no_delegation",
+            "rejected",
+            "failed",
+            "partial",
+            "expired",
+            "cancelled",
+            "invalid_manager_decision"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "outcomeRevision",
+        "committedAt",
+        "terminal",
+        "reason"
+      ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "review-settlement.v1"
+        },
+        "outcomeRevision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "committedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "terminal": {
+          "const": false
+        },
+        "reason": {
+          "const": "unknown_dispatch"
+        }
+      },
+      "required": [
+        "kind",
+        "outcomeRevision",
+        "committedAt",
+        "terminal",
+        "reason"
+      ]
+    }
+  ]
+}

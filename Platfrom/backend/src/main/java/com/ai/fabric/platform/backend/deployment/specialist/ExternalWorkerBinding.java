@@ -16,11 +16,13 @@ import static org.springframework.http.HttpStatus.BAD_REQUEST;
 public final class ExternalWorkerBinding {
     public static final String CAPABILITY = "external-worker-runs-v1";
     public static final String CAPABILITY_GRANTS = "external-specialists-v2";
+    public static final String CAPABILITY_ADAPTIVE = "external-worker-adaptive-v1";
     public static final String PROPOSAL = "worker_record_proposal";
     public static final String PINS = "workerActionPins";
     private static final List<String> COMMANDS = List.of("startAction", "steerAction", "statusAction", "cancelAction");
     private static final Set<String> HOST_FIELDS = Set.of("version", "runId", "delegationId", "commandId", "reviewGrantRef",
-        "snapshotRef", "deadline", "evidenceScope", "jobId", "expectedJobRevision", "fromSequence", "lookupCommandId");
+        "snapshotRef", "deadline", "evidenceScope", "jobId", "expectedJobRevision", "fromSequence", "lookupCommandId",
+        "eventId", "eventSeq", "respondingToCommandId");
     private static final Set<String> FIELDS = Set.of("bindingId", "revision", "applicationSubject", "workerKeyId",
         "deliveryKeyId", "deliveryUrl", "startAction", "steerAction", "statusAction", "cancelAction", "maxSteers",
         "maxCalls", "maxTokens", "maxCostMicros", "maxEvents", "maxEventBytes", "gapSeconds", "retentionSeconds");
@@ -89,7 +91,8 @@ public final class ExternalWorkerBinding {
     }
 
     private static void validateConnection(JsonNode config, JsonNode worker) {
-        require(worker.isObject() && worker.size() == FIELDS.size() && FIELDS.stream().allMatch(worker::hasNonNull),
+        boolean adaptive = worker.has("decisionProfile");
+        require(worker.isObject() && worker.size() == FIELDS.size() + (adaptive ? 1 : 0) && FIELDS.stream().allMatch(worker::hasNonNull),
             "External workers require exactly the published binding fields. Store credentials separately.");
         require(config.at("/policy/maxWriteSteps").asInt() > 0, "Worker commands require a positive write limit.");
         for (String field : List.of("bindingId", "workerKeyId", "deliveryKeyId")) {
@@ -100,7 +103,16 @@ public final class ExternalWorkerBinding {
             "A worker requires an exact application subject.");
         deliveryHost(worker);
         positive(worker, "revision", Integer.MAX_VALUE);
-        positive(worker, "maxSteers", 1_000);
+        positive(worker, "maxSteers", adaptive ? 6 : 1_000);
+        if (adaptive) {
+            var profile = worker.path("decisionProfile");
+            require(profile.isObject() && profile.size() == 3 && "adaptive.v1".equals(profile.path("id").textValue())
+                && "sha256:2b16dbcd8d51fef21b2b7eaeb84a9bd4489dde819bc42da7a0d8d10edb9ff1f5".equals(profile.path("decisionDigest").textValue())
+                && "sha256:92627cf45f2b1de6169c65ffec5712cc08572ba44f1b90b126b6cd2237517198".equals(profile.path("outcomeDigest").textValue()),
+                "Review the decision and outcome schemas for this external worker.");
+            require(worker.path("maxEvents").asInt() >= worker.path("maxSteers").asInt() + 1,
+                "Reserve room for the initial observation and all replies, including the terminal event.");
+        }
         positive(worker, "maxCalls", 10_000);
         positive(worker, "maxTokens", 100_000_000);
         positive(worker, "maxCostMicros", 1_000_000_000);

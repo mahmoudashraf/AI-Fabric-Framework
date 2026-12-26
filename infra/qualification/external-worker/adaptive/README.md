@@ -1,8 +1,10 @@
-# Adaptive review CR-01: paired fixture candidate
+# Adaptive specialist review: contract and rollout
 
-Offline only, not a release or a new endpoint. The opt-in profile is off.
-No active jobs, bindings, receipts, permissions, pricing or owner grants
-are changed. The existing v2 authorization exchange is unchanged.
+The fixture checks below are offline. They do not activate the opt-in profile.
+Framework 0.8.83 and Platform 1.1.22 support the same versioned decision
+profile on direct runs and on an external specialist assignment. The v2
+authorization exchange is unchanged. Use a new binding revision for the
+adaptive tool catalogue; never reinterpret work already admitted.
 
 Run `node infra/qualification/external-worker/adaptive/verify.mjs` from
 the repository root (Node 20, JDK 21, Unix). Supply the Runtime test
@@ -51,8 +53,102 @@ to the signed v2 grant. Test prices and timing are not an approved quote.
   not real service calls, atomic database transactions, concurrent holds
   or durable delivery. Simulated results are not implementation proof.
 
-CR-01 remains open until independent ProdUS comparison, agreement on
-the deployed schemas and pinning both schema digests in reviewed release
-configuration. Do not enable adaptive behavior with the existing 300s
+The Platform and independent ProdUS consumer matched all 65 signatures,
+19 cases and 132 classifications per route, including the final LF of
+the corpus. Both independently verified the schema bytes below. The signed
+authority and receipt links are outside the two payload schemas. They are
+not model input. A valid payload alone does not authorize an operation.
+
+| decisionProfile field | Pinned value |
+| --- | --- |
+| id | adaptive.v1 |
+| decisionDigest | sha256:2b16dbcd8d51fef21b2b7eaeb84a9bd4489dde819bc42da7a0d8d10edb9ff1f5 |
+| outcomeDigest | sha256:92627cf45f2b1de6169c65ffec5712cc08572ba44f1b90b126b6cd2237517198 |
+
+The files are [decision](decision.v1.schema.json) and [outcome](outcome.v1.schema.json).
+The joint offline comparison is complete. A real approved binding must pin
+both digests on both sides before activation. Do not enable adaptive behavior with the existing 300s
 parent and three 148s worker windows. No integration approval follows
 from passing these fixtures.
+
+## Paired implementation check
+
+The second test uses the ProdUS receiver and worker adapter in the backend
+integration suite, not the reference corpus. Use an empty, private test
+directory. In the ProdUS checkout, run:
+
+```sh
+export PRODUS_ADAPTIVE_FIXTURES="$(mktemp -d)"
+mvn -f backend/pom.xml -Dtest=ReviewIntegrationTest#adaptiveReviewUsesOneGrantAndDurableSignedReceipt test
+```
+
+Keep the same exported path when running Runtime's `AdaptiveReviewPairTest`
+against the matching candidate Framework. The writer uses CREATE_NEW; do not
+reuse a populated directory. Require all four consumers to execute. Without
+the environment variable this test is intentionally skipped. Don't commit
+the generated files. They contain simulated identifiers, not real credentials.
+
+Direct and chat each exercise FINISH and FOLLOW_UP. Runtime consumes the
+original event bytes, including delivery before the command receipt and
+duplicate delivery. It checks event identity, the selected result revision
+and the reconstructed manager outcome against the receiver's expected JSON.
+This is a simulated provider and transport, not a live model or MCP run.
+Receiver tests also cover rejected late decisions and oversized observations.
+
+## Before opening starts
+
+- Keep the existing fixed binding until both immutable images, schema pins,
+  assignment, privileges and rollback have been checked. The current work is
+  shadow only. No automatic assignment or manager promotion.
+- Match the receiver and worker event limit to the published maxEventBytes.
+  Require a full worst-case quote and reserve mandatory decisions, one
+  terminal event and reconciliation. The short turn duration in the tests
+  is not a measured operating limit. For one skill plus a follow-up, three
+  148s windows, two 30s decisions and 15s reconciliation require **more than
+  519s**. Do not silently reduce the provider limit to fit a 300s parent.
+- Use a matched SOURCE binding. Keep the existing fixed EVIDENCE worker
+  separate. Validate least-privilege access to the additive receiver tables
+  and worker decision history before deployment.
+- Reconcile committed chat receipts using only local authenticated metadata.
+  A missing acknowledgement, uncertain start or absent child is not a
+  successful review. Do not impersonate the owner, replay the send or treat
+  a browser transcript as proof. Separately qualify status-only recovery
+  for lost initial and terminal acknowledgements, restarts and revocation.
+- Require independent owner approval for the actual selection, funding and
+  release window. Verify direct and chat through the installed application,
+  preserving prior records and the fixed fallback. Do not infer promotion
+  eligibility from these offline tests.
+
+## Operations and recovery
+
+1. Check release, workspace, owner, approvals, origin, signed actions,
+   prior usage and idle state. Freeze new starts before the signed drain.
+   Keep the prior release artifacts, app, worker and database recovery point.
+2. Discover the four tools on the gated receiver. Review the schema change
+   to steer without broadening its permitted identity or access. Preserve
+   unrelated tasks. Pin both schema digests, the increased binding revision
+   and the actual assignment. Only a compatible Runtime can opt into a
+   conversation limit above 300 seconds. For this profile set both the
+   goal and conversation limits to 600 seconds. Shorter authorization and
+   parent deadlines still win. Approval expiry is not execution time.
+3. Match the actual release on both sides. Check that starts without a
+   current owner selection, correct version and adequate reservation fail.
+   Run the direct route and specialist chat separately with distinct owner
+   approvals. Record the worker receipts, manager disposition and saved
+   findings for each. Reopening must not cause a second job.
+4. Runtime reconstructs delivery from committed state, then freezes the
+   envelope before sending. The receiver checks the original grant, scope,
+   latest candidate revisions and exact observation digests. A lost ACK
+   retries the same bytes; a changed body cannot replace a receipt. The
+   direct report remains independent of this shadow projection.
+5. If chat loses the initial response, the receiver may bind the parent
+   from the signed outcome only for the same started job, owner, grant,
+   original conversation and pending send key. Reopening the authenticated
+   conversation can recover the terminal pointer, not a fabricated answer.
+   Receiver settlement does not depend on that reopen. Never reuse the send
+   key to create work, extend consent, or equate a timeout with cancellation.
+6. On a mismatch hold starts and inspect unsettled work and pending
+   receipts. Keep the compatible delivery consumer until idle. Roll back
+   with a new verified release of the retained configuration and matching
+   app and worker pins. Preserve additive tables, counters and receipts.
+   Do not restart a drained writer or replay paid work.

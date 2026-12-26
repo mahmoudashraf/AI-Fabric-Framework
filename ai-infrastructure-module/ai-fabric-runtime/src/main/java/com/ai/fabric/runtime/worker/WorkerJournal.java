@@ -68,7 +68,7 @@ final class WorkerJournal {
                     (rs, n) -> rs.getString(1), cursor, Long.MAX_VALUE, Long.MAX_VALUE);
                 for (String ref : batch) {
                     var row = load(ref, false);
-                    if (WorkerEvents.remotePending(row))
+                    if (WorkerEvents.remotePending(row) || ReviewDelivery.pending(row))
                         db.update("update loomai_worker_run set payload=?,due=0 where ref=?", encode(ref,row.put("due",0)),ref);
                 }
                 return batch;
@@ -202,7 +202,7 @@ final class WorkerJournal {
                 (rs, n) -> rs.getString(1), now);
             for (String ref : expired) {
                 var row = load(ref, false);
-                if (WorkerEvents.remotePending(row)) {
+                if (WorkerEvents.remotePending(row) || ReviewDelivery.pending(row)) {
                     // Retention erases the review, not the release fence. MAX/MAX is pending but never dispatched.
                     var fence = mapper.createObjectNode().put("retiredUnconfirmed", true);
                     fence.set("release", row.get("release"));

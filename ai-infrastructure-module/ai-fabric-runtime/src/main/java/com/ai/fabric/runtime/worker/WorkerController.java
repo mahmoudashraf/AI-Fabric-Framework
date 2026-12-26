@@ -92,6 +92,6 @@ final class WorkerController {
         byte[] body = read(request, target.maxBytes(bindingId));
         target.authenticate(bindingId, request.getHeader("X-LoomAI-Key-Id"), request.getHeader("X-LoomAI-Timestamp"),
             request.getHeader("X-LoomAI-Nonce"), request.getHeader("X-LoomAI-Signature"), body);
-        return json.convertValue(target.event(parse(body)), Map.class);
+        return json.convertValue(target.event(parse(body),body), Map.class);
     }
 }

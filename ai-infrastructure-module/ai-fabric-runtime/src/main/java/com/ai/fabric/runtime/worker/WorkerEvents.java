@@ -74,6 +74,15 @@ final class WorkerEvents {
     }
 
     static ObjectNode accept(ObjectNode s, JsonNode message, JsonNode binding) {
+        return accept(s,message,binding,null);
+    }
+
+    static ObjectNode accept(ObjectNode s, JsonNode message, JsonNode binding, byte[] original) {
+        boolean adaptive = binding.has("decisionProfile");
+        if (adaptive) {
+            check(original!=null && original.length<=binding.required("maxEventBytes").intValue());
+            consistent(binding.get("decisionProfile").equals(s.path("decisionProfile")));
+        }
         check(message.path("version").isInt() && message.path("version").intValue() == 1);
         for (String key : List.of("runId", "delegationId"))
             if (!s.required(key).equals(message.path(key))) throw WorkerJournal.missing();
@@ -82,7 +91,7 @@ final class WorkerEvents {
         String eventId = id(message, "eventId"), job = id(message, "jobId"), type = id(message, "type");
         int seq = message.path("sequence").intValue();
         check(TYPES.contains(type) && message.path("sequence").isInt() && seq > 0 && seq <= binding.path("maxEvents").asInt());
-        check(message.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= binding.path("maxEventBytes").asInt());
+        if (!adaptive) check(message.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= binding.path("maxEventBytes").asInt());
         try { Instant.parse(text(message, "observedAt", 64)); }
         catch (java.time.DateTimeException invalid) { throw new ResponseStatusException(BAD_REQUEST); }
         var data = message.path("data");
@@ -96,6 +105,7 @@ final class WorkerEvents {
         String key = Integer.toString(seq);
         if (ids.has(eventId) || events.has(key)) {
             consistent(ids.path(eventId).asInt() == seq && message.equals(events.path(key).path("event")));
+            if (adaptive) consistent(AdaptiveReview.digest(original).equals(events.path(key).path("digest").textValue()));
             return (ObjectNode) events.get(key).get("receipt");
         }
         consistent(!s.has("terminalSequence") || seq < s.path("terminalSequence").asInt());
@@ -107,6 +117,7 @@ final class WorkerEvents {
         ids.put(eventId, seq);
         s.put("highest", Math.max(seq, s.path("highest").asInt()));
         var stored = events.putObject(key);
+        if (adaptive) stored.put("digest",AdaptiveReview.digest(original));
         stored.set("event", message.deepCopy());
         if (TERMINAL.contains(type) && (s.has("stop") || s.has("outcome"))) {
             if (s.has("jobId")) s.put("remoteState", type);
@@ -127,6 +138,14 @@ final class WorkerEvents {
             var event = events.get(Integer.toString(++n)).get("event");
             var data = event.path("data");
             String type = event.get("type").textValue();
+            if (binding.has("decisionProfile") && ("observation".equals(type) || "completed".equals(type))) {
+                // A callback can beat its command ACK. Do not expose the unconfirmed decision.
+                if (s.has("pending")) {
+                    n--;
+                    break;
+                }
+                AdaptiveReview.index(s,events.get(Integer.toString(n)),binding);
+            }
             progress(s, type, data);
             if ("progress".equals(type)) continue;
             var observation = s.withArray("observations").addObject().put("sequence", n).put("type", type);

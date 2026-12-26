@@ -118,6 +118,34 @@ public class ExternalWorkerBindingTest {
         assertThat(ExternalWorkerBinding.specialistSummary(behavior)).isEqualTo("Disabled: repository-review");
     }
 
+    @Test void adaptiveRequiresBothSchemaPinsAndCannotRunOnAnOlderImage() {
+        var profile = worker.putObject("decisionProfile").put("id","adaptive.v1")
+            .put("decisionDigest","sha256:2b16dbcd8d51fef21b2b7eaeb84a9bd4489dde819bc42da7a0d8d10edb9ff1f5")
+            .put("outcomeDigest","sha256:92627cf45f2b1de6169c65ffec5712cc08572ba44f1b90b126b6cd2237517198");
+        var steer = (ObjectNode)actions.at("/actions/1");
+        for (String field : List.of("eventId","eventSeq","respondingToCommandId","option","resultRefs")) {
+            steer.withObject("/inputSchema/properties").putObject(field).put("type",
+                field.equals("eventSeq") ? "integer" : field.equals("resultRefs") ? "array" : "string");
+            steer.withArray("params").addObject().put("name",field);
+        }
+        var published = compile();
+        assertThat(new DeploymentBehaviorCatalogService(mapper).releaseRequirements(published).capabilities())
+            .contains(ExternalWorkerBinding.CAPABILITY_ADAPTIVE);
+        var projected = ExternalWorkerBinding.runtimeCatalogue(published,actions).at("/actions/1");
+        assertThat(projected.path("params").findValuesAsText("name"))
+            .containsExactly("instruction","evidenceRefs","option","resultRefs");
+        for (String field : List.of("eventSeq","eventId","respondingToCommandId","expectedJobRevision","jobId"))
+            assertThat(projected.at("/inputSchema/properties").has(field)).isFalse();
+        for (String field : List.of("id","decisionDigest","outcomeDigest")) {
+            var saved = profile.get(field);
+            profile.put(field,"unreviewed");
+            assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
+            profile.set(field,saved);
+        }
+        worker.put("maxSteers",7);
+        assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
+    }
+
     @Test void rejectsLegacyMixedAndDirectCommandExposure() {
         worker.putArray("workerCapabilities").add("REPOSITORY_REVIEW");
         assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
