@@ -98,6 +98,91 @@ class CoolifyDeploymentProviderTest {
     }
 
     @Test
+    void profilesChangeOnlySelectedJvmAndRollbackRestoresSeededOptions() throws Exception {
+        var provider = provider();
+        var expected = objectMapper.readTree(getClass().getResource("/brain-jvm-profiles.json"));
+        String runtime = expected.get("standard").get("runtime").asText();
+        String connector = expected.get("standard").get("connector").asText();
+        var defaults = objectMapper.createObjectNode()
+            .put("runtimeJavaOpts", runtime).put("connectorJavaOpts", connector)
+            .put("runtimeLimitsMemory", "768MiB").put("connectorLimitsMemory", "512m")
+            .put("javaOpts", "-Xmx99m").put("runtimeJvmProfile", "idle-v1");
+        java.util.function.Function<String, String> options = role ->
+            ReflectionTestUtils.invokeMethod(provider, "serviceJavaOptions", defaults, role);
+
+        assertThat(options.apply("runtime")).isEqualTo(expected.get("idle-v1").get("runtime").asText());
+        assertThat(options.apply("connector")).isEqualTo(connector);
+        defaults.put("connectorJvmProfile", "idle-v1");
+        assertThat(options.apply("connector")).isEqualTo(expected.get("idle-v1").get("connector").asText());
+        defaults.put("runtimeJvmProfile", "compact-v1").put("connectorJvmProfile", "compact-v1");
+        assertThat(options.apply("runtime")).isEqualTo(expected.get("compact-v1").get("runtime").asText());
+        assertThat(options.apply("connector")).isEqualTo(expected.get("compact-v1").get("connector").asText());
+        assertThat(options.apply("vectorization-runner")).isEqualTo("-Xmx99m");
+        defaults.remove("runtimeJvmProfile");
+        defaults.remove("connectorJvmProfile");
+        assertThat(options.apply("runtime")).isEqualTo(runtime);
+        assertThat(options.apply("connector")).isEqualTo(connector);
+    }
+
+    @Test
+    void newBrainTrialNeverUsesReleaseOrUpdateTimeForOlderBrains() {
+        var provider = provider();
+        var brain = deployment();
+        String original = "-XX:ActiveProcessorCount=1 -Xms64m -Xmx768m";
+        var defaults = objectMapper.createObjectNode()
+            .put("runtimeJavaOpts", original).put("runtimeLimitsMemory", "1g")
+            .put("runtimeJvmProfile", "compact-v1").put("brainJvmProfileCreatedFrom", "2026-05-02T00:00:00Z");
+        java.util.function.Supplier<String> options = () ->
+            ReflectionTestUtils.invokeMethod(provider, "deploymentJavaOptions", defaults, "runtime", brain, false);
+        brain.setUpdatedAt(Instant.parse("2026-06-01T00:00:00Z"));
+        assertThat(options.get()).isEqualTo(original);
+        brain.setCreatedAt(null);
+        assertThat(options.get()).isEqualTo(original);
+        brain.setCreatedAt(Instant.parse("2026-05-02T00:00:00Z"));
+        assertThat(options.get()).contains("-Xmx384m");
+        defaults.remove("runtimeJvmProfile");
+        assertThat(options.get()).isEqualTo(original);
+    }
+
+    @Test
+    void malformedNewBrainCutoffDoesNotSelectEveryDeployment() {
+        var provider = provider();
+        var profile = profile();
+        for (String value : List.of("null", "true", "\"\"", "\"2026-05-02T12:00:00\"")) {
+            profile.setResourceDefaultsJson("{\"brainJvmProfileCreatedFrom\":" + value + "}");
+            assertThatThrownBy(() -> provider.preflight(profile))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("brainJvmProfileCreatedFrom");
+        }
+    }
+
+    @Test
+    void rejectsUnsafeJvmTrialDuringPreflightInsteadOfOverwritingCustomSettings() {
+        var provider = provider();
+        var profile = profile();
+        var defaults = objectMapper.createObjectNode()
+            .put("runtimeJvmProfile", "compact-v1")
+            .put("runtimeJavaOpts", "-XX:ActiveProcessorCount=1 -Xms64m -Xmx768m");
+        for (String memory : List.of("", "767m", "8wrong", "9223372036854775807g")) {
+            profile.setResourceDefaultsJson(defaults.put("runtimeLimitsMemory", memory).toString());
+            assertThatThrownBy(() -> provider.preflight(profile))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("768 MiB");
+        }
+        defaults.put("runtimeLimitsMemory", "1g")
+            .put("connectorJvmProfile", "compact-v1")
+            .put("connectorJavaOpts", "-XX:ActiveProcessorCount=1 -Xms32m -Xmx512m")
+            .put("connectorLimitsMemory", "511m");
+        profile.setResourceDefaultsJson(defaults.toString());
+        assertThatThrownBy(() -> provider.preflight(profile)).hasMessageContaining("512 MiB");
+        defaults.put("connectorLimitsMemory", "512m");
+        for (String original : List.of("", "-Xmx400m", "-XX:ActiveProcessorCount=1 -Xms32m -Xmx512m -Xss1m")) {
+            profile.setResourceDefaultsJson(defaults.put("connectorJavaOpts", original).toString());
+            assertThatThrownBy(() -> provider.preflight(profile)).hasMessageContaining("standard connector");
+        }
+        profile.setResourceDefaultsJson(defaults.put("connectorJvmProfile", "unknown").toString());
+        assertThatThrownBy(() -> provider.preflight(profile)).hasMessageContaining("idle-v1 or compact-v1");
+    }
+
+    @Test
     void everyJvmRoleReceivesAnExplicitBoundedStartupHealthBudget() throws Exception {
         var defaults = objectMapper.readTree("{\"runtimeHealthCheckStartPeriodSeconds\":240}");
         for (String role : List.of("runtime", "connector", "vectorization-runner")) {
@@ -672,8 +757,8 @@ class CoolifyDeploymentProviderTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void provisionsDockerImageApplicationOnlyAfterObsoleteFeatureSettingsAreRemoved(boolean cleanupFails) throws Exception {
+    @org.junit.jupiter.params.provider.CsvSource({"false,false", "true,false", "false,true"})
+    void provisionsDockerImageApplicationOnlyAfterObsoleteFeatureSettingsAreRemoved(boolean cleanupFails, boolean embedded) throws Exception {
         DeploymentTargetProfileRepository targetProfileRepository = mock(DeploymentTargetProfileRepository.class);
         DeploymentProviderResourceHandleRepository resourceHandleRepository = mock(DeploymentProviderResourceHandleRepository.class);
         DeploymentSourceArtifactService sourceArtifactService = mock(DeploymentSourceArtifactService.class);
@@ -697,6 +782,17 @@ class CoolifyDeploymentProviderTest {
             }
             """);
         DeploymentSourceArtifactEntity artifact = artifact();
+        var version = version();
+        if (embedded) {
+            ConnectorPlacementTest.qualify(artifact, version);
+            version.setProviderConfigJson("{\"connectorPlacement\":\"EMBEDDED\"}");
+            version.setSecurityConfigJson("{\"authzBaseUrl\":\"https://policy.example\"}");
+            var defaults = (ObjectNode) objectMapper.readTree(profile.getResourceDefaultsJson());
+            profile.setResourceDefaultsJson(defaults.put("allowEmbeddedConnector", true)
+                .put("connectorLimitsMemory", "384m").put("connectorLimitsMemorySwap", "384m")
+                .put("connectorLimitsMemoryReservation", "128m").put("connectorLimitsCpuSet", "3")
+                .put("connectorLimitsCpus", "0.25").toString());
+        }
         CoolifyConnection connection = new CoolifyConnection(
             "http://coolify.example",
             "mock-token",
@@ -724,15 +820,28 @@ class CoolifyDeploymentProviderTest {
             "http://dep-123.runtime.example.test",
             "running",
             "ghcr.io/example/runtime",
-            "sha",
-            objectMapper.readTree("{\"uuid\":\"app-uuid\",\"status\":\"running\"}")
+            CoolifyDeploymentProvider.sourceImageTag(artifact),
+            objectMapper.readTree("""
+                {"uuid":"app-uuid","status":"running","limits_memory":"1408m","limits_memory_swap":"1408m",
+                 "limits_memory_reservation":"640m","limits_cpus":"1.25","limits_cpuset":"3"}
+                """)
         );
 
         when(targetProfileRepository.findById("dtp-coolify-staging")).thenReturn(Optional.of(profile));
         when(targetProfileResolver.requireConnection(profile)).thenReturn(connection);
         when(coolifyApiClient.health(connection)).thenReturn(objectMapper.readTree("{\"status\":\"ok\"}"));
         when(sourceArtifactService.require("dsa-123")).thenReturn(artifact);
-        when(railwayProvisioningPlanService.buildPlan(any(), any(), isNull(), anyString(), nullable(String.class))).thenReturn(railwayPlan());
+        when(railwayProvisioningPlanService.buildPlan(any(), any(), isNull(), anyString(), nullable(String.class))).thenReturn(embedded
+            ? new RailwayProvisioningPlanSummary("dep-123", "Demo", "staging", "template", "ver-123", "v1",
+                "hash", "api", "demo", "repo", "branch", null, "REMOTE_CONFIG_BUNDLES", null,
+                new RailwayProvisioningServicesSummary(
+                    new RailwayServicePlanSummary("runtime", null, null, null, List.of(
+                        new RailwayEnvVarSummary("ACTIONS_CONNECTOR_BASE_URL", "old"),
+                        new RailwayEnvVarSummary("AUTHZ_BASE_URL", "old"))),
+                    new RailwayServicePlanSummary("connector", null, null, null, List.of(
+                        new RailwayEnvVarSummary("APP_ADMIN_API_KEY", "fixture"),
+                        new RailwayEnvVarSummary("REST_CONNECTOR_RUNTIME_PROXY_BASE_URL", "old")))), List.of())
+            : railwayPlan());
         when(resourceHandleRepository.findFirstByDeploymentIdAndTargetProfileIdAndResourceKindOrderByUpdatedAtDesc(
             eq("dep-123"),
             eq("dtp-coolify-staging"),
@@ -765,14 +874,14 @@ class CoolifyDeploymentProviderTest {
         if (cleanupFails) {
             when(coolifyApiClient.deleteObsoleteEnvironmentVariables(eq(connection), eq("app-uuid"), any(), any()))
                 .thenThrow(new IllegalStateException("FEATURE_CLEANUP_NOT_VERIFIED"));
-            assertThatThrownBy(() -> provider.provision(deployment(), version(), release, ProvisioningProgressTracker.noop()))
+            assertThatThrownBy(() -> provider.provision(deployment(), version, release, ProvisioningProgressTracker.noop()))
                 .hasMessageContaining("FEATURE_CLEANUP_NOT_VERIFIED");
             verify(coolifyApiClient, never()).updateEnvironmentVariables(any(), anyString(), any());
             verify(coolifyApiClient, never()).start(any(), anyString(), org.mockito.ArgumentMatchers.anyBoolean(),
                 org.mockito.ArgumentMatchers.anyBoolean());
             return;
         }
-        ProvisioningResult result = provider.provision(deployment(), version(), release, ProvisioningProgressTracker.noop());
+        ProvisioningResult result = provider.provision(deployment(), version, release, ProvisioningProgressTracker.noop());
         assertCreatedReceipts(receipts, 1);
 
         assertThat(result.target()).isEqualTo("COOLIFY");
@@ -785,6 +894,21 @@ class CoolifyDeploymentProviderTest {
         assertThat(request.getValue().portsExposes()).isEqualTo("8097");
         assertThat(request.getValue().healthCheckPath()).isEqualTo("/actuator/health/liveness");
         assertThat(request.getValue().healthCheckPort()).isEqualTo("8097");
+        if (embedded) {
+            assertThat(result.detailsJson()).contains("EMBEDDED", ConnectorPlacement.CAPABILITY).doesNotContain("connectorApplicationUuid", "fixture");
+            assertThat(result.connectorBaseUrl()).isEqualTo(result.runtimeBaseUrl());
+            assertThat(request.getValue().runtimeSettings().limitsCpus()).isEqualTo("1.25");
+            assertThat(CoolifyCapacityValues.memoryBytes(request.getValue().runtimeSettings().limitsMemory())).isEqualTo(1408L << 20);
+            ArgumentCaptor<List<CoolifyEnvVar>> embeddedEnv = ArgumentCaptor.forClass(List.class);
+            verify(coolifyApiClient).updateEnvironmentVariables(eq(connection), eq("app-uuid"), embeddedEnv.capture());
+            var values = envByKey(embeddedEnv.getValue());
+            assertThat(values.get(ConnectorPlacement.SELECTOR).value()).isEqualTo("EMBEDDED");
+            assertThat(values.get("ACTIONS_CONNECTOR_BASE_URL").value()).isEqualTo(ConnectorPlacement.ORIGIN);
+            assertThat(values.get("AUTHZ_BASE_URL").value()).isEqualTo("https://policy.example");
+            assertThat(values.get("LOOMAI_EMBEDDED_APP_ADMIN_API_KEY").shownOnce()).isTrue();
+            assertThat(values.get("LOOMAI_EMBEDDED_REST_CONNECTOR_RUNTIME_PROXY_BASE_URL").value()).isEqualTo("http://127.0.0.1:8097");
+            return;
+        }
         assertThat(request.getValue().runtimeSettings()).isEqualTo(
             new CoolifyApplicationRuntimeSettings(10, 5, 18, 180, "1g", "1g", "512m", "1.0", "3")
         );
@@ -818,6 +942,8 @@ class CoolifyDeploymentProviderTest {
               "runtimeLimitsMemory": "1g",
               "runtimeLimitsCpus": "1.0",
               "runtimeLimitsCpuSet": "7",
+              "runtimeJavaOpts": "-XX:ActiveProcessorCount=1 -Xms64m -Xmx768m",
+              "runtimeJvmProfile": "compact-v1",
               "connectorLimitsMemory": "768m",
               "connectorLimitsMemorySwap": "768m",
               "connectorLimitsMemoryReservation": "384m",
@@ -966,6 +1092,8 @@ class CoolifyDeploymentProviderTest {
         );
         assertThat(envByKey(runtimeEnvironment.getValue()).get("PLATFORM_COOLIFY_SERVICE_ROLE").value())
             .isEqualTo("runtime");
+        assertThat(envByKey(runtimeEnvironment.getValue()).get("JAVA_OPTS").value())
+            .contains("-Xmx384m", "-Dserver.tomcat.threads.min-spare=2", "-Dspring.datasource.hikari.minimum-idle=1");
         assertThat(envByKey(connectorEnvironment.getValue()).get("PLATFORM_COOLIFY_SERVICE_ROLE").value())
             .isEqualTo("connector");
         assertThat(envByKey(runnerEnvironment.getValue()).get("PLATFORM_COOLIFY_SERVICE_ROLE").value())

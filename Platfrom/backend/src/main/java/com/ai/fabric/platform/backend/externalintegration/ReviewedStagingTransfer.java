@@ -3,6 +3,7 @@ package com.ai.fabric.platform.backend.externalintegration;
 import com.ai.fabric.platform.backend.customerselfservice.service.CustomerOfferCodec;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity;
+import com.ai.fabric.platform.backend.deployment.service.ConnectorPlacement;
 import com.ai.fabric.platform.backend.deployment.service.DeploymentTargetProfileIdentity;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.DeserializationFeature;
@@ -40,6 +41,8 @@ public final class ReviewedStagingTransfer {
 
     @Value("${LOOMAI_REVIEWED_STAGING_DESK_VERSION:}")
     private String deskVersion = "";
+    @Value("${LOOMAI_REVIEWED_STAGING_DESK_PLACEMENT:SEPARATE}")
+    private ConnectorPlacement deskPlacement = ConnectorPlacement.SEPARATE;
 
     @Value("${LOOMAI_REVIEWED_STAGING_SUPPORT_RELEASE:}")
     private String supportRelease = "";
@@ -121,8 +124,15 @@ public final class ReviewedStagingTransfer {
     /** Desk uses a restricted HTTPS edge. Neither private service has a public domain. */
     public String privateDeskOrigin(DeploymentEntity deployment, DeploymentTargetProfileEntity target,
                                     String versionId, boolean hasPrivateNetwork, boolean hasPublicDomain) {
+        return privateDeskOrigin(deployment, target, versionId, hasPrivateNetwork, hasPublicDomain,
+            ConnectorPlacement.SEPARATE);
+    }
+
+    public String privateDeskOrigin(DeploymentEntity deployment, DeploymentTargetProfileEntity target,
+                                    String versionId, boolean hasPrivateNetwork, boolean hasPublicDomain,
+                                    ConnectorPlacement placement) {
         if (deskVersion.isBlank() || !applies(deployment.getId(), target.getId())) return null;
-        if (!deskVersion.equals(versionId) || !hasPrivateNetwork || hasPublicDomain
+        if (placement != deskPlacement || !deskVersion.equals(versionId) || !hasPrivateNetwork || hasPublicDomain
             || !"staging".equals(deployment.getEnvironmentName()) || !"staging".equals(target.getEnvironmentName())
             || !target.isActive() || !review.customerId().equals(deployment.getCustomerId())
             || !review.tenantId().equals(deployment.getTenantId())
@@ -160,9 +170,11 @@ public final class ReviewedStagingTransfer {
     public String ticketOrigin(DeploymentEntity deployment, DeploymentTargetProfileEntity target,
                                String version, String runtime) {
         if (deskVersion.isBlank() || !applies(deployment.getId(), target.getId())) return runtime;
-        boolean exact = ("http://loomai-runtime-" + deployment.getId() + ":8097").equals(runtime)
-            && ("http://loomai-connector-" + deployment.getId() + ":8082").equals(deployment.getConnectorBaseUrl());
-        return privateDeskOrigin(deployment, target, version, exact, false);
+        String runtimeOrigin = "http://loomai-runtime-" + deployment.getId() + ":8097";
+        String connectorOrigin = deskPlacement == ConnectorPlacement.EMBEDDED ? runtimeOrigin
+            : "http://loomai-connector-" + deployment.getId() + ":8082";
+        boolean exact = runtimeOrigin.equals(runtime) && connectorOrigin.equals(deployment.getConnectorBaseUrl());
+        return privateDeskOrigin(deployment, target, version, exact, false, deskPlacement);
     }
 
     private static IllegalStateException invalid() {

@@ -4,6 +4,7 @@ import com.ai.fabric.platform.backend.deployment.authority.RuntimeAuthorityBindi
 import com.ai.fabric.platform.backend.deployment.entity.*;
 import com.ai.fabric.platform.backend.deployment.model.RailwayEnvVarSummary;
 import com.ai.fabric.platform.backend.deployment.service.RailwayProvisioningPlanService;
+import com.ai.fabric.platform.backend.deployment.service.ConnectorPlacement;
 import com.fasterxml.jackson.databind.*;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
@@ -30,6 +31,9 @@ public class CustomerHostedBundlePackager {
     public PackageContents materialize(DeploymentEntity deployment, DeploymentVersionEntity version,
             DeploymentReleaseEntity release, DeploymentSourceArtifactEntity source,
             RuntimeAuthorityBinding binding, RuntimeAuthorityBinding.EnvironmentPlan authority) {
+        var placement = ConnectorPlacement.from(CustomerHostedPolicy.tree(version.getProviderConfigJson(), mapper));
+        placement.requireCompatible(version, source, CustomerHostedPolicy.tree(version.getSecurityConfigJson(), mapper), mapper);
+        boolean embedded = placement == ConnectorPlacement.EMBEDDED;
         var plan = plans.buildCustomerHostedPlan(deployment, version);
         Map<String, String> runtime = environment(plan.services().runtime().env(), authority.runtime());
         Map<String, String> connector = environment(plan.services().restConnector().env(), authority.connector());
@@ -88,7 +92,9 @@ public class CustomerHostedBundlePackager {
             runtime.put("AUTHZ_BASE_URL", input("CUSTOMER_AUTHZ_BASE_URL"));
             security.put("authzBaseUrl", "${CUSTOMER_AUTHZ_BASE_URL}");
         } else if (runtime.containsKey("AUTHZ_BASE_URL")) {
-            security.put("authzBaseUrl", "http://connector:8082");
+            String policy = embedded ? ConnectorPlacement.ORIGIN : "http://connector:8082";
+            runtime.put("AUTHZ_BASE_URL", policy);
+            security.put("authzBaseUrl", policy);
         }
         if (runtime.containsKey("AI_FABRIC_CONNECTOR_PUBLIC_BASE_URL")) {
             runtime.put("AI_FABRIC_CONNECTOR_PUBLIC_BASE_URL", input("CUSTOMER_CONNECTOR_PUBLIC_BASE_URL"));
@@ -120,9 +126,25 @@ public class CustomerHostedBundlePackager {
         postgres.put("healthcheck", health(List.of("CMD-SHELL", "pg_isready -U brain -d brain")));
         limits(postgres, "POSTGRES", "0.25", "512m"); services.put("postgres", postgres);
         if ("MOUNTED_FOLDER".equals(runtime.get("LOOMAI_DOCUMENTS_CONNECTOR_TYPE"))) runtime.put("LOOMAI_DOCUMENTS_UPLOAD_ENABLED", "true");
+        if (embedded) runtime.put(ConnectorPlacement.SELECTOR, placement.name());
         services.put("runtime", service(image, runtime, List.of("./config:/opt/loomai/config:ro", "runtime-data:/app/data",
             "${CUSTOMER_DOCUMENTS_DIR:-./documents}:/customer-documents:ro", "document-uploads:/customer-documents/_uploads"), true));
-        services.put("connector", service(image, connector, List.of("./config:/opt/loomai/config:ro", "connector-data:/app/data"), false));
+        if (embedded) {
+            runtime.put("ACTIONS_CONNECTOR_BASE_URL", ConnectorPlacement.ORIGIN);
+            connector.forEach((name, value) -> {
+                String key = ConnectorPlacement.connectorKey(name);
+                if (key == null) return;
+                String resolved = switch (name) {
+                    case "REST_CONNECTOR_RUNTIME_PROXY_BASE_URL", "AI_FABRIC_RUNTIME_INTERNAL_BASE_URL",
+                         "REST_CONNECTOR_CONVERSATION_CHANNEL_RUNTIME_BASE_URL" -> "http://127.0.0.1:8097";
+                    default -> value;
+                };
+                if (runtime.putIfAbsent(key, resolved) != null)
+                    throw CustomerHostedPolicy.conflict("RESERVED_CONNECTOR_ENVIRONMENT_KEY");
+            });
+        } else {
+            services.put("connector", service(image, connector, List.of("./config:/opt/loomai/config:ro", "connector-data:/app/data"), false));
+        }
         var required = requiredInputs(mapper.valueToTree(services));
         var generatedAuthority = new TreeSet<String>();
         for (var role : List.of(authority.runtime(), authority.connector())) role.forEach((name, value) -> {
@@ -132,7 +154,8 @@ public class CustomerHostedBundlePackager {
         required.removeAll(generatedAuthority);
         try {
             files.put("compose.yaml", new YAMLMapper().writeValueAsString(Map.of("services", services,
-                "volumes", Map.of("postgres-data", Map.of(), "runtime-data", Map.of(), "connector-data", Map.of(), "document-uploads", Map.of()))));
+                "volumes", embedded ? Map.of("postgres-data", Map.of(), "runtime-data", Map.of(), "document-uploads", Map.of())
+                    : Map.of("postgres-data", Map.of(), "runtime-data", Map.of(), "connector-data", Map.of(), "document-uploads", Map.of()))));
             var template = new StringBuilder("# Customer-owned inputs only. Never use LoomAI shared provider credentials.\n"
                 + "# Generated authority inputs are delivered separately in runtime-credentials.env.\n");
             for (String name : required) template.append(name).append("=\n");
@@ -147,10 +170,18 @@ public class CustomerHostedBundlePackager {
                 .put("targetId", release.getTargetProfileId()).put("releaseId", release.getId()).put("versionId", version.getId())
                 .put("publishedConfigHash", version.getConfigHash()).put("authorityFingerprint", release.getRuntimeAuthorityFingerprint())
                 .put("image", image).put("fundingMode", "CUSTOMER_KEY");
+            if (embedded) metadata.put("connectorPlacement", placement.name()).put("connectorContract", ConnectorPlacement.CAPABILITY);
             metadata.set("requiredLocalSecrets", mapper.valueToTree(required));
             metadata.set("authorityCredentialNames", mapper.valueToTree(generatedAuthority));
             metadata.set("excludedData", mapper.valueToTree(CustomerHostedContracts.EXCLUDED_DATA));
-            files.put("README.md", readme(release));
+            if (!embedded) addSplitPlan(files, services, generatedAuthority, metadata);
+            files.put("README.md", readme(release, embedded) + (files.containsKey("split-host.json") ? """
+
+                Alternative: independent customer connector host (new installation only)
+                Before starting Compose, use the verified self-installer's 'loomai connector prepare'
+                with this directory, the private HTTPS connector origin and an empty output path.
+                Deliver only the connector subdirectory to that host. Never start both topologies.
+                """ : ""));
             files.put("proxy/nginx.conf.example", """
                 # Existing customer-owned Nginx installation; not provisioned by this bundle.
                 # Replace brain.customer.example and certificate paths with your registered host and local certificates.
@@ -179,6 +210,73 @@ public class CustomerHostedBundlePackager {
             return new PackageContents(Map.copyOf(files), List.copyOf(required));
         } catch (IOException invalid) { throw new IllegalStateException("Unable to generate customer Compose bundle.", invalid); }
     }
+    // Derive the two hosts from the same reviewed service maps as the one-host bundle.
+    // No customer endpoint is contacted or stored by the Platform.
+    private void addSplitPlan(Map<String,String> files, Map<String,Object> services, Set<String> generated,
+                              ObjectNode metadata) throws IOException {
+        String routing = files.get("config/actions-routing.yml");
+        if (routing == null || routing.isBlank()) return;
+        JsonNode inbound;
+        try {
+            inbound = new YAMLMapper().readTree(routing).at("/connector/inbound-auth");
+        } catch (com.fasterxml.jackson.core.JsonProcessingException unsupportedRouting) {
+            // Legacy one-host exports do not depend on optional split-host eligibility.
+            return;
+        }
+        if (!generated.containsAll(List.of("ACTIONS_CONNECTOR_API_KEY","CONNECTOR_API_KEY",
+                "AI_ACTIONS_CONNECTOR_ADMIN_API_KEY","APP_ADMIN_API_KEY"))
+                || !inbound.path("allow-unauthenticated").isBoolean() || inbound.path("allow-unauthenticated").booleanValue()
+                || !inbound.at("/api-key/enabled").booleanValue()
+                || !"${CONNECTOR_API_KEY}".equals(inbound.at("/api-key/value").textValue())
+                || inbound.at("/api-key/header").asText("").isBlank()) return;
+        ObjectNode original = mapper.valueToTree(services);
+        ObjectNode split = mapper.createObjectNode().put("contract", "loomai-split-host-v1");
+        for (String role : List.of("connector", "runtime")) {
+            boolean remote = "connector".equals(role);
+            ObjectNode host = split.putObject(role);
+            ObjectNode compose = host.putObject("compose");
+            ObjectNode volumes = compose.putObject("volumes");
+            volumes.putObject("postgres-data");
+            volumes.putObject(role + "-data");
+            ObjectNode pair = compose.putObject("services");
+            ObjectNode database = original.withObject("/postgres").deepCopy();
+            ObjectNode service = original.withObject("/" + role).deepCopy();
+            pair.set("postgres", database);
+            pair.set(role, service);
+            ObjectNode env = service.withObject("/environment");
+            if (remote) {
+                service.putArray("ports").add("127.0.0.1:8082:8082");
+                service.putArray("volumes").add("./config:/opt/loomai/config:ro").add("connector-data:/app/data");
+                // The proxy credential is also a trusted backend key. Only the published proxy may receive it.
+                if (!env.path("REST_CONNECTOR_RUNTIME_PROXY_ENABLED").asBoolean(false))
+                    env.remove("REST_CONNECTOR_RUNTIME_PROXY_API_KEY");
+                if (!env.path("REST_CONNECTOR_CONVERSATION_CHANNEL_ENABLED").asBoolean(false))
+                    env.remove(List.of("REST_CONNECTOR_CONVERSATION_CHANNEL_RUNTIME_API_KEY",
+                        "REST_CONNECTOR_CONVERSATION_CHANNEL_RUNTIME_CALLBACK_SIGNING_SECRET"));
+                if (!env.has("AI_FABRIC_RUNTIME_INTERNAL_BASE_URL")) env.remove("AI_FABRIC_RUNTIME_INTEGRATION_SERVICE_API_KEY");
+                for (String key : List.of("REST_CONNECTOR_RUNTIME_PROXY_BASE_URL","AI_FABRIC_RUNTIME_INTERNAL_BASE_URL",
+                        "REST_CONNECTOR_CONVERSATION_CHANNEL_RUNTIME_BASE_URL")) {
+                    if (env.has(key)) env.put(key, input("PAIRED_RUNTIME_ORIGIN"));
+                }
+            } else {
+                volumes.putObject("document-uploads");
+                database.withObject("/environment").remove("CONNECTOR_DATABASE_PASSWORD");
+                database.putArray("volumes").add("postgres-data:/var/lib/postgresql/data");
+                env.put("ACTIONS_CONNECTOR_BASE_URL", input("PAIRED_CONNECTOR_ORIGIN"));
+                if ("http://connector:8082".equals(env.path("AUTHZ_BASE_URL").textValue()))
+                    env.put("AUTHZ_BASE_URL", input("PAIRED_CONNECTOR_ORIGIN"));
+            }
+            var inputs = requiredInputs(pair);
+            var credentials = new TreeSet<>(inputs);
+            credentials.retainAll(generated);
+            inputs.removeAll(credentials);
+            host.set("credentials", mapper.valueToTree(credentials));
+            host.set("inputs", mapper.valueToTree(inputs));
+        }
+        files.put("split-host.json", split.toPrettyString());
+        metadata.put("splitHostContract", "loomai-split-host-v1");
+    }
+
     private Map<String, String> environment(List<RailwayEnvVarSummary> plan, Map<String, String> authority) {
         var env = new TreeMap<String, String>();
         plan.forEach(value -> env.put(value.key(), value.value() == null ? "" : value.value()));
@@ -215,7 +313,8 @@ public class CustomerHostedBundlePackager {
         result.put("image", image); result.put("restart", "unless-stopped"); result.put("environment", environment);
         result.put("volumes", volumes); result.put("depends_on", Map.of("postgres", Map.of("condition", "service_healthy")));
         result.put("security_opt", List.of("no-new-privileges:true"));
-        limits(result, runtime ? "RUNTIME" : "CONNECTOR", runtime ? "1.0" : "0.25", runtime ? "1g" : "768m");
+        if (runtime && environment.containsKey(ConnectorPlacement.SELECTOR)) limits(result, "RUNTIME", "1.25", "1792m");
+        else limits(result, runtime ? "RUNTIME" : "CONNECTOR", runtime ? "1.0" : "0.25", runtime ? "1g" : "768m");
         result.put("healthcheck", health(List.of("CMD-SHELL", "curl -fsS http://127.0.0.1:" + (runtime ? "8097" : "8082") + "/actuator/health/readiness >/dev/null")));
         if (runtime) result.put("ports", List.of("127.0.0.1:${RUNTIME_PORT:-8097}:8097"));
         return result;
@@ -232,7 +331,7 @@ public class CustomerHostedBundlePackager {
     private String deploymentEnvironment(DeploymentReleaseEntity release) {
         return CustomerHostedPolicy.tree(release.getProvisioningDetailsJson(), mapper).path("customerHosted").path("environment").asText();
     }
-    private static String readme(DeploymentReleaseEntity release) {
+    private static String readme(DeploymentReleaseEntity release, boolean embedded) {
         return """
             # Customer-hosted Smart Brain
 
@@ -251,7 +350,7 @@ public class CustomerHostedBundlePackager {
             6. Terminate TLS on YOUR reverse proxy; proxy the registered HTTPS origin to 127.0.0.1:8097.
                proxy/nginx.conf.example is a customer-owned host proxy example; install certificates separately.
                Set RUNTIME_PORT in local.env for another loopback port. Do not expose PostgreSQL or connector admin ports.
-               If using customer inbound connectors, configure your own TLS proxy to the connector on the Compose network.
+               %s
             7. Use Verify installation in LoomAI, then explicitly bind the verified release to an Engage consumer.
 
             Verification checks health, published identity and signed target authority, not paid provider inference or remote attestation.
@@ -261,21 +360,26 @@ public class CustomerHostedBundlePackager {
             S3 inputs must belong to your account; endpoint host and versioning settings must match your source.
             No registry credentials, Docker socket, host provisioning agent, shared LLM key or usage grant is included.
 
-            Default limits: runtime 1 CPU/1 GiB (heap 768 MiB), connector 0.25 CPU/768 MiB (heap 512 MiB),
+            Default limits: %s,
             PostgreSQL 0.25 CPU/512 MiB. Plan at least 2 CPUs/4 GiB free host capacity plus disk and OS overhead.
-            Override ROLE_CPUS, ROLE_MEMORY, RUNTIME_JAVA_OPTS or CONNECTOR_JAVA_OPTS in local.env, never exceed container memory.
+            Override ROLE_CPUS, ROLE_MEMORY, RUNTIME_JAVA_OPTS or, for separate connectors, CONNECTOR_JAVA_OPTS in local.env, never exceed container memory.
             Each role rotates JSON logs at 10 MiB, retaining 3 files. Do not enable HTTP credential/payload debug logging.
             PostgreSQL initializes a separate connector role/schema only on a fresh volume; password rotation needs an explicit DB change.
             See PRIVATE_API.md for backend-only signed access and Engage binding. identity.json is nonsecret target metadata.
 
-            Back up PostgreSQL and runtime-data/connector-data volumes plus the separately protected authority keys.
+            Back up PostgreSQL and %s volumes plus the separately protected authority keys.
             Stop: docker compose --env-file local.env --env-file runtime-credentials.env down
             Never use down -v unless intentionally deleting local data. Existing LoomAI deployments are not affected.
             Upgrade by registering/verifying a new immutable release bundle, backing up first, then explicitly changing consumer binding.
             Roll back to the prior image/config/keys with a compatible database backup; schema downgrades are not automatic.
             Revocation stops LoomAI-connected authority/consumer access; it cannot erase a customer-controlled host or its backups.
             Offline ownership, license transfer, funded usage and privileged managed brokers are not granted by this export.
-            """ + "\nCanonical target: " + release.getTargetProfileId() + "\nCanonical release: " + release.getId() + "\n";
+            """.formatted(
+                embedded ? "Embedded: both roles share credentials and a process. Route signed callbacks to the runtime, never port 8082."
+                    : "If using customer inbound connectors, configure your own TLS proxy to the connector on the Compose network.",
+                embedded ? "runtime including connector 1.25 CPUs/1792 MiB (heap 768 MiB)"
+                    : "runtime 1 CPU/1 GiB (heap 768 MiB), connector 0.25 CPU/768 MiB (heap 512 MiB)",
+                embedded ? "runtime-data" : "runtime-data/connector-data") + "\nCanonical target: " + release.getTargetProfileId() + "\nCanonical release: " + release.getId() + "\n";
     }
     private static String privateApi() {
         return """

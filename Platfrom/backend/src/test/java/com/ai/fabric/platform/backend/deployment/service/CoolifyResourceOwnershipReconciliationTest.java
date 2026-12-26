@@ -872,7 +872,7 @@ class CoolifyResourceOwnershipReconciliationTest {
     private Object provisioningSource() {
         var artifact = new DeploymentSourceArtifactEntity();
         artifact.setId("artifact"); artifact.setImageRepository("example/runtime"); artifact.setImageTag("immutable");
-        return privateRecord("CoolifyProvisioningSource", "DOCKER_IMAGE", artifact, null, null, null, null, null, null, null, null, null);
+        return privateRecord("CoolifyProvisioningSource", "DOCKER_IMAGE", ConnectorPlacement.SEPARATE, artifact, null, null, null, null, null, null, null, null, null);
     }
 
     private Object privateRecord(String name, Object... values) {

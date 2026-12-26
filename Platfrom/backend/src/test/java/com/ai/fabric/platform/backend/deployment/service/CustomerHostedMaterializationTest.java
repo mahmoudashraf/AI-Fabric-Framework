@@ -26,6 +26,54 @@ class CustomerHostedMaterializationTest {
         new PlatformDeliveryProperties("https://global-platform-canary.example", true, Duration.ofDays(1)),
         artifacts, new DeploymentSourceResolver(properties()), secrets, mapper);
 
+    @Test void independentHostReusesPinnedPlanAndRestrictsCredentials() throws Exception {
+        var version = version();
+        assertThat(materialize(deployment(),version).files()).doesNotContainKey("split-host.json");
+        version.setKnowledgeSourceConfigJson("""
+            {"sources":[{"id":"catalogue","entityType":"document","adapterType":"deployment-private-vector","baseUrl":"https://data.customer.example"}]}
+            """);
+        version.setRoutingArtifactYaml("""
+            connector:
+              inbound-auth:
+                allow-unauthenticated: false
+                api-key:
+                  enabled: true
+                  header: X-AIFABRIC-API-KEY
+                  value: '${CONNECTOR_API_KEY}'
+              upstream:
+                base-url: http://127.0.0.1:17991
+            actions:
+              crm_read:
+                method: GET
+                path: /catalogue
+                headers:
+                  X-Customer-Token: '${CUSTOMER_CRM_TOKEN}'
+            """);
+        var bundle = materialize(deployment(),version);
+        var split = mapper.readTree(bundle.files().get("split-host.json"));
+        var connector = split.at("/connector/compose/services");
+        var runtime = split.at("/runtime/compose/services");
+        assertThat(connector.size()).isEqualTo(2);
+        assertThat(runtime.size()).isEqualTo(2);
+        assertThat(connector.at("/connector/image")).isEqualTo(runtime.at("/runtime/image"));
+        assertThat(connector.at("/connector/ports/0").textValue()).isEqualTo("127.0.0.1:8082:8082");
+        assertThat(connector.toString()).doesNotContain("OPENAI","PRIVATE_ASSERTION","PUBLIC_TOKEN","http://runtime:");
+        assertThat(split.at("/connector/credentials").toString()).contains("APP_ADMIN_API_KEY","CONNECTOR_API_KEY")
+            .doesNotContain("CONVERSATION_CHANNEL_RUNTIME_API_KEY");
+        assertThat(split.at("/connector/inputs").toString()).contains("CUSTOMER_CRM_TOKEN");
+        assertThat(runtime.at("/runtime/environment/AUTHZ_BASE_URL").textValue()).contains("CUSTOMER_AUTHZ_BASE_URL");
+        assertThat(runtime.at("/runtime/environment/ACTIONS_CONNECTOR_BASE_URL").textValue()).contains("PAIRED_CONNECTOR_ORIGIN");
+        assertThat(runtime.at("/postgres/environment").has("CONNECTOR_DATABASE_PASSWORD")).isFalse();
+        assertThat(mapper.readTree(bundle.files().get("bundle.json")).at("/filesSha256/split-host.json").textValue()).hasSize(64);
+        if (System.getProperty("loomai.splitFixture") != null) {
+            java.nio.file.Files.write(java.nio.file.Path.of(System.getProperty("loomai.splitFixture")),
+                bundle.zip(), java.nio.file.StandardOpenOption.CREATE_NEW);
+        }
+        version.setRoutingArtifactYaml(version.getRoutingArtifactYaml().replace("allow-unauthenticated: false","allow-unauthenticated: true"));
+        assertThat(materialize(deployment(),version).files()).doesNotContainKey("split-host.json");
+        verifyNoInteractions(secrets,artifacts);
+    }
+
     @Test void retainsRestSourcesAndPublishedProjectionsWithoutReadingAnyPlatformSecrets() throws Exception {
         var deployment = deployment(); var version = version();
         var result = materialize(deployment, version);

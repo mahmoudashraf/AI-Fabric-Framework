@@ -144,6 +144,7 @@ class SelfHostedCatalogBootstrapIntegrationTest {
             .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         JsonNode config = mapper.readTree(draft);
         assertThat(config.at("/providerConfig/vectorStrategy").asText()).isEqualTo("lucene");
+        assertThat(config.at("/providerConfig/connectorPlacement").asText()).isEqualTo("EMBEDDED");
         JsonNode dataset = config.at("/marketplaceDatasetConfig/datasets/0");
         assertThat(dataset.path("storageScope").asText()).isEqualTo("CUSTOMER_SCOPED");
         assertThat(dataset.at("/sourceConnector/storageOwnership").asText()).isEqualTo("BOUND_CONNECTION");

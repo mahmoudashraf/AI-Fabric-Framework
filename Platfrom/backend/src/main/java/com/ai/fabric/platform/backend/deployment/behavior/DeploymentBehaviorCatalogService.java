@@ -630,6 +630,10 @@ public class DeploymentBehaviorCatalogService {
                 }
                 endpointClasses.add("external-worker-control");
             }
+            if (com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.applicationTask(behaviorConfig))
+                capabilities.add(com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.BACKGROUND_CAPABILITY);
+            if (com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.backgroundWrites(behaviorConfig))
+                capabilities.add(com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.WRITE_CAPABILITY);
             if (behaviorConfig.at("/workflowAssistance/managedTeam").isObject())
                 capabilities.add("managed-workflow-team-v1");
             if (com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.businessChat(behaviorConfig))

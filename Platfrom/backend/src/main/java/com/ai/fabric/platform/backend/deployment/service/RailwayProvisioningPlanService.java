@@ -413,10 +413,18 @@ public class RailwayProvisioningPlanService {
         if (worker && customerHosted) throw new IllegalStateException("External workers require managed target authority.");
         // Environment updates are upserts. A retired worker map must not survive the move to specialists.
         if (!customerHosted) runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKER_METHOD_MAP_DIGEST", ""));
-        if (worker) {
+        boolean background = com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.applicationTask(behaviorConfig);
+        if (worker || background) {
             runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_ASYNC_REPOSITORY", "JDBC"));
             runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_ASYNC_INITIALIZE_SCHEMA", "false"));
-        } else {
+        }
+        if (background) {
+            runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_ASYNC_ENCRYPTION_SECRET",
+                "${secret:" + DeploymentExecutionSecretService.smartBrainJobEncryptionSecretName(deployment.getId()) + "}"));
+            runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_ASYNC_FINGERPRINT_SECRET",
+                "${secret:" + DeploymentExecutionSecretService.smartBrainJobFingerprintSecretName(deployment.getId()) + "}"));
+        }
+        if (!worker) {
             // Provider updates are upserts. Retiring a worker must clear both credential slots.
             runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKER_EVENT_SECRET", ""));
             runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_WORKER_DELIVERY_SECRET", ""));
@@ -518,8 +526,8 @@ public class RailwayProvisioningPlanService {
             "CONVERSATION_HANDOVER"
         );
         JsonNode conversationHandover = behaviorConfig.path("conversationHandover");
-        boolean canonicalConversationsEnabled = conversationHandoverEnabled
-            || StandaloneConversationRuntimeArtifactGate.required(providerConfig);
+        boolean canonicalChat = StandaloneConversationRuntimeArtifactGate.required(providerConfig);
+        boolean canonicalConversationsEnabled = background || conversationHandoverEnabled || canonicalChat;
         runtimeEnv.add(new RailwayEnvVarSummary(
             "AI_EXECUTION_SPECIALIST_CHAINS_ENABLED",
             Boolean.toString(specialistChainsEnabled)
@@ -644,7 +652,8 @@ public class RailwayProvisioningPlanService {
                 "${secret:" + DeploymentExecutionSecretService.conversationHandoverEncryptionSecretName(deployment.getId()) + "}"));
             runtimeEnv.add(new RailwayEnvVarSummary("LOOMAI_CONVERSATION_CONTROL_FINGERPRINT_SECRET",
                 "${secret:" + DeploymentExecutionSecretService.conversationControlFingerprintSecretName(deployment.getId()) + "}"));
-            if (!ManagedDeploymentProfileCatalog.externalIdentityBrokerEnabled(securityConfig)) {
+            // A private task must not grant any additional public chat scopes.
+            if (canonicalChat && !ManagedDeploymentProfileCatalog.externalIdentityBrokerEnabled(securityConfig)) {
                 String scopes = "chat:query,chat:suggestions,chat:conversations,chat:messages,chat:handover:read";
                 runtimeEnv.add(new RailwayEnvVarSummary("AI_FABRIC_RUNTIME_PUBLIC_TOKEN_AUTHENTICATED_DEFAULT_SCOPES", scopes));
                 runtimeEnv.add(new RailwayEnvVarSummary("AI_FABRIC_RUNTIME_PUBLIC_TOKEN_AUTHENTICATED_ALLOWED_SCOPES", scopes));

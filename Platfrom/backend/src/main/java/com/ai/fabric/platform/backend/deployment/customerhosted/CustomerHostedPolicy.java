@@ -40,6 +40,10 @@ public final class CustomerHostedPolicy {
         if (com.ai.fabric.platform.backend.desk.DeskTargetConfigurationResolver.usesDesk(behavior)
             || com.ai.fabric.platform.backend.desk.DeskSupportTicketConfiguration.requested(actions, tree(version.getRoutingConfigJson(), mapper)))
             result.add(new Blocker("MANAGED_DESK_NOT_PORTABLE", "Managed Desk credentials and broker bindings cannot be transferred to a customer-controlled host."));
+        // Standalone exports explicitly turn off the provider budget. Never ship an unmetered goal host.
+        if (com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler.applicationTask(behavior))
+            result.add(new Blocker("BACKGROUND_BUDGET_REQUIRED",
+                "Background tasks need a runtime spending allowance. Use a budgeted target or disable background tasks before export."));
         if (containsMcp(actions))
             result.add(new Blocker("MANAGED_MCP_NOT_PORTABLE", "The current MCP adapter requires a privileged LoomAI execution broker; customer-hosted MCP is not yet supported."));
         for (String value : configs(version)) if (privilegedBinding(tree(value, mapper))) {

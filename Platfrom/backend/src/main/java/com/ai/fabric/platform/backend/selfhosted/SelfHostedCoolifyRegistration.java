@@ -51,7 +51,7 @@ public class SelfHostedCoolifyRegistration {
 
     public record Request(String baseUrl, String apiToken, String projectUuid, String serverUuid,
         String destinationUuid, String stagingEnvironmentUuid, String productionEnvironmentUuid,
-        String apiVersionPinned, String publicDomainSuffix, String runtimeDatabaseImage, Boolean forceHttps) {
+        String apiVersionPinned, String publicDomainSuffix, String runtimeDatabaseImage, Boolean forceHttps, Boolean allowEmbeddedConnector) {
         @Override public String toString() { return "SelfHostedCoolifyRequest[credentials redacted]"; }
     }
     public record Result(List<String> targetProfileIds, String verificationStatus) { }
@@ -118,6 +118,13 @@ public class SelfHostedCoolifyRegistration {
                 if (!(defaults instanceof ObjectNode object)) throw conflict();
                 if (!object.has("runtimeDatabaseMode")) object.put("runtimeDatabaseMode", "COOLIFY_POSTGRES");
                 if (databaseImage != null && !object.has("runtimeDatabaseImage")) object.put("runtimeDatabaseImage", databaseImage);
+                if (Boolean.TRUE.equals(request.allowEmbeddedConnector())) {
+                    if (!object.has("allowEmbeddedConnector")) object.put("allowEmbeddedConnector", true);
+                    if (object.path("allowEmbeddedConnector").asBoolean(false) && !object.has("limitsCpus")) {
+                        if (!object.has("runtimeLimitsCpus")) object.put("runtimeLimitsCpus", "1.0");
+                        if (!object.has("connectorLimitsCpus")) object.put("connectorLimitsCpus", "0.25");
+                    }
+                }
                 target.setResourceDefaultsJson(object.toString());
             } catch (com.fasterxml.jackson.core.JsonProcessingException error) { throw conflict(); }
             targets.save(target);

@@ -122,7 +122,7 @@ class CoolifyAiStateStorageTest {
     @SuppressWarnings("unchecked")
     private Map<String, String> environment(String role, DeploymentVersionEntity version, List<RailwayEnvVarSummary> env) throws Exception {
         Object scope = nested("CoolifyResourceScope", "project", "project-name", "staging", "environment", false);
-        Object source = nested("CoolifyProvisioningSource", "PREBUILT_IMAGE", null, null, null, null, null, null, null, null, null, null);
+        Object source = nested("CoolifyProvisioningSource", "PREBUILT_IMAGE", ConnectorPlacement.SEPARATE, null, null, null, null, null, null, null, null, null, null);
         var plan = new RailwayServicePlanSummary(role, "/", "/Dockerfile", "https://runtime.test", env);
         List<CoolifyEnvVar> result = ReflectionTestUtils.invokeMethod(provider, "buildEnvironment", deployment(), version,
             release(), target(), scope, source, plan, role, "https://runtime.test", "http://connector.test", "https://connector.test", binding());

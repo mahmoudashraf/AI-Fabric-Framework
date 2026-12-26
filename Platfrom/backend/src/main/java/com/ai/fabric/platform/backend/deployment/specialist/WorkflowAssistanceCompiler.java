@@ -19,6 +19,18 @@ public final class WorkflowAssistanceCompiler {
     public static final String CONTRACT = "LOOMAI_WORKFLOW_ASSISTANCE_V1";
     public static final String CAPABILITY = "configured-workflow-assistance";
     public static final String GOAL_CAPABILITY = "goal-driven-workflow-assistance";
+    public static final String APPLICATION_TASK = "APPLICATION_TASK";
+    public static final String WRITE_CAPABILITY = "background-connector-write-v1";
+    public static boolean backgroundWrites(JsonNode behavior) {
+        if (!applicationTask(behavior)) return false;
+        for (var profile : behavior.at("/workflowAssistance/profiles"))
+            if (!profile.path("writeActions").isEmpty()) return true;
+        return false;
+    }
+    public static final String BACKGROUND_CAPABILITY = "background-application-task-v1";
+    public static boolean applicationTask(JsonNode behavior) {
+        return enabled(behavior) && APPLICATION_TASK.equals(behavior.at("/workflowAssistance/entryPoint").textValue());
+    }
     public static final String TEAM_CAPABILITY = "conversation-delegation-v1";
     public static boolean businessChat(JsonNode behavior) {
         return enabled(behavior) && "BUSINESS_CHAT".equals(behavior.path(FIELD).path("entryPoint").asText());
@@ -50,7 +62,7 @@ public final class WorkflowAssistanceCompiler {
             only(options, "version", "continuityMinutes", "discovery", "workingMemory");
             number(options, "version", 1, 1);
             number(options, "continuityMinutes", 0, 60);
-            require(goalEnabled(behavior)
+            require(goalEnabled(behavior) && !applicationTask(behavior)
                 && "DELEGATE_ONLY".equals(config.path("managerMode").asText())
                 && options.path("workingMemory").isBoolean()
                 && List.of("AUTOMATIC", "FULL").contains(options.path("discovery").asText()),
@@ -62,6 +74,13 @@ public final class WorkflowAssistanceCompiler {
             require("DELEGATE_ONLY".equals(config.path("managerMode").asText()) && config.path("taskBindings").isArray()
                 && config.path("taskBindings").isEmpty(), "A conversation manager delegates only and cannot bind authoring tasks.");
             require(goalEnabled(behavior), "A conversation team requires autonomous execution.");
+        } else if (applicationTask(behavior)) {
+            require(!config.has("managerMode") && goalEnabled(behavior) && config.path("taskBindings").isArray()
+                && !config.path("taskBindings").isEmpty(), "Background autonomy needs a goal and an explicit task binding.");
+            require(backgroundWrites(behavior) || config.at("/policy/maxWriteSteps").asInt(-1) == 0,
+                "Read-only background tasks require a zero write limit.");
+            require(!backgroundWrites(behavior) || config.at("/policy/maxWriteSteps").asInt(-1) > 0,
+                "Selected business WRITE actions require a positive write limit.");
         } else {
             require((managed || !config.has("managerMode")) && !config.has("entryPoint"), "Unknown workflow entry point.");
         }
@@ -96,6 +115,12 @@ public final class WorkflowAssistanceCompiler {
             require(id.matches("[a-z][a-z0-9]*(?:-[a-z0-9]+)*") && ids.add(id), "Workflow profile IDs must be unique lowercase identifiers.");
             text(profile, "name", 120); text(profile, "purpose", 500); text(profile, "instructions", 8000);
             var reads = strings(profile.path("readActions")); var writes = strings(profile.path("writeActions"));
+            if (applicationTask(behavior)) {
+                require(java.util.stream.Stream.concat(reads.stream(), writes.stream()).noneMatch(action ->
+                    com.ai.fabric.platform.backend.assistant.AuthoringNativeCapabilities.READS.contains(action)
+                    || com.ai.fabric.platform.backend.assistant.AuthoringNativeCapabilities.WRITES.contains(action)),
+                    "Background application profiles accept only installed business READ and WRITE actions.");
+            }
             require(!reads.contains(ExternalWorkerBinding.PROPOSAL) && !writes.contains(ExternalWorkerBinding.PROPOSAL),
                 "The native worker proposal operation cannot be selected as a business action.");
             require(java.util.Collections.disjoint(reads, writes), "An action cannot be both READ and WRITE in one profile.");
@@ -145,6 +170,11 @@ public final class WorkflowAssistanceCompiler {
 
     public ObjectNode compileBehavior(JsonNode behavior, SpecialistAssistanceCompiler.Authority authority,
                                       JsonNode provider, JsonNode actionsConfig) {
+        return compileBehavior(behavior, authority, provider, actionsConfig, null);
+    }
+
+    public ObjectNode compileBehavior(JsonNode behavior, SpecialistAssistanceCompiler.Authority authority,
+                                      JsonNode provider, JsonNode actionsConfig, JsonNode routing) {
         validateConfiguration(behavior);
         ObjectNode result = behavior.deepCopy();
         if (result.path(FIELD).isObject()) ((ObjectNode) result.path(FIELD)).remove(List.of("compiled", "contentHash"));
@@ -157,6 +187,8 @@ public final class WorkflowAssistanceCompiler {
             bundle.put("managerMode", "DELEGATE_ONLY");
             bundle.set("managedTeam", config.path("managedTeam").deepCopy());
         }
+        if (applicationTask(behavior)) bundle.put("entryPoint", APPLICATION_TASK);
+        if (backgroundWrites(behavior)) bundle.set("writeReceivers", writeReceivers(config, actionsConfig, routing));
         if (external) bundle.set(ExternalWorkerBinding.PINS, ExternalWorkerBinding.allPins(behavior, actionsConfig));
         if (businessChat(behavior)) {
             require(provider != null && provider.path("conversationalAutonomy").path("enabled").asBoolean(false),
@@ -281,6 +313,11 @@ public final class WorkflowAssistanceCompiler {
                 scopes.add("action:" + action);
                 if (!ExternalWorkerBinding.PROPOSAL.equals(action)) scopes.addAll(authority.writeActionScopes().get(action));
             });
+            if (applicationTask(behavior)) {
+                require(!scopes.contains("configuration:author"), "An application cannot request authoring access.");
+                scopes.add("workflow:execute");
+                if (!writes.isEmpty()) scopes.add("workflow:write");
+            }
             require(!external || !scopes.contains("configuration:author"), "Worker profiles cannot grant authoring access.");
             require(scopes.size() <= 64, "The selected workflow resources exceed the execution scope limit.");
             entry.set("requiredScopes", mapper.valueToTree(scopes.stream().sorted().toList()));
@@ -289,6 +326,46 @@ public final class WorkflowAssistanceCompiler {
         ((ObjectNode) result.path(FIELD)).set("compiled", canonical(bundle)); ((ObjectNode) result.path(FIELD)).put("contentHash", hash(bundle));
         return result;
     }
+    // The receiver is a release property. Template substitution or a provider redirect cannot select it.
+    private ObjectNode writeReceivers(JsonNode config, JsonNode actions, JsonNode routing) {
+        ObjectNode pins = mapper.createObjectNode();
+        for (var profile : config.path("profiles")) for (String name : strings(profile.path("writeActions"))) {
+            if (pins.has(name)) continue;
+            JsonNode selected = null;
+            if (actions != null) for (var candidate : actions.path("actions")) {
+                if (!name.equals(candidate.path("name").textValue())) continue;
+                require(selected == null, "Background writes need a unique action.");
+                selected = candidate;
+            }
+            require(selected != null && selected.path("enabled").asBoolean(true)
+                && Set.of("WRITE_ONLY","READ_WRITE").contains(selected.path("accessMode").asText())
+                && !selected.path("anonymousAllowed").asBoolean(true)
+                && selected.path("requiresConfirmation").isBoolean() && !selected.path("requiresConfirmation").booleanValue()
+                && !selected.at("/execution/mcp").isObject() && !"mcp-tool".equals(selected.path("adapterType").asText())
+                && !"mcp-tool".equals(selected.at("/execution/adapterType").asText()),
+                "Background writes require a private installed REST action without interactive confirmation: " + name);
+            JsonNode explicit = routing == null ? mapper.createObjectNode() : routing.path("actions").path(name);
+            ObjectNode route = mapper.createObjectNode();
+            if (selected.path("route").isObject()) route.setAll((ObjectNode) selected.path("route"));
+            if (explicit.isObject()) route.setAll((ObjectNode) explicit);
+            String url = route.path("url").asText();
+            boolean fixed;
+            try {
+                var uri = java.net.URI.create(url);
+                fixed = "https".equals(uri.getScheme()) && uri.getHost() != null && uri.getRawUserInfo() == null
+                    && uri.getRawQuery() == null && uri.getRawFragment() == null && uri.normalize().equals(uri)
+                    && uri.getRawPath().matches("/[A-Za-z0-9._~/-]+");
+            } catch (IllegalArgumentException malformed) { fixed = false; }
+            require(fixed && "POST".equalsIgnoreCase(route.path("method").asText())
+                && !route.has("connectionProfileRef") && !route.has("connection-profile-ref")
+                && !route.has("sourceProjection") && !route.has("source-projection")
+                && "Idempotency-Key".equalsIgnoreCase(route.path("idempotency-header").asText(route.path("idempotencyHeader").asText())),
+                "Use a fixed HTTPS POST route with Idempotency-Key and receipt lookup support: " + name);
+            pins.put(name, url);
+        }
+        return pins;
+    }
+
     public void verifyCompiled(JsonNode bundle, String hash) {
         require(CONTRACT.equals(bundle.path("contractVersion").asText()) && bundle.path("resources").isArray()
             && serialized(bundle).getBytes(StandardCharsets.UTF_8).length <= MAX_BYTES && hash(bundle).equals(hash), "The published workflow bundle is invalid.");

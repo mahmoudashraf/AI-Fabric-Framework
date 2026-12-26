@@ -4,6 +4,7 @@ import com.ai.fabric.platform.backend.customerselfservice.service.CustomerOfferC
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType;
+import com.ai.fabric.platform.backend.deployment.service.ConnectorPlacement;
 import com.ai.fabric.platform.backend.deployment.service.DeploymentTargetProfileIdentity;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -64,6 +65,25 @@ class ReviewedStagingTransferTest {
         brain.setTenantId("tenant");
         target.setEnvironmentName("production");
         assertThatThrownBy(() -> transfer.privateDeskOrigin(brain, target, "version", true, false))
+            .hasMessageContaining("STAGING_DESK_ROUTE_CHANGED");
+    }
+
+    @Test void embeddedOriginRequiresAnExplicitMatchingReviewAndOnePrivateRuntime() {
+        String runtime = "http://loomai-runtime-brain:8097";
+        brain.setConnectorBaseUrl(runtime);
+        org.springframework.test.util.ReflectionTestUtils.setField(transfer, "deskVersion", "version");
+        assertThatThrownBy(() -> transfer.ticketOrigin(brain,target,"version",runtime))
+            .hasMessageContaining("STAGING_DESK_ROUTE_CHANGED");
+        assertThatThrownBy(() -> transfer.privateDeskOrigin(brain,target,"version",true,false,ConnectorPlacement.EMBEDDED))
+            .hasMessageContaining("STAGING_DESK_ROUTE_CHANGED");
+        org.springframework.test.util.ReflectionTestUtils.setField(transfer, "deskPlacement", ConnectorPlacement.EMBEDDED);
+        assertThat(transfer.ticketOrigin(brain,target,"version",runtime)).isEqualTo(base);
+        assertThatThrownBy(() -> transfer.privateDeskOrigin(brain,target,"version",true,true,ConnectorPlacement.EMBEDDED))
+            .hasMessageContaining("STAGING_DESK_ROUTE_CHANGED");
+        assertThatThrownBy(() -> transfer.privateDeskOrigin(brain,target,"version",true,false))
+            .hasMessageContaining("STAGING_DESK_ROUTE_CHANGED");
+        brain.setConnectorBaseUrl("http://loomai-connector-brain:8082");
+        assertThatThrownBy(() -> transfer.ticketOrigin(brain,target,"version",runtime))
             .hasMessageContaining("STAGING_DESK_ROUTE_CHANGED");
     }
 

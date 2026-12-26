@@ -7,6 +7,7 @@ import com.ai.fabric.platform.backend.deployment.model.DeploymentBundleModels.De
 import com.ai.fabric.platform.backend.deployment.model.DeploymentBundleModels.ExportMode;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentBundleModels.ImportMode;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentSummary;
+import com.ai.fabric.platform.backend.deployment.model.UpdateDeploymentDraftRequest;
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentRepository;
 import com.ai.fabric.platform.backend.security.PlatformPrincipal;
 import com.ai.fabric.platform.backend.security.PlatformRole;
@@ -18,6 +19,7 @@ import com.ai.fabric.platform.backend.vectorization.repository.VectorizationPlan
 import com.ai.fabric.platform.backend.vectorization.repository.VectorizationPlanRevisionRepository;
 import com.ai.fabric.platform.backend.vectorization.repository.VectorizationRunRepository;
 import com.ai.fabric.platform.backend.vectorization.repository.VectorizationSourceConnectionRepository;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -56,6 +58,39 @@ class DeploymentBundleRestoreInPlaceIntegrationTest {
 
     @Autowired
     private VectorizationRunRepository runRepository;
+
+    @Test
+    void configurationOnlyReplacementCanPublishEmbeddedWithoutRewritingALegacyVersion() {
+        runAsAdmin(() -> {
+            var brain = deploymentService.createDeployment(
+                new CreateDeploymentRequest("Connector replacement", "staging", "dev-openai-lucene"));
+            var initial = deploymentService.getActiveDraftForDeployment(brain.id());
+            assertThat(ConnectorPlacement.from(initial.providerConfig())).isEqualTo(ConnectorPlacement.EMBEDDED);
+
+            ObjectNode legacy = initial.providerConfig().deepCopy();
+            legacy.remove("connectorPlacement");
+            deploymentService.updateDraft(initial.id(), new UpdateDeploymentDraftRequest(
+                null, null, null, legacy, null, null));
+            var original = deploymentService.publishDraft(initial.id());
+            var next = deploymentService.getActiveDraftForDeployment(brain.id());
+            assertThat(ConnectorPlacement.from(next.providerConfig())).isEqualTo(ConnectorPlacement.SEPARATE);
+
+            ObjectNode replacement = next.providerConfig().deepCopy();
+            replacement.put("connectorPlacement", "EMBEDDED");
+            deploymentService.updateDraft(next.id(), new UpdateDeploymentDraftRequest(
+                null, null, null, replacement, null, null));
+            var published = deploymentService.publishDraft(next.id());
+            assertThat(published.configHash()).isNotEqualTo(original.configHash());
+            assertThat(deploymentService.listVersions(brain.id()))
+                .extracting(version -> version.configHash())
+                .containsExactlyInAnyOrder(original.configHash(), published.configHash());
+            var restored = deploymentService.getActiveDraftForDeployment(brain.id());
+            assertThat(restored.providerConfig()).isEqualTo(initial.providerConfig());
+            assertThat(restored.actionsConfig()).isEqualTo(initial.actionsConfig());
+            assertThat(restored.securityConfig()).isEqualTo(initial.securityConfig());
+            return brain;
+        });
+    }
 
     @Test
     void restoreInPlacePreservesReferencedRevisionAndRunHistory() {

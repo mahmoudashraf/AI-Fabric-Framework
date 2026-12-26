@@ -565,6 +565,16 @@ public class CoolifyApiClient {
         if (ownedKeys.isEmpty()) {
             return 0;
         }
+        return deleteObsoleteEnvironmentVariables(connection, uuid, ownedKeys::contains, desiredKeys);
+    }
+
+    int reconcileEmbeddedConnectorKeys(CoolifyConnection connection, String uuid, Set<String> desiredKeys) {
+        return deleteObsoleteEnvironmentVariables(connection, uuid,
+            key -> key.startsWith(ConnectorPlacement.PREFIX) || key.equals(ConnectorPlacement.SELECTOR), desiredKeys);
+    }
+
+    private int deleteObsoleteEnvironmentVariables(CoolifyConnection connection, String uuid,
+            java.util.function.Predicate<String> owned, Set<String> desiredKeys) {
         JsonNode inventory = requestJson(connection, "GET", "/applications/" + encodePath(uuid) + "/envs", null, true);
         if (inventory == null || !inventory.isArray()) {
             throw new CoolifyApiException("Coolify environment inventory is unavailable for feature reconciliation.",
@@ -573,7 +583,7 @@ public class CoolifyApiClient {
         Set<String> obsolete = new java.util.HashSet<>();
         for (JsonNode item : inventory) {
             String key = textFirst(item, "key");
-            if (ownedKeys.contains(key) && !desiredKeys.contains(key)) {
+            if (key != null && owned.test(key) && !desiredKeys.contains(key)) {
                 obsolete.add(key);
             }
         }

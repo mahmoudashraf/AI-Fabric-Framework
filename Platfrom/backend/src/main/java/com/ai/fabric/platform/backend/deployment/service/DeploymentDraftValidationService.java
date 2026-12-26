@@ -229,11 +229,11 @@ public class DeploymentDraftValidationService {
                 }
             }
             // Business chat uses installed action authority only, never the configuration assistant's native grants.
-            if (behaviorValid && WorkflowAssistanceCompiler.businessChat(behaviorNode)) {
+            if (behaviorValid && (WorkflowAssistanceCompiler.businessChat(behaviorNode) || WorkflowAssistanceCompiler.applicationTask(behaviorNode))) {
                 try {
                     var authority = specialistAuthority == null ? null
                         : specialistAuthority.resolveTasks(draft.getDeploymentId(), actionsNode, knowledgeSourceNode);
-                    new WorkflowAssistanceCompiler(objectMapper).compileBehavior(behaviorNode, authority, providerNode, actionsNode);
+                    new WorkflowAssistanceCompiler(objectMapper).compileBehavior(behaviorNode, authority, providerNode, actionsNode, routingNode);
                 } catch (org.springframework.web.server.ResponseStatusException ex) {
                     issues.add(error("behavior", "WORKFLOW_ASSISTANCE_INVALID", "$.behaviorConfig.workflowAssistance", ex.getReason()));
                 }
@@ -1935,6 +1935,11 @@ public class DeploymentDraftValidationService {
             ));
         }
 
+        if (providerNode.has("connectorPlacement")
+            && !Set.of("SEPARATE", "EMBEDDED").contains(providerNode.path("connectorPlacement").asText(""))) {
+            issues.add(error("providers", "INVALID_CONNECTOR_PLACEMENT", "$.connectorPlacement",
+                "Choose SEPARATE or EMBEDDED connector placement."));
+        }
         String connectorProfile = providerNode.path("connectorProfile").asText("").trim();
         if (!connectorProfile.isEmpty()
             && !ManagedDeploymentProfileCatalog.SUPPORTED_CONNECTOR_PROFILES.contains(connectorProfile.toLowerCase(Locale.ROOT))) {

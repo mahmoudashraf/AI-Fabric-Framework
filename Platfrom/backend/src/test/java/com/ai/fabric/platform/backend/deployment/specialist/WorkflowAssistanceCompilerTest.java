@@ -48,6 +48,54 @@ class WorkflowAssistanceCompilerTest {
         ((ObjectNode) profiles.get(0)).putArray("writeActions").add("save");
         assertThatThrownBy(() -> compiler.compileBehavior(behavior, authority, provider)).hasMessageContaining("manager");
     }
+    @Test void backgroundTaskRequiresExactBusinessAuthorityAndCannotBorrowAuthoringOrWriteAccess() throws Exception {
+        var behavior = goalBehavior();
+        var config = (ObjectNode) behavior.path("workflowAssistance");
+        config.put("entryPoint", "APPLICATION_TASK").put("defaultProfileId", "catalogue");
+        config.withObject("/policy").put("maxWriteSteps", 0);
+        var profile = config.putArray("profiles").addObject().put("id", "catalogue").put("name", "Catalogue")
+            .put("purpose", "Review supplier items").put("instructions", "Compare the approved catalogue items.");
+        profile.putArray("readActions").add("read_catalogue");
+        profile.putArray("writeActions");
+        var routes = config.putArray("taskBindings");
+        var installed = new SpecialistAssistanceCompiler.Authority(Map.of("read_catalogue", Set.of("items:read")), Set.of(), Map.of());
+        assertThatThrownBy(() -> compiler.compileBehavior(behavior, installed)).hasMessageContaining("explicit task");
+        routes.addObject().put("task", "CATALOGUE_REVIEW").put("profileId", "catalogue");
+        var compiled = compiler.compileBehavior(behavior, installed).path("workflowAssistance");
+        compiler.verifyCompiled(compiled.path("compiled"), compiled.path("contentHash").asText());
+        assertThat(compiled.at("/compiled/entryPoint").asText()).isEqualTo("APPLICATION_TASK");
+        assertThat(compiled.at("/compiled/profiles/0/requiredScopes").toString())
+            .contains("workflow:execute", "items:read", "action:read_catalogue").doesNotContain("configuration:author");
+        assertThat(compiled.at("/compiled/resources").toString()).contains("DISABLED");
+        String export = System.getProperty("background.fixture.export");
+        if (export != null) Files.writeString(Path.of(export), mapper.writerWithDefaultPrettyPrinter().writeValueAsString(compiled));
+        assertThatThrownBy(() -> compiler.compileBehavior(behavior, authority())).hasMessageContaining("unconfigured READ");
+        profile.putArray("writeActions").add("save");
+        assertThatThrownBy(() -> compiler.validateConfiguration(behavior)).hasMessageContaining("positive write limit");
+        config.withObject("/policy").put("maxWriteSteps", 1);
+        var allowed = new SpecialistAssistanceCompiler.Authority(installed.readActionScopes(), Set.of(),
+            Map.of("save", Set.of("items:write")));
+        var catalogue = mapper.readTree("""
+            {"actions":[{"name":"save","enabled":true,"accessMode":"WRITE_ONLY","anonymousAllowed":false,"requiresConfirmation":false}]}
+            """);
+        var routing = mapper.readTree("""
+            {"actions":{"save":{"method":"POST","url":"https://supplier.example/save","idempotency-header":"Idempotency-Key"}}}
+            """);
+        var writing = compiler.compileBehavior(behavior, allowed, null, catalogue, routing).path("workflowAssistance");
+        assertThat(writing.at("/compiled/writeReceivers/save").asText()).isEqualTo("https://supplier.example/save");
+        assertThat(writing.at("/compiled/profiles/0/requiredScopes").toString()).contains("workflow:write","items:write","action:save");
+        if (export != null) Files.writeString(Path.of(export + ".writes"), mapper.writerWithDefaultPrettyPrinter().writeValueAsString(writing));
+        ((ObjectNode) routing.at("/actions/save")).put("url", "https://supplier.example/{id}");
+        assertThatThrownBy(() -> compiler.compileBehavior(behavior, allowed, null, catalogue, routing)).hasMessageContaining("fixed HTTPS");
+        ((ObjectNode) catalogue.at("/actions/0")).put("requiresConfirmation", true);
+        assertThatThrownBy(() -> compiler.compileBehavior(behavior, allowed, null, catalogue, routing)).hasMessageContaining("confirmation");
+        profile.putArray("writeActions");
+        assertThatThrownBy(() -> compiler.validateConfiguration(behavior)).hasMessageContaining("zero write limit");
+        config.withObject("/policy").put("maxWriteSteps", 0);
+        profile.putArray("readActions").add("authoring_get_context");
+        assertThatThrownBy(() -> compiler.compileBehavior(behavior, authority())).hasMessageContaining("business READ");
+    }
+
     private SpecialistAssistanceCompiler.Authority authority() {
         return new SpecialistAssistanceCompiler.Authority(AuthoringNativeCapabilities.READS.stream()
             .collect(Collectors.toMap(n -> n, n -> Set.of("configuration:author"))), Set.of(),

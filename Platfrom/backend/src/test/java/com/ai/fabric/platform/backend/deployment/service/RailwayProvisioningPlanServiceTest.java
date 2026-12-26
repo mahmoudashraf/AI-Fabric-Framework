@@ -109,6 +109,42 @@ class RailwayProvisioningPlanServiceTest {
     }
 
     @Test
+    void backgroundTasksUseTheChatDatabaseAndNeverGrantBrowserExecution() throws Exception {
+        var artifacts = mock(DeploymentArtifactService.class);
+        when(artifacts.toBundleSummary(org.mockito.ArgumentMatchers.any())).thenReturn(new DeploymentArtifactBundleSummary(
+            "dep-123", "ver-123", "v1", "hash-123", "https://platform.example/actions", "https://platform.example/entities",
+            "https://platform.example/routing", "https://platform.example/prompts", "https://platform.example/manifest"));
+        var mapper = new ObjectMapper();
+        var service = new RailwayProvisioningPlanService(properties(),
+            new PlatformDeliveryProperties("https://platform.example", false, Duration.ofDays(1)),
+            artifacts, new DeploymentSourceResolver(properties()), mock(PlatformSecretService.class), mapper);
+        var version = version();
+        when(artifacts.workflowAssistanceArtifactUrl(version)).thenReturn("https://platform.example/workflow");
+        var settings = mapper.readTree("""
+            {"type":"CONVERSATIONAL","schemaVersion":"loomai-deployment-behavior-v1","contractVersion":1,
+             "workflowAssistance":{"enabled":true,"entryPoint":"APPLICATION_TASK",
+            "profiles":[{"id":"review","name":"Review","purpose":"Review items","instructions":"Check the catalogue.",
+            "readActions":["read_catalogue"],"writeActions":[]}],"taskBindings":[{"task":"REVIEW","profileId":"review"}],
+            "defaultProfileId":"review","policy":{"maxActionSteps":6,"maxWriteSteps":0,"maxModelCalls":8,"maxCorrections":2,"deadlineSeconds":45},
+            "goal":{"enabled":true,"maxElapsedSeconds":600,"continuationDelaySeconds":1,"maxConsecutiveNoProgress":8,"maxConsecutivePlannerFailures":4}}}
+            """);
+        var behavior = new com.ai.fabric.platform.backend.deployment.specialist.WorkflowAssistanceCompiler(mapper)
+            .compileBehavior(settings, new com.ai.fabric.platform.backend.deployment.specialist.SpecialistAssistanceCompiler.Authority(
+                Map.of("read_catalogue", Set.of("items:read")), Set.of(), Map.of()));
+        version.setBehaviorConfigJson(behavior.toString());
+        var env = envMap(service.buildPlan(deployment(), version).services().runtime().env());
+        assertThat(env).containsEntry("LOOMAI_CONVERSATION_CONTROL_ENABLED", "true")
+            .containsEntry("AI_EXECUTION_ASYNC_REPOSITORY", "JDBC")
+            .containsEntry("AI_EXECUTION_ASYNC_INITIALIZE_SCHEMA", "false")
+            .containsEntry("AI_EXECUTION_ASYNC_ENCRYPTION_SECRET", "${secret:" + DeploymentExecutionSecretService.smartBrainJobEncryptionSecretName("dep-123") + "}")
+            .containsEntry("AI_EXECUTION_ASYNC_FINGERPRINT_SECRET", "${secret:" + DeploymentExecutionSecretService.smartBrainJobFingerprintSecretName("dep-123") + "}")
+            .containsEntry("LOOMAI_WORKFLOW_ASSISTANCE_BUNDLE_HASH", behavior.at("/workflowAssistance/contentHash").asText())
+            .doesNotContainKeys("AI_EXECUTION_ASYNC_DATASOURCE_URL", "LOOMAI_CONFIGURATION_ASSISTANT_ENABLED");
+        assertThat(env.getOrDefault("AI_FABRIC_RUNTIME_PUBLIC_TOKEN_AUTHENTICATED_ALLOWED_SCOPES", ""))
+            .doesNotContain("workflow:execute", "chat:messages");
+    }
+
+    @Test
     void canonicalConversationFoundationDoesNotEnableOrRequireAHumanChannel() {
         var artifacts = mock(DeploymentArtifactService.class);
         when(artifacts.toBundleSummary(org.mockito.ArgumentMatchers.any())).thenReturn(new DeploymentArtifactBundleSummary(

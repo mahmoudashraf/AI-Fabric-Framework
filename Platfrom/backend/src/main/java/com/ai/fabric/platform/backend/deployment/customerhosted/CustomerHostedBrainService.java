@@ -160,7 +160,8 @@ public class CustomerHostedBrainService {
             purpose.runtimeEnvironmentNames().forEach(name -> values.put(name, value));
             purpose.connectorEnvironmentNames().forEach(name -> values.put(name, value));
         });
-        var result = new StringBuilder("# Target-scoped authority only. Keep private; not provider funding.\n");
+        var result = new StringBuilder("# Target-scoped authority only. Keep private; not provider funding.\n")
+            .append("# Binding: ").append(context.release().getRuntimeAuthorityFingerprint()).append('\n');
         values.forEach((name, value) -> result.append(name).append("='").append(value).append("'\n"));
         audit.record("CUSTOMER_HOSTED_AUTHORITY_CREDENTIALS_RETRIEVED", "DEPLOYMENT_RELEASE", context.release().getId(),
             Map.of("deploymentId", brainId, "targetId", targetId));

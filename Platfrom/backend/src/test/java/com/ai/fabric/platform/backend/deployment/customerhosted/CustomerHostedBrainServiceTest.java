@@ -78,6 +78,14 @@ class CustomerHostedBrainServiceTest {
         service = new CustomerHostedBrainService(deployments,versions,sources,targets,releases,runs,access,compiler,capabilities,behaviors,authority,secrets,
             new RuntimePrivateAssertionSigningService(secrets,mapper),endpoints,probes,packager,audit,mapper);
     }
+    @Test void unmeteredBundlesRejectBackgroundTasksBeforeCreatingAHost() {
+        version.setBehaviorConfigJson("""
+            {"type":"CONVERSATIONAL","workflowAssistance":{"enabled":true,"entryPoint":"APPLICATION_TASK"}}
+            """);
+        assertThat(CustomerHostedPolicy.blockers(version, mapper)).extracting(blocker -> blocker.code())
+            .contains("BACKGROUND_BUDGET_REQUIRED");
+    }
+
     @Test void registrationCreatesCanonicalPendingReleaseWithoutTouchingExistingBrainAndRetriesExactly() {
         var registered = service.register("brain", request("staging"));
         assertThat(registered.state()).isEqualTo("HOST_NOT_DEPLOYED"); assertThat(registered.verified()).isFalse();

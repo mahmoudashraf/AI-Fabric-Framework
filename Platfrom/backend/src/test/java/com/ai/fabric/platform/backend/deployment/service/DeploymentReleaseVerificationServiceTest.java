@@ -61,6 +61,17 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 class DeploymentReleaseVerificationServiceTest {
+    @Test void applicationTasksRequireThePublishedHostAndSharedChatStoreReadback() {
+        var status = new ObjectMapper().createObjectNode().put("entryPoint", "APPLICATION_TASK")
+            .put("ready", true).put("autonomousEnabled", true).put("checkpointStore", "BRAIN_CHAT_DATABASE");
+        assertThat(DeploymentReleaseVerificationService.backgroundTaskMatches(status)).isTrue();
+        for (String key : java.util.List.of("entryPoint", "ready", "autonomousEnabled", "checkpointStore")) {
+            var missing = status.deepCopy();
+            missing.remove(key);
+            assertThat(DeploymentReleaseVerificationService.backgroundTaskMatches(missing)).isFalse();
+        }
+        assertThat(DeploymentReleaseVerificationService.backgroundTaskMatches(status.put("checkpointStore", "IN_MEMORY"))).isFalse();
+    }
 
     @Test
     void publishedAuthoringWorkflowExpectsNativeToolsWithoutYamlProvenanceOrConnectorRoutes() throws Exception {
@@ -1177,6 +1188,14 @@ class DeploymentReleaseVerificationServiceTest {
             assertThat(checkStatus(run, "connector_authz_configuration_matches_expected")).isEqualTo("SKIPPED");
             assertThat(checkStatus(run, "connector_actions_overview_http_probe")).isEqualTo("SKIPPED");
             assertThat(checkStatus(run, "connector_actions_match_expected")).isEqualTo("SKIPPED");
+
+            var embeddedVersion = runtimeOnlyImageVersion();
+            var selected = (com.fasterxml.jackson.databind.node.ObjectNode) objectMapper.readTree(embeddedVersion.getProviderConfigJson());
+            embeddedVersion.setProviderConfigJson(selected.put("connectorPlacement", "EMBEDDED").toString());
+            var missing = verifyWithTargetEvidence(service, deployment(runtimeBaseUrl, runtimeBaseUrl),
+                embeddedVersion, runtimeOnlyImageRelease(), "POST_DEPLOY");
+            assertThat(missing.getStatus()).isEqualTo("FAILED");
+            assertThat(checkStatus(missing, "connector_health_http_probe")).isEqualTo("FAILED");
         } finally {
             runtimeServer.stop(0);
         }

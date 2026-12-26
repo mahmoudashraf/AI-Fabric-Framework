@@ -131,6 +131,14 @@ public class RailwayApiProvisioningProvider implements DeploymentProvisioningPro
                                         DeploymentReleaseEntity release,
                                         ProvisioningProgressTracker progressTracker) {
         validateConfiguration();
+        if (version != null && StringUtils.hasText(version.getProviderConfigJson())) {
+            try {
+                if (ConnectorPlacement.from(objectMapper.readTree(version.getProviderConfigJson())) == ConnectorPlacement.EMBEDDED)
+                    throw new RailwayProvisioningConfigurationException("Railway requires a separate connector.");
+            } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) {
+                throw new RailwayProvisioningConfigurationException("Invalid provider configuration.");
+            }
+        }
         if (ownership==null) throw new RailwayProvisioningConfigurationException("MANAGED_RESOURCE_OWNERSHIP_REQUIRED");
         var ownershipScope=ownership.scope(deployment,release.getTargetProfileId());
         String sourceRepository = deploymentSourceResolver.resolveRepository(deployment);

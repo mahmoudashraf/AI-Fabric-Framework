@@ -42,7 +42,7 @@ class SelfHostedCoolifyRegistrationTest {
     }
     SelfHostedCoolifyRegistration.Request request(String destination) {
         return new SelfHostedCoolifyRegistration.Request("http://coolify:8080", "secret-canary", "project", "server",
-            destination, "stage-env", "prod-env", "4.7.9", "company.test", "postgres:16-alpine@sha256:" + "a".repeat(64), true);
+            destination, "stage-env", "prod-env", "4.7.9", "company.test", "postgres:16-alpine@sha256:" + "a".repeat(64), true, true);
     }
     @Test void hostedModeCannotRegisterLocalInfrastructure() {
         assertThatThrownBy(() -> service.register(request("destination"))).isInstanceOf(ResponseStatusException.class);
@@ -71,6 +71,9 @@ class SelfHostedCoolifyRegistrationTest {
             var defaults = new ObjectMapper().readTree(target.getResourceDefaultsJson());
             assertThat(defaults.path("runtimeDatabaseMode").asText()).isEqualTo("COOLIFY_POSTGRES");
             assertThat(defaults.path("runtimeDatabaseImage").asText()).isEqualTo(request("destination").runtimeDatabaseImage());
+            assertThat(defaults.path("allowEmbeddedConnector").booleanValue()).isTrue();
+            assertThat(defaults.path("runtimeLimitsCpus").asText()).isEqualTo("1.0");
+            assertThat(defaults.path("connectorLimitsCpus").asText()).isEqualTo("0.25");
         }
         verify(secrets).upsertManagedSecret(eq("MANAGED_SELF_HOSTED_COOLIFY_TOKEN"), eq("secret-canary"), anyMap());
     }
@@ -102,7 +105,7 @@ class SelfHostedCoolifyRegistrationTest {
     @Test void mutableDatabaseImageCannotBecomeAnInstallationDefault() {
         installation.setMode(InstallationProperties.Mode.SELF_HOSTED);
         var request = new SelfHostedCoolifyRegistration.Request("http://coolify:8080", "secret-canary", "project", "server",
-            "destination", "stage-env", "prod-env", "4.7.9", "company.test", "postgres:latest", true);
+            "destination", "stage-env", "prod-env", "4.7.9", "company.test", "postgres:latest", true, null);
         assertThatThrownBy(() -> service.register(request)).isInstanceOf(ResponseStatusException.class)
             .hasMessageContaining("immutable repository digest");
         verifyNoInteractions(credentials, targets, secrets, resolver, audit, client);
@@ -115,7 +118,7 @@ class SelfHostedCoolifyRegistrationTest {
         stage.setCredentialRefId(SelfHostedCoolifyRegistration.CREDENTIAL);
         stage.setProviderConfigJson("{\"serverUuid\":\"server\",\"destinationUuid\":\"destination\",\"projectUuid\":\"project\","
             + "\"environmentUuid\":\"stage-env\",\"baseUrl\":\"http://coolify:8080\"}");
-        stage.setResourceDefaultsJson("{\"runtimeLimitsMemory\":\"1536m\",\"futureSetting\":false}");
+        stage.setResourceDefaultsJson("{\"runtimeLimitsMemory\":\"1536m\",\"futureSetting\":false,\"allowEmbeddedConnector\":false}");
         when(targets.findById(anyString())).thenAnswer(call -> "dtp-self-hosted-staging".equals(call.getArgument(0))
             ? Optional.of(stage) : Optional.empty());
         when(resolver.preflight(any())).thenReturn(new DeploymentProviderPreflightSummary("local", DeploymentProviderType.COOLIFY,
@@ -124,6 +127,8 @@ class SelfHostedCoolifyRegistrationTest {
         var defaults = new ObjectMapper().readTree(stage.getResourceDefaultsJson());
         assertThat(defaults.path("runtimeLimitsMemory").asText()).isEqualTo("1536m");
         assertThat(defaults.has("futureSetting")).isTrue();
+        assertThat(defaults.path("allowEmbeddedConnector").asBoolean(true)).isFalse();
+        assertThat(defaults.has("runtimeLimitsCpus")).isFalse();
         assertThat(defaults.path("futureSetting").asBoolean()).isFalse();
         assertThat(defaults.path("runtimeDatabaseMode").asText()).isEqualTo("COOLIFY_POSTGRES");
         assertThat(defaults.path("runtimeDatabaseImage").asText()).isEqualTo(request("destination").runtimeDatabaseImage());

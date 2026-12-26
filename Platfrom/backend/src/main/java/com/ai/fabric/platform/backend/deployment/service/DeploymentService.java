@@ -149,6 +149,9 @@ public class DeploymentService {
     private final PlatformCustomerTenantService platformCustomerTenantService;
     private final PlatformCustomerConsumerService platformCustomerConsumerService;
     private final PlatformProvisioningProperties provisioningProperties;
+
+    @org.springframework.beans.factory.annotation.Value("${platform.brain.default-connector-placement:EMBEDDED}")
+    private ConnectorPlacement newBrainConnectorPlacement = ConnectorPlacement.EMBEDDED;
     private final PlatformAuditService platformAuditService;
     private final EntityConfigContractService entityConfigContractService;
     private final DeploymentBehaviorCatalogService deploymentBehaviorCatalogService;
@@ -1914,6 +1917,14 @@ public class DeploymentService {
         targetMutations.requireAvailableForMutation(deploymentId, targetProfile.getId());
         requireBehaviorReleaseSupport(deployment, version, sourceArtifactId, targetProfile);
         JsonNode reviewedProviderConfig = readJson(version.getProviderConfigJson());
+        ConnectorPlacement placement = ConnectorPlacement.from(reviewedProviderConfig);
+        if (placement == ConnectorPlacement.EMBEDDED) {
+            if (targetProfile.getProviderType() != com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.COOLIFY)
+                throw ConnectorPlacement.conflict("EMBEDDED_CONNECTOR_REQUIRES_COOLIFY_OR_CUSTOMER_BUNDLE");
+            placement.requireTarget(readJson(targetProfile.getResourceDefaultsJson()), sourceArtifactId);
+            placement.requireCompatible(version, deploymentSourceArtifactService.require(sourceArtifactId),
+                readJson(version.getSecurityConfigJson()), objectMapper);
+        }
         if (StandaloneConversationRuntimeArtifactGate.required(reviewedProviderConfig)) {
             if (standaloneConversationArtifacts == null) throw new StandaloneConversationRuntimeArtifactGate.Required();
             standaloneConversationArtifacts.require(version, sourceArtifactId);
@@ -2614,6 +2625,9 @@ public class DeploymentService {
         root.put("vectorProvisioningMode", effectiveVectorProvisioningMode);
         root.put("runtimeProfile", template.runtimeProfile());
         root.put("connectorProfile", template.connectorProfile());
+        // Seed new drafts only. Missing placement in a published version still means standalone.
+        root.put("connectorPlacement", ("managed-configuration-assistant".equals(template.id())
+            ? ConnectorPlacement.SEPARATE : newBrainConnectorPlacement).name());
         root.put("curatedModuleId", curatedModule.id());
         root.put("promptPresetId", curatedModule.promptPresetId());
         if (StringUtils.hasText(curatedModule.runtimeCuratedPack())) {
@@ -2951,6 +2965,7 @@ public class DeploymentService {
             + " · Vector mode=" + ManagedDeploymentProfileCatalog.resolveVectorProvisioningMode(providerConfig)
             + " · Runtime=" + textValue(providerConfig, "runtimeProfile", "not configured")
             + " · Connector=" + textValue(providerConfig, "connectorProfile", "not configured")
+            + " · Placement=" + textValue(providerConfig, "connectorPlacement", "SEPARATE")
             + " · Curated=" + textValue(providerConfig, "curatedModuleId", "default");
     }
 

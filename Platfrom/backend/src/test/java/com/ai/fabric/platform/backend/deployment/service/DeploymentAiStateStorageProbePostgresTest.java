@@ -141,12 +141,12 @@ class DeploymentAiStateStorageProbePostgresTest {
         var runtime = migrate(expected.runtimeJdbcUrl(), runtimeSchema,
             "filesystem:" + root + "/ai-infrastructure-module/ai-fabric-runtime/src/main/resources/db/runtime-migration");
         var connector = migrate(expected.connectorJdbcUrl(), connectorSchema,
-            "filesystem:" + root + "/ai-infrastructure-module/ai-infrastructure-generic-rest-connector/src/main/resources/db/migration/integration");
+            "filesystem:" + root + "/ai-infrastructure-module/ai-fabric-connector-engine/src/main/resources/db/migration/integration");
         assertThat(runtime.migrationsExecuted).isPositive(); assertThat(connector.migrationsExecuted).isEqualTo(4);
         assertThat(migrate(expected.runtimeJdbcUrl(), runtimeSchema,
             "filesystem:" + root + "/ai-infrastructure-module/ai-fabric-runtime/src/main/resources/db/runtime-migration").migrationsExecuted).isZero();
         assertThat(migrate(expected.connectorJdbcUrl(), connectorSchema,
-            "filesystem:" + root + "/ai-infrastructure-module/ai-infrastructure-generic-rest-connector/src/main/resources/db/migration/integration").migrationsExecuted).isZero();
+            "filesystem:" + root + "/ai-infrastructure-module/ai-fabric-connector-engine/src/main/resources/db/migration/integration").migrationsExecuted).isZero();
         assertThat(tableSchema("ai_conversation_control")).isEqualTo(runtimeSchema);
         assertThat(tableSchema("integration_sync_state")).isEqualTo(connectorSchema);
         probe.verify(expected);
@@ -185,7 +185,7 @@ class DeploymentAiStateStorageProbePostgresTest {
         var old = connection("localhost");
         String root = System.getProperty("repoRoot", Path.of("../..").toAbsolutePath().normalize().toString());
         String runtimeLocation = "filesystem:" + root + "/ai-infrastructure-module/ai-fabric-runtime/src/main/resources/db/runtime-migration";
-        String connectorLocation = "filesystem:" + root + "/ai-infrastructure-module/ai-infrastructure-generic-rest-connector/src/main/resources/db/migration/integration";
+        String connectorLocation = "filesystem:" + root + "/ai-infrastructure-module/ai-fabric-connector-engine/src/main/resources/db/migration/integration";
         migrate(old.runtimeJdbcUrl(), runtimeSchema, runtimeLocation);
         migrate(old.connectorJdbcUrl(), connectorSchema, connectorLocation);
         // The customer prepares a second restricted login; Platform never issues these role commands.

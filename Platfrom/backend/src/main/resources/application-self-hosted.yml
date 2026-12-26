@@ -1,5 +1,8 @@
 # Independent installation defaults. The installer supplies owned secrets and addresses.
 platform:
+  brain:
+    # Older installations have not granted embedded placement on their targets.
+    default-connector-placement: ${PLATFORM_BRAIN_DEFAULT_CONNECTOR_PLACEMENT:SEPARATE}
   installation:
     mode: SELF_HOSTED
     secret-encryption-key: ${LOOMAI_INSTALLATION_ENCRYPTION_KEY:}

@@ -617,6 +617,11 @@ public class DeploymentReleaseVerificationService {
             boolean workflowMatches = runtimeOverview.success() && runtimeOverview.body() != null
                 && com.ai.fabric.platform.backend.assistant.SelfHostedManagedAssistantBootstrap.workflowMatches(
                     expectations.behaviorConfig().path("workflowAssistance"), runtimeOverview.body().path("workflowAssistance"));
+            if (WorkflowAssistanceCompiler.applicationTask(expectations.behaviorConfig())) {
+                workflowMatches = workflowMatches && backgroundTaskMatches(runtimeOverview.body().path("workflowAssistance"))
+                    && WorkflowAssistanceCompiler.backgroundWrites(expectations.behaviorConfig())
+                        == runtimeOverview.body().at("/workflowAssistance/protectedWrites").asBoolean(false);
+            }
             if (WorkflowAssistanceCompiler.businessChat(expectations.behaviorConfig())) {
                 workflowMatches = workflowMatches && "BUSINESS_CHAT".equals(runtimeOverview.body().at("/workflowAssistance/entryPoint").asText())
                     && runtimeOverview.body().at("/workflowAssistance/teamBound").asBoolean(false);
@@ -775,7 +780,8 @@ public class DeploymentReleaseVerificationService {
             return true;
         }
 
-        boolean connectorProvisioned = hasText(provisioningDetails.path("connectorApplicationUuid").asText(""))
+        boolean connectorProvisioned = ConnectorPlacement.from(expectations.providerConfig()) == ConnectorPlacement.EMBEDDED
+            || hasText(provisioningDetails.path("connectorApplicationUuid").asText(""))
             || hasText(provisioningDetails.path("connectorProviderResourceHandleId").asText(""))
             || hasText(provisioningDetails.path("coolify").path("services").path("connector").path("serviceId").asText(""));
         boolean actionsConfigured = !expectations.expectedActionNames().isEmpty()
@@ -1602,7 +1608,12 @@ public class DeploymentReleaseVerificationService {
         try {
             JsonNode details = objectMapper.readTree(release.getProvisioningDetailsJson());
             JsonNode effective = details.path("effectiveProviderConfig");
-            return effective.isObject() ? effective : fallback;
+            if (!effective.isObject()) return fallback;
+            // Managed vector resolution must not select or mask a physical role.
+            ObjectNode resolved = (ObjectNode) effective.deepCopy();
+            if (fallback.has("connectorPlacement")) resolved.set("connectorPlacement", fallback.path("connectorPlacement"));
+            else resolved.remove("connectorPlacement");
+            return resolved;
         } catch (Exception ex) {
             return fallback;
         }
@@ -3174,6 +3185,12 @@ public class DeploymentReleaseVerificationService {
             && hash != null && !hash.isBlank() && hash.equals(actual.path("contentHash").textValue());
     }
 
+    static boolean backgroundTaskMatches(JsonNode status) {
+        return WorkflowAssistanceCompiler.APPLICATION_TASK.equals(status.path("entryPoint").textValue())
+            && status.path("ready").booleanValue() && status.path("autonomousEnabled").booleanValue()
+            && "BRAIN_CHAT_DATABASE".equals(status.path("checkpointStore").textValue());
+    }
+
     private Set<String> workflowNativeActionNames(JsonNode behaviorConfig) {
         if (!WorkflowAssistanceCompiler.enabled(behaviorConfig)) return Set.of();
         JsonNode config = behaviorConfig.path(WorkflowAssistanceCompiler.FIELD);
@@ -3441,7 +3458,10 @@ public class DeploymentReleaseVerificationService {
         boolean apiKeyConfigured = connector.path("inboundAuth").path("apiKey").path("valueConfigured").asBoolean(false);
         boolean runtimeProxyEnabled = runtimeProxy.path("enabled").asBoolean(false);
         String runtimeProxyBaseUrl = runtimeProxy.path("baseUrl").asText("");
+        ConnectorPlacement expected = ConnectorPlacement.from(expectations.providerConfig());
         return probe.body().path("success").asBoolean(false)
+            && expected.name().equals(runtimeProxy.path("placement").asText("SEPARATE"))
+            && (expected != ConnectorPlacement.EMBEDDED || ConnectorPlacement.ORIGIN.equals(runtimeProxyBaseUrl))
             && expectations.artifacts().routingArtifactUrl().equals(probe.body().path("routingConfigLocation").asText(""))
             && runtimeProxyEnabled == expectations.expectedRuntimeProxyEnabled()
             && (!expectations.expectedRuntimeProxyEnabled() || hasText(runtimeProxyBaseUrl))

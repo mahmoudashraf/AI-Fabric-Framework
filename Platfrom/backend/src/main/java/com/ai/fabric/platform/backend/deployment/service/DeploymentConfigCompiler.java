@@ -37,6 +37,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import static org.springframework.http.HttpStatus.BAD_REQUEST;
 import static org.springframework.http.HttpStatus.CONFLICT;
 
 @Service
@@ -122,10 +123,10 @@ public class DeploymentConfigCompiler {
                     ? specialistAuthority.resolveTasks(deployment.getId(), actionsNode, knowledgeSourceNode) : null);
             var authority = WorkflowAssistanceCompiler.enabled(behaviorNode) && specialistAuthority != null
                 ? specialistAuthority.resolveTasks(deployment.getId(), actionsNode, knowledgeSourceNode) : null;
-            if (authority != null && !WorkflowAssistanceCompiler.businessChat(behaviorNode) && !ExternalWorkerBinding.enabled(behaviorNode)) {
+            if (authority != null && !behaviorNode.path(WorkflowAssistanceCompiler.FIELD).has("entryPoint")) {
                 authority = com.ai.fabric.platform.backend.assistant.AuthoringNativeCapabilities.add(deployment, authoringProperties, authority);
             }
-            behaviorNode = new WorkflowAssistanceCompiler(objectMapper).compileBehavior(behaviorNode, authority, providerNode, actionsNode);
+            behaviorNode = new WorkflowAssistanceCompiler(objectMapper).compileBehavior(behaviorNode, authority, providerNode, actionsNode, routingNode);
             if (ExternalWorkerBinding.enabled(behaviorNode)) requireWorkerPublication(deployment, behaviorNode, actionsNode, null);
             JsonNode effectiveRoutingNode = compileRoutingConfig(
                 actionsNode,
@@ -135,6 +136,18 @@ public class DeploymentConfigCompiler {
                 deployment.getId(),
                 deployment.getTenantId()
             );
+            if (WorkflowAssistanceCompiler.backgroundWrites(behaviorNode)) {
+                if (!ManagedDeploymentProfileCatalog.connectorApiKeyEnabled(securityNode))
+                    throw new ResponseStatusException(BAD_REQUEST, "Background writes require authenticated connector access.");
+                var routes = effectiveRoutingNode.path("actions");
+                behaviorNode.at("/workflowAssistance/compiled/writeReceivers").fields().forEachRemaining(pin -> {
+                    var route = routes.path(pin.getKey());
+                    if (!pin.getValue().equals(route.path("url"))) throw new ResponseStatusException(CONFLICT, "Write receiver changed.");
+                    ((ObjectNode) route).put("workflow-receiver", pin.getValue().textValue());
+                    ((ObjectNode) route).remove("idempotencyHeader");
+                    ((ObjectNode) route).put("idempotency-header", "Idempotency-Key");
+                });
+            }
             EntityConfigValidationContext entityContext = new EntityConfigValidationContext(
                 false,
                 ManagedDeploymentProfileCatalog.sharedVectorStorageRequested(providerNode)
