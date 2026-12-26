@@ -7,6 +7,12 @@ import { chromium } from 'playwright'
 const scriptDirectory = dirname(fileURLToPath(import.meta.url))
 const siteDirectory = resolve(scriptDirectory, '..')
 const origin = normalizeOrigin(process.env.DEALERSHIP_DEMO_ORIGIN || 'https://loomai.pro')
+const expectedMediaOrigin = process.env.DEALERSHIP_DEMO_MEDIA_ORIGIN
+  || 'https://simulator.demos.loomai.pro'
+assert([
+  'https://external-vehicle-provider-simulator.46.224.145.148.sslip.io',
+  'https://simulator.demos.loomai.pro',
+].includes(expectedMediaOrigin), 'Unexpected dealership demo media origin.')
 const timeout = positiveNumber(process.env.DEALERSHIP_DEMO_GATE_TIMEOUT_MS, 120_000)
 const staffUsername = requiredEnvironment('DEALERSHIP_STAFF_USERNAME')
 const staffPassword = requiredEnvironment('DEALERSHIP_STAFF_PASSWORD')
@@ -566,7 +572,7 @@ async function runClarifiedWrite({ page: browserPage, trigger, initialQuery, act
 }
 
 async function inspectInventoryPresentation(inventoryPresentation) {
-  return inventoryPresentation.evaluate(async (element) => {
+  return inventoryPresentation.evaluate(async (element, mediaOrigin) => {
     const presentation = element.presentation || {}
     const root = element.shadowRoot
     const labels = (selector) => [...(root?.querySelectorAll(selector) || [])]
@@ -604,8 +610,7 @@ async function inspectInventoryPresentation(inventoryPresentation) {
       loadedImageCount: images.filter((image) => image.complete && image.naturalWidth > 0).length,
       providerImageCount: images.filter((image) => {
         try {
-          return new URL(image.currentSrc || image.src).hostname
-            === 'external-vehicle-provider-simulator.46.224.145.148.sslip.io'
+          return new URL(image.currentSrc || image.src).origin === mediaOrigin
         } catch {
           return false
         }
@@ -619,7 +624,7 @@ async function inspectInventoryPresentation(inventoryPresentation) {
       }).filter(Boolean))],
       forbiddenProjectionFieldsPresent: ['content', 'errors', 'warnings'].some((field) => field in presentationData),
     }
-  })
+  }, expectedMediaOrigin)
 }
 
 function assertInventoryPresentation(evidence) {

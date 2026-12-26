@@ -1,0 +1,51 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+# This host has no operator shell or IAM role. Replace the pinned image to patch.
+systemctl disable --now sshd.service
+systemctl mask sshd.service
+id ec2-user >/dev/null
+install -d -m 0755 /etc/loomai
+ssh-keygen -q -t ed25519 -N '' -f /etc/loomai/host
+printf '%s\n' 'from="${client_ipv4}",restrict,port-forwarding,permitopen="${endpoint}:5432" ${public_key}' > /etc/loomai/authorized_keys
+chmod 0644 /etc/loomai/authorized_keys
+install -m 0600 /dev/stdin /etc/loomai/sshd_config <<'CONFIG'
+Port 2222
+AddressFamily inet
+HostKey /etc/loomai/host
+PidFile /run/loomai-forward.pid
+AllowUsers ec2-user
+UsePAM yes
+PermitRootLogin no
+AuthorizedKeysFile /etc/loomai/authorized_keys
+AuthenticationMethods publickey
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitUserRC no
+PermitTTY no
+AllowAgentForwarding no
+AllowStreamLocalForwarding no
+X11Forwarding no
+PermitTunnel no
+MaxSessions 0
+AllowTcpForwarding local
+PermitOpen ${endpoint}:5432
+PermitListen none
+ClientAliveInterval 30
+ClientAliveCountMax 3
+CONFIG
+install -m 0644 /dev/stdin /etc/systemd/system/loomai-forward.service <<'UNIT'
+[Unit]
+Description=LoomAI database forwarding only
+After=network.target
+[Service]
+ExecStartPre=/usr/sbin/sshd -t -f /etc/loomai/sshd_config
+ExecStart=/usr/sbin/sshd -D -e -f /etc/loomai/sshd_config
+Restart=on-failure
+RestartSec=5s
+[Install]
+WantedBy=multi-user.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now loomai-forward.service
+printf 'LOOMAI_FORWARD_HOST %s\n' "$(cut -d' ' -f1,2 /etc/loomai/host.pub)" > /dev/console

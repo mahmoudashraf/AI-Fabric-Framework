@@ -5,7 +5,7 @@ import { missingInformationCases } from "./missing-information-cases.mjs";
 
 if (process.env.VEGA_LIVE_QUALIFICATION !== "approved-finite-dual-agent")
   throw Error("Explicit finite live qualification required");
-const base = "https://vega-investments-demo.46.224.145.148.sslip.io";
+const base = "https://vega.demos.loomai.pro";
 const { accessCode } = JSON.parse(readFileSync(process.env.VEGA_ACCESS_CODE_FILE));
 const engines = process.env.VEGA_LIVE_ENGINES?.split(",") || ["brain", "python"];
 assert.ok(engines.every(x => ["brain", "python"].includes(x)));

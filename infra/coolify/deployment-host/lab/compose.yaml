@@ -1,0 +1,87 @@
+name: loomai-host-lab
+services:
+  worker:
+    build:
+      context: ..
+      dockerfile: lab/Dockerfile
+    privileged: true
+    restart: "no"
+    mem_limit: 2304m
+    cpus: 1.5
+    volumes:
+      - ${LOOMAI_HOST_LAB_PRIVATE_DIR:?private directory required}/host.json:/run/lab/host.json:ro
+      - worker-data:/var/lib/docker
+      - worker-coolify:/data/coolify
+    healthcheck:
+      test: [CMD-SHELL, "docker info >/dev/null && /usr/sbin/sshd -t"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [lab]
+  coolify:
+    image: ghcr.io/coollabsio/coolify:4.7.9@sha256:95c53df95dad3052e7ce5cdd72256f042497939706399084f4da772a378b1646
+    restart: "no"
+    mem_limit: 1536m
+    cpus: 1.5
+    env_file: ${LOOMAI_HOST_LAB_PRIVATE_DIR:?private directory required}/coolify.env
+    environment:
+      APP_ENV: production
+      DB_HOST: postgres
+      REDIS_HOST: redis
+      PHP_MEMORY_LIMIT: 256M
+      PHP_FPM_PM_MAX_CHILDREN: 5
+    extra_hosts:
+      - host.docker.internal:127.0.0.1
+    ports:
+      - "127.0.0.1:${LOOMAI_HOST_LAB_PORT:-18800}:8080"
+    volumes:
+      - coolify-storage:/var/www/html/storage/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD-SHELL, "curl -fsS http://127.0.0.1:8080/api/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    networks: [lab]
+  postgres:
+    image: postgres:16.15-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab
+    restart: "no"
+    mem_limit: 384m
+    env_file: ${LOOMAI_HOST_LAB_PRIVATE_DIR:?private directory required}/database.env
+    volumes:
+      - controller-db:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U coolify -d coolify"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [lab]
+  redis:
+    image: redis:7.4.2-alpine@sha256:02419de7eddf55aa5bcf49efb74e88fa8d931b4d77c07eff8a6b2144472b6952
+    restart: "no"
+    mem_limit: 128m
+    env_file: ${LOOMAI_HOST_LAB_PRIVATE_DIR:?private directory required}/redis.env
+    command: [sh, -c, 'exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"']
+    volumes:
+      - controller-redis:/data
+    healthcheck:
+      test: [CMD-SHELL, 'redis-cli -a "$$REDIS_PASSWORD" --no-auth-warning ping | grep -q PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [lab]
+networks:
+  lab:
+    labels:
+      loomai.purpose: deployment-host-local-qualification
+volumes:
+  worker-data:
+  worker-coolify:
+  coolify-storage:
+  controller-db:
+  controller-redis:

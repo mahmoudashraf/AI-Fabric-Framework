@@ -2,6 +2,9 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { ownerCases, rehearsalCases, validationCases } from './owner-cases.mjs';
+import { unseenCases } from './unseen-cases.mjs';
+import { discoveryCases } from './discovery-cases.mjs';
 
 const supplements = [
   {
@@ -35,10 +38,17 @@ function requireThat(ok, message) {
   if (!ok) throw new Error(message);
 }
 
-export function loadCases(path = process.env.PRODUS_CASES ||
-  new URL('../../../../../ProdUS/AI-Skills/evaluations/cases.json', import.meta.url)) {
+// Keep the original study's membership and order independent of catalogue additions.
+const original = ['market-fit-assessment', 'performance-review', 'reliability-review', 'remediation-planning'];
+const engineering = ['performance-review', 'reliability-review', 'maintainability-review',
+  'devops-review', 'architecture-review', 'control-evidence'];
+const defaultPath = process.env.PRODUS_CASES ||
+  new URL('../../../../../ProdUS/AI-Skills/evaluations/cases.json', import.meta.url);
+
+function catalogueCases(path, methods) {
   const source = read(path);
-  const cases = Object.entries(source).flatMap(([skill, rows]) => {
+  const cases = methods.flatMap(skill => {
+    const rows = source[skill];
     requireThat(Array.isArray(rows) && rows.length, `Missing cases: ${skill}`);
     return rows.map(row => {
       requireThat(text(row.case) && text(row.request) && Array.isArray(row.check)
@@ -46,12 +56,23 @@ export function loadCases(path = process.env.PRODUS_CASES ||
       return { id: `${skill}/${row.case}`, request: row.request, check: row.check };
     });
   });
-  for (const skill of ['market-fit-assessment', 'performance-review', 'reliability-review', 'remediation-planning']) {
-    requireThat(Object.hasOwn(source, skill), `Missing skill: ${skill}`);
-  }
+  requireThat(new Set(cases.map(row => row.id)).size === cases.length, 'Duplicate source case');
+  return cases;
+}
+
+export function loadCases(path = defaultPath) {
+  const cases = catalogueCases(path, original);
   const ids = new Set(cases.map(row => row.id));
-  requireThat(ids.size === cases.length, 'Duplicate source case');
   return cases.concat(supplements.filter(row => !ids.has(row.id)));
+}
+
+export function engineeringCases(path = defaultPath) {
+  return catalogueCases(path, engineering);
+}
+
+export function sourceCases(base) {
+  return [...base, ...unseenCases].filter(({ id }) =>
+    id.startsWith('performance-review/') || id.startsWith('reliability-review/'));
 }
 
 export function template(cases) {
@@ -158,14 +179,28 @@ export function report(cases, run, sheet) {
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   try {
-    const [command, ...files] = process.argv.slice(2);
-    const cases = loadCases();
+    const args = process.argv.slice(2);
+    const suites = new Map([
+      ['--owner', () => ownerCases],
+      ['--technical', () => read(new URL('./technical-cases.json', import.meta.url))
+        .map(({ id, input, check }) => ({ id, request: JSON.stringify(input), check }))],
+      ['--validation', () => validationCases],
+      ['--owner-all', () => [...ownerCases, ...validationCases]],
+      ['--rehearsal', () => rehearsalCases],
+      ['--unseen', () => unseenCases],
+      ['--discovery', () => discoveryCases],
+      ['--engineering', engineeringCases],
+      ['--source-all', () => sourceCases(loadCases())]
+    ]);
+    const suite = suites.get(args[0]);
+    const cases = suite ? suite() : loadCases();
+    const [command, ...files] = args.slice(suite ? 1 : 0);
     let result;
     if (command === 'inputs' && !files.length) result = cases.map(({ id, request }) => ({ id, request }));
     else if (command === 'template' && !files.length) result = template(cases);
     else if (command === 'blind' && files.length === 1) result = blind(cases, read(files[0]));
     else if (command === 'report' && files.length === 2) result = report(cases, read(files[0]), read(files[1]));
-    else throw new Error('Usage: node scorecard.mjs inputs | template | blind RUN.json | report RUN.json SHEET.json');
+    else throw new Error('Usage: node scorecard.mjs [suite] inputs | template | blind RUN.json | report RUN.json SHEET.json');
     console.log(JSON.stringify(result, null, 2));
   } catch (error) {
     console.error(error.message);

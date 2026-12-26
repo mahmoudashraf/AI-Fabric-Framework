@@ -1,0 +1,15 @@
+# Build context: repository root. Build the current backend JAR and workspace assets first.
+FROM eclipse-temurin:21-jre-jammy@sha256:a1f290685211bdddc1bae17d9de360807e6e2c21db84111d9420416786905e9c
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 10010 platform && useradd -r -u 10010 -g 10010 -d /app platform \
+    && mkdir -p /app /var/lib/loomai/documents && chown -R 10010:10010 /app /var/lib/loomai
+WORKDIR /app
+ARG BACKEND_JAR=Platfrom/backend/target/ai-enablement-platform-backend-release.jar
+ARG WORKSPACE_ASSETS=Platfrom/backend/target/customer-hosted-assets
+COPY --chown=10010:10010 ${BACKEND_JAR} /app/platform-backend.jar
+COPY --chown=10010:10010 ${WORKSPACE_ASSETS}/ /app/ai-workspace-assets/
+USER 10010:10010
+ENV PLATFORM_AI_WORKSPACE_ASSET_ROOT=/app/ai-workspace-assets JAVA_OPTS=""
+EXPOSE 8088
+ENTRYPOINT ["/bin/sh", "-c", "exec java $JAVA_OPTS -Dserver.port=${PORT:-8088} -jar /app/platform-backend.jar"]

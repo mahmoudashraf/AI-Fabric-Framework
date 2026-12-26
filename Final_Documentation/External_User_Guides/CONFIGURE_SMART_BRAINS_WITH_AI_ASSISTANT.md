@@ -53,6 +53,43 @@ not need a knowledge collection merely because it retrieves business data.
 - **Kit setup:** get guidance and move to the relevant existing resource editor.
   A Kit guide does not silently install products or change live assignments.
 
+## Working With Specialists
+
+When the installed assistant has manager review enabled, **Quick edit** and
+**Autonomous** use the same team. Quick edit is for a short, bounded change.
+Autonomous can continue a longer task in the background. Neither mode grants
+new permissions. For example:
+
+1. From Responses, request "Make the tone Warm and keep answers Brief."
+   The Responses specialist can change the tone without rewriting a length
+   that is already Brief.
+2. Follow up with "Make it more technical." Within the same eligible Brain
+   conversation, the assistant can resume with that specialist.
+3. Attach an API description and ask for a product lookup. The page is a
+   hint, not a restriction. The manager can delegate the new request to the
+   API specialist. Check the selected documents before sending.
+
+The manager reviews the specialists' results and writes the final answer.
+**Manager reviewed** means that review ran. It does not confirm a write,
+an API connection or publication. Check the saved changes and any remaining
+questions. If review is incomplete, check for an existing save before retrying.
+An explanation or preview should not modify the draft.
+
+Only eligible editing pages share this conversation. Switching Brains,
+opening a separate plugin or Engage app, or using a guide-only screen does
+not transfer the specialist's editing permissions.
+
+### Configuring Your Own Team
+
+On a compatible team workflow, **Manager review and continuity** controls
+your Brain's team, not LoomAI's Build with AI assistant. **Continuity
+(minutes)** sets how long a completed assignment may guide a follow-up;
+zero disables reuse. **Action details** lets the team see full definitions
+or load details as needed. Both choices use the same approved actions.
+**Working memory** keeps selected facts available during the task. It does
+not replace the saved draft or save credentials. Save the workflow draft,
+review it, then publish and apply the version to change a live Brain.
+
 ## Optional Validation Corrections
 
 **Hosted status (10 November 2026):** bounded validation feedback is deployed

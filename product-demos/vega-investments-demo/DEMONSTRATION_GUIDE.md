@@ -2,12 +2,12 @@
 
 ## Open The Demo
 
-- Staging application: https://vega-investments-demo.46.224.145.148.sslip.io
-- Current dedicated production Brain: **Vega Investments**, `dep-98994a4f`,
-  [open configuration](https://console.loomai.pro/smart-brains/dep-98994a4f).
+- Demo application: https://vega.demos.loomai.pro/
+- Current dedicated production Brain: **Vega Investments**, `dep-example`,
+  [open configuration](https://console.loomai.pro/smart-brains/dep-example).
   It was transferred through normal configuration export/import, then rebound to
-  production-owned credentials and verified. The web application remains staging.
-  The old staging Brain `dep-9258e18b` is retained for rollback, not the active binding.
+  production-owned credentials and verified. The website runs on the dedicated demo host.
+  The old staging Brain `dep-example` is retained for rollback, not the active binding.
 - Open a fresh demo session on the new hostname. Old cookies are not transferred
   between hosts or silently attached to another subject namespace.
 - Use the existing private demo code. It is deliberately not stored in this public guide.
@@ -60,7 +60,16 @@ ceiling and a persistent demonstration spending guard. A new user message can
 continue the same conversation; it is not limited to 40 customer messages. More
 retries are not a substitute for fixing repeated tool/contract problems.
 
-The 53-second [Python phone recording](https://tcp-wants-demo-conversation.trycloudflare.com/player.html?video=python)
+The new [full HD widescreen walkthrough](https://tcp-wants-demo-conversation.trycloudflare.com/player.html?video=python-wide)
+is 2 minutes 44 seconds at 1920x1080. It shows empty forms, actual PDF uploads,
+three live Python turns, every saved section, manual-only declarations and a
+refresh with the independent conversation retained. Mouse highlights and 11
+chapter captions are included at original speed, without voiceover. Captions
+occupy a separate strip below the captured application, never covering controls.
+Phone/desktop playback, chapter seeking and MP4 byte ranges passed. Local file:
+`verification/phone-v2/Vega-Investments-Python-AI-widescreen-1080p.mp4`.
+
+The earlier 53-second [Python phone recording](https://tcp-wants-demo-conversation.trycloudflare.com/player.html?video=python)
 shows the real three-turn 29->30->31 journey, then saved forms and refresh. It has
 mouse highlights, chapter navigation and no voiceover. Earlier staging films are
 retained separately. The unlisted player is not authenticated; the Mac/server/
@@ -85,9 +94,9 @@ Restarting the tunnel may change the URL.
 To inspect the actual Console yourself, sign in normally and open the existing
 Brain under staging, not a new copy:
 
-- [Conversation flow and autonomy instructions](https://loomai-platform-ui.46.224.145.148.sslip.io/smart-brains/dep-9258e18b/responses/execution?targetProfileId=dtp-coolify-staging-behavior)
-- [Action definitions and parameters](https://loomai-platform-ui.46.224.145.148.sslip.io/smart-brains/dep-9258e18b/capabilities/actions?targetProfileId=dtp-coolify-staging-behavior)
-- [Managed prompt instructions](https://loomai-platform-ui.46.224.145.148.sslip.io/smart-brains/dep-9258e18b/responses/instructions?targetProfileId=dtp-coolify-staging-behavior)
+- [Conversation flow and autonomy instructions](https://loomai-platform-ui.46.224.145.148.sslip.io/smart-brains/dep-example/responses/execution?targetProfileId=dtp-coolify-staging-behavior)
+- [Action definitions and parameters](https://loomai-platform-ui.46.224.145.148.sslip.io/smart-brains/dep-example/capabilities/actions?targetProfileId=dtp-coolify-staging-behavior)
+- [Managed prompt instructions](https://loomai-platform-ui.46.224.145.148.sslip.io/smart-brains/dep-example/responses/instructions?targetProfileId=dtp-coolify-staging-behavior)
 
 Autonomous mode uses the workflow instructions, authorized action contracts and
 observations, plus published system/answer guidance. It does not separately run
@@ -134,8 +143,8 @@ An investor has an existing corporate application with many inputs. They switch 
 1. Start in **Application forms**. Show the Company, Contacts, Tax & classification, Ownership and Investment tabs, followed by Review. There are 32 editable fields, 31 required. The initial saved-field count is zero. Placeholder examples are not saved values.
 2. Choose **Activate AI experience**. This changes the interface; it does not run the model or prefill any fields.
 3. Choose **Add sample documents**, or upload the two PDFs manually. They are ordinary files processed by the same upload and text-extraction API as other documents:
-   - [Company record](https://vega-investments-demo.46.224.145.148.sslip.io/examples/northfield-company-record.pdf)
-   - [Tax, ownership and draft preferences](https://vega-investments-demo.46.224.145.148.sslip.io/examples/northfield-tax-ownership.pdf)
+   - [Company record](https://vega.demos.loomai.pro/examples/northfield-company-record.pdf)
+   - [Tax, ownership and draft preferences](https://vega.demos.loomai.pro/examples/northfield-tax-ownership.pdf)
 4. Show the document filenames and readable-text status. The saved-field counter has not changed. Receipt and text extraction are not compliance verification.
 5. Choose **Complete my application from these documents**, or type: `Use my documents to complete and save our application. Ask me only for what is missing.`
 6. Allow the configured Brain to work. It can read the saved application and field schema, read the uploaded text, save requested partial draft updates, and check the result. The saved summary/activity comes from backend state, not simulated animation.

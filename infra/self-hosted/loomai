@@ -1,0 +1,81 @@
+#!/bin/sh
+set -eu
+# Paired hosts use only their own Compose project; no Platform, Coolify or installer daemon.
+case "${1:-}" in
+    connector|brain)
+        here=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+        exec python3 -IB "$here/connector.py" "$@" ;;
+esac
+# A remote worker has no Platform state, installer image, or local controller.
+if [ "${1:-}" = worker ]; then
+    if [ "$#" -ne 3 ] || { [ "$2" != plan ] && [ "$2" != check ] && [ "$2" != apply ]; }; then
+        echo 'Usage: loomai worker plan|check|apply /absolute/host.json' >&2
+        exit 2
+    fi
+    case "$3" in /*) ;; *) echo 'Worker configuration must be an absolute path' >&2; exit 2 ;; esac
+    [ -f "$3" ] && [ ! -L "$3" ] || exit 2
+    here=$(CDPATH= cd -P -- "$(dirname -- "$0")" && pwd)
+    worker="$here/worker"
+    if [ ! -d "$worker" ]; then
+        case "$here" in
+            */infra/self-hosted) worker="$here/../coolify/deployment-host" ;;
+            *) echo 'Missing verified worker scripts' >&2; exit 2 ;;
+        esac
+    fi
+    exec bash "$worker/prepare-host.sh" "$2" "$3" --worker-only
+fi
+# Only the trusted administrator's installer receives Docker management authority.
+: "${LOOMAI_INSTALLER_IMAGE:?Set the reviewed immutable installer image reference}"
+case "$LOOMAI_INSTALLER_IMAGE" in *@sha256:*) ;; *) echo 'Installer image must be digest pinned' >&2; exit 1 ;; esac
+state=
+releases=${LOOMAI_RELEASE_DIR:-/etc/loomai/releases}
+config=
+previous=
+for value in "$@"; do
+    case "$previous" in --state) state=$value ;; --config) config=$value ;; esac
+    previous=$value
+done
+if [ -z "$state" ]; then
+    state=${LOOMAI_STATE:-/var/lib/loomai-install/state}
+    set -- "$@" --state "$state"
+fi
+if [ "${1:-}" = install ] && [ -z "$config" ]; then
+    config=/etc/loomai/install.json
+    set -- "$@" --config "$config"
+fi
+case "$state" in /*) ;; *) echo '--state must be an absolute private host path' >&2; exit 1 ;; esac
+if [ -L "$state" ]; then echo 'Private state cannot be a symlink' >&2; exit 1; fi
+# Bind its parent during first preparation, since Docker must not pre-create state itself.
+parent=$(dirname "$state")
+[ -d "$parent" ] || { echo 'Create a private state parent directory first' >&2; exit 1; }
+set -- "$LOOMAI_INSTALLER_IMAGE" "$@"
+if [ "${LOOMAI_ISOLATED_LAB:-}" = true ]; then
+    set -- --env LOOMAI_ISOLATED_LAB=true "$@"
+fi
+if [ -d "$releases" ]; then
+    case "$releases" in /*) ;; *) exit 1 ;; esac
+    set -- --mount "type=bind,src=$releases,dst=/run/loomai-releases,readonly" "$@"
+fi
+if [ -n "${LOOMAI_DOCKER_CONFIG:-}" ]; then
+    [ -f "$LOOMAI_DOCKER_CONFIG" ] && [ ! -L "$LOOMAI_DOCKER_CONFIG" ] || exit 1
+    set -- --mount "type=bind,src=$LOOMAI_DOCKER_CONFIG,dst=/root/.docker/config.json,readonly" "$@"
+fi
+if [ -n "${LOOMAI_SSH_KEY_FILE:-}" ]; then
+    case "$LOOMAI_SSH_KEY_FILE" in /*) ;; *) echo 'SSH key path must be absolute' >&2; exit 1 ;; esac
+    [ -f "$LOOMAI_SSH_KEY_FILE" ] && [ ! -L "$LOOMAI_SSH_KEY_FILE" ] || exit 1
+    set -- --mount "type=bind,src=$LOOMAI_SSH_KEY_FILE,dst=$LOOMAI_SSH_KEY_FILE,readonly" "$@"
+fi
+if [ -n "${LOOMAI_DB_FILES:-}" ]; then
+    case "$LOOMAI_DB_FILES" in /*) ;; *) exit 1 ;; esac
+    [ -d "$LOOMAI_DB_FILES" ] && [ ! -L "$LOOMAI_DB_FILES" ] && [ "$LOOMAI_DB_FILES" != / ] || exit 1
+    set -- --mount "type=bind,src=$LOOMAI_DB_FILES,dst=/run/loomai-private,readonly" "$@"
+fi
+if [ -n "$config" ]; then
+    case "$config" in /*) ;; *) echo 'Config path must be absolute' >&2; exit 1 ;; esac
+    [ -f "$config" ] && [ ! -L "$config" ] || exit 1
+    set -- --mount "type=bind,src=$config,dst=$config,readonly" "$@"
+fi
+exec docker run --rm --network host \
+    --env "LOOMAI_TRUSTED_INSTALLER=$LOOMAI_INSTALLER_IMAGE" \
+    --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock \
+    --mount "type=bind,src=$parent,dst=$parent" "$@"

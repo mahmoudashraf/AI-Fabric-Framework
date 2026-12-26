@@ -3,7 +3,7 @@ import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { chromium } from "playwright";
 
 const owner=JSON.parse(readFileSync(process.env.VEGA_PYTHON_OWNER_FILE));
-const base="https://vega-investments-demo.46.224.145.148.sslip.io", root="verification/python-hosted-window";
+const base="https://vega.demos.loomai.pro", root="verification/python-hosted-window";
 mkdirSync(root,{recursive:true});const browser=await chromium.launch();
 const report={at:new Date().toISOString(),realModelCalls:0,widths:[]};
 try{

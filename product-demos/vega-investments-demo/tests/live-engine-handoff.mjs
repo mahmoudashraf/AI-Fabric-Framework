@@ -4,7 +4,7 @@ import { fields } from "../shared/application.mjs";
 
 if(process.env.VEGA_LIVE_QUALIFICATION!=="approved-finite-dual-agent")throw Error("Finite live qualification required");
 const owner=JSON.parse(readFileSync(process.env.VEGA_PYTHON_OWNER_FILE));
-const base="https://vega-investments-demo.46.224.145.148.sslip.io";
+const base="https://vega.demos.loomai.pro";
 const root="verification/engine-handoff";mkdirSync(root,{recursive:true});
 async function call(path,body,csrf){
   const r=await fetch(base+path,{method:body?"POST":"GET",signal:AbortSignal.timeout(190000),

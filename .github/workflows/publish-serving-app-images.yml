@@ -181,6 +181,17 @@ jobs:
           ref: ${{ matrix.sha }}
           persist-credentials: false
 
+      - name: Set up Java for the MCP gateway publication check
+        if: matrix.id == 'mcp-execution-gateway'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Require passing MCP gateway tests before publishing
+        if: matrix.id == 'mcp-execution-gateway'
+        run: mvn -B -ntp -f product-services/mcp-execution-gateway-service/pom.xml -DfailIfNoTests=true test
+
       - name: Set up Docker Buildx on the GitHub runner
         uses: docker/setup-buildx-action@v3
 

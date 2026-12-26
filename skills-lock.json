@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "security-risk-review": {
+      "source": "Loom-AI-Labs/Security-Risk-Scanner",
+      "sourceType": "github",
+      "skillPath": "skills/security-risk-review/SKILL.md",
+      "computedHash": "ebb88c0f6d92c151a37fd63bd09ab943ede0d1979869c76419b285bd05051ab5"
+    }
+  }
+}

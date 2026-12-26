@@ -14,6 +14,18 @@ import {
 } from "../server/runtime.mjs";
 import { createStore } from "../server/store.mjs";
 
+test("only the opt-in application specialist can save a draft", () => {
+  const options = { deploymentId: "dep-vega", upstreamUrl: "https://example.test" };
+  assert.equal(brainDraft(options).behaviorConfig?.workflowAssistance, undefined);
+  const { profiles } = brainDraft({ ...options, useConversationTeam: true }).behaviorConfig.workflowAssistance;
+  const [manager, application, questions] = profiles;
+  assert.deepEqual(manager.delegatedProfiles, [application.id, questions.id]);
+  assert.deepEqual([...manager.readActions, ...manager.writeActions, ...questions.writeActions], []);
+  assert.deepEqual(application.writeActions, ["vega_update_application"]);
+  assert.deepEqual(application.readActions, questions.readActions);
+  assert.deepEqual(new Set([...application.readActions, ...application.writeActions]), new Set(actions.map(a => a.name)));
+});
+
 test("Brain package uses supported READs and one scoped partial-draft WRITE", () => {
   const existing = {
     providerConfig: {

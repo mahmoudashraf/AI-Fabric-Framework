@@ -1,0 +1,12 @@
+**
+!infra/
+!infra/self-hosted/
+!infra/self-hosted/*.mjs
+!infra/self-hosted/*.yaml
+!infra/self-hosted/release.json
+!infra/self-hosted/lab/
+!infra/self-hosted/lab/tls-policy.mjs
+infra/self-hosted/build-local.mjs
+infra/self-hosted/publish.mjs
+**/*.private.*
+**/.state/**

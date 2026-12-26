@@ -12,16 +12,16 @@ actually used when recorded; they are historical evidence, not current setup.
 
 ## Current Qualification
 
-The web application remains on staging; its AI Fabric experience now uses a
+The web application runs on the dedicated demo host; its AI Fabric experience uses a
 production Brain transferred through configuration export/import and verified
 with real chat and ownership checks. A separate Python AI window uses LangGraph
 and the same business APIs, not AI Fabric as a fallback. Exact qualified releases
 and test coverage are tracked in [VERIFICATION.md](VERIFICATION.md).
 Do not treat earlier adaptive-canvas recordings as evidence for this new journey.
 
-- [Staging application](https://vega-investments-demo.46.224.145.148.sslip.io), behind the existing private demo code.
-- Production Brain `dep-98994a4f`, customer `cus-57a37511`, tenant `ten-5076c680`.
-- [Vega Smart Brain](https://console.loomai.pro/smart-brains/dep-98994a4f), verified production release `rel-d078bda5`. The original staging Brain remains for rollback.
+- [Demo application](https://vega.demos.loomai.pro/), behind the existing private demo code. A private invitation can append `#code=<URL-encoded-demo-code>`; the browser clears the fragment and exchanges it through the normal session gate. Keep invitations private. Opening the link does not run AI.
+- Production Brain `dep-example`, customer `cus-example`, tenant `ten-example`.
+- [Vega Smart Brain](https://console.loomai.pro/smart-brains/dep-example), verified production release `rel-example`. Do not switch the Brain back to a stale database.
 - [Python AI source](https://github.com/mahmoudashraf/vega-investments-python-agent), separate private AI-only repository.
 - [Phone-ready Python recording](https://tcp-wants-demo-conversation.trycloudflare.com/player.html?video=python). The gallery retains the earlier staging films unchanged. Temporary unlisted, unauthenticated link; the host Mac and tunnel must remain online.
 - [Presenter's guide](DEMONSTRATION_GUIDE.md), including the two real sample PDFs,
@@ -102,8 +102,11 @@ Browser session + Origin + CSRF
 
 `brain/configuration.mjs` publishes four READ tools and one partial-draft WRITE.
 The Brain drives planning, progress and bounded repair, not a private app-owned
-model loop. Specialists are not installed or claimed. This is one coherent
-application-preparation goal, not a reason to add several agents.
+model loop. The default remains a single conversational agent. For the isolated
+010.81 pilot, `brainDraft({useConversationTeam: true, ...})` publishes a delegating
+manager, a read-only Questions specialist and an Application specialist that
+alone can save a partial draft. The browser still owns final review. This does
+not change Python agent routing or the live demo.
 
 The backend signs short-lived `END_USER` assertions, uses only its server-owned
 conversation ID and calls
@@ -169,9 +172,9 @@ conversation cap. The model normally finishes or asks for information well befor
 it reaches the 40-call/115-second ceiling. There is no CrewAI dependency or
 manager/specialist routing for this one-domain five-tool use case.
 
-## Staging Operations
+## Demo Operations
 
-Use only the existing recovered staging host and Vega resources. Do not resize,
+Use the [dedicated host runbook](../../infra/demo-worker/README.md). Do not resize,
 reboot, replace or bulk-start unrelated services. Images are built and checked
 in GitHub Actions, then deployed by immutable source tag/digest. Preserve limits,
 volumes, ownership, budgets and usage history.
@@ -182,7 +185,13 @@ bootstrap helper `scripts/configure-staging.mjs` can create a new dedicated demo
 with explicit configure/publish/apply flags. For an already published Brain,
 edit its current draft normally and retain all immutable versions/releases.
 
-The demo real-model test allowance is the previously approved USD3 total, not
-the separate Build with AI budget. This work does not authorize paid capacity
+`node scripts/configure-staging.mjs --plan --conversation-team` previews the
+separate team pilot. Do not reuse a public demo backend, production keys or a
+customer workspace. Team configuration requires the staging staff session and
+`dtp-onehome-staging`. Compare like-for-like with the single-agent control
+before considering any change to the default.
+
+The migration test allowance is USD1 shared across all demos, not a new
+per-demo budget. Preserve the existing ledgers. This does not authorize paid capacity
 changes. Private credentials, raw execution receipts, videos and temporary
 operator helpers remain outside Git or in ignored verification output.

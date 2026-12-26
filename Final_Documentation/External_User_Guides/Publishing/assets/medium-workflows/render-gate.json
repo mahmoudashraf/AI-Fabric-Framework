@@ -1,0 +1,73 @@
+{
+  "checkedAt": "2026-10-14T13:36:10.923Z",
+  "method": "Editable SVG rendered through Chromium at 2x; no image-generation model used.",
+  "passed": true,
+  "results": [
+    {
+      "source": "ai-fabric-01-application-and-framework-boundaries.svg",
+      "image": "ai-fabric-01-application-and-framework-boundaries.png",
+      "pngWidth": 2880,
+      "pngHeight": 1880,
+      "width": 1440,
+      "height": 940,
+      "parserErrors": 0,
+      "textCount": 23,
+      "issues": []
+    },
+    {
+      "source": "ai-fabric-02-handover-authority-lifecycle.svg",
+      "image": "ai-fabric-02-handover-authority-lifecycle.png",
+      "pngWidth": 2880,
+      "pngHeight": 1800,
+      "width": 1440,
+      "height": 900,
+      "parserErrors": 0,
+      "textCount": 22,
+      "issues": []
+    },
+    {
+      "source": "ai-fabric-03-governed-admission-and-ai-lease.svg",
+      "image": "ai-fabric-03-governed-admission-and-ai-lease.png",
+      "pngWidth": 2880,
+      "pngHeight": 1960,
+      "width": 1440,
+      "height": 980,
+      "parserErrors": 0,
+      "textCount": 26,
+      "issues": []
+    },
+    {
+      "source": "dealership-01-platform-and-deployment-architecture.svg",
+      "image": "dealership-01-platform-and-deployment-architecture.png",
+      "pngWidth": 2880,
+      "pngHeight": 2100,
+      "width": 1440,
+      "height": 1050,
+      "parserErrors": 0,
+      "textCount": 27,
+      "issues": []
+    },
+    {
+      "source": "dealership-02-stock-sync-and-index-freshness.svg",
+      "image": "dealership-02-stock-sync-and-index-freshness.png",
+      "pngWidth": 2880,
+      "pngHeight": 2120,
+      "width": 1440,
+      "height": 1060,
+      "parserErrors": 0,
+      "textCount": 20,
+      "issues": []
+    },
+    {
+      "source": "dealership-03-buyer-to-staff-workflow.svg",
+      "image": "dealership-03-buyer-to-staff-workflow.png",
+      "pngWidth": 2880,
+      "pngHeight": 1920,
+      "width": 1440,
+      "height": 960,
+      "parserErrors": 0,
+      "textCount": 19,
+      "issues": []
+    }
+  ]
+}

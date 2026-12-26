@@ -8,7 +8,7 @@ import { assertDocumentedFields } from "../tests/sample-document-expectations.mj
 
 if (process.env.VEGA_RECORD_LIVE !== "approved-staging-three-goals")
   throw new Error("Three finite live goals must be explicitly enabled; no automatic inference retries.");
-const base = "https://vega-investments-demo.46.224.145.148.sslip.io";
+const base = "https://vega.demos.loomai.pro";
 const { accessCode } = JSON.parse(readFileSync(process.env.VEGA_ACCESS_CODE_FILE, "utf8"));
 const output = resolve(process.env.VEGA_RECORD_OUTPUT || "verification/partial-answers-video");
 mkdirSync(output, { recursive: true });

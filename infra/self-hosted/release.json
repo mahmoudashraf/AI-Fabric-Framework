@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "release": "010.79-local.1",
+  "qualification": "local-development-only",
+  "coolifyVersion": "4.7.9",
+  "postgresClient": "postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42",
+  "aiFabricFrameworkVersion": "0.8.75",
+  "labRegistryImage": "registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373",
+  "upstream": {
+    "compose": "https://github.com/coollabsio/coolify/blob/v4.7.9/docker-compose.yml",
+    "productionCompose": "https://github.com/coollabsio/coolify/blob/v4.7.9/docker-compose.prod.yml",
+    "installation": "https://coolify.io/docs/start-with-self-hosted"
+  },
+  "images": {
+    "coolify": "ghcr.io/coollabsio/coolify:4.7.9@sha256:95c53df95dad3052e7ce5cdd72256f042497939706399084f4da772a378b1646",
+    "coolifyPostgres": "postgres:15.20-alpine@sha256:71280c83ff4f237f613c69f706729310e1ab65f70f6c06824bc53ba6b7480875",
+    "postgres": "postgres:16.15-alpine@sha256:0cefaabd882e42bcb2a2f3dc56d3ce4770560ba62fd7f197f1a2e008fd5731ab",
+    "redis": "redis:7.4.2-alpine@sha256:02419de7eddf55aa5bcf49efb74e88fa8d931b4d77c07eff8a6b2144472b6952",
+    "object": "chrislusf/seaweedfs:4.00@sha256:dcbccdc9f33689d43ca3d1fb73d2baa319f8307c59d7923191b993ddc85ba6f8",
+    "vector": "qdrant/qdrant:v1.16.1@sha256:db1c735496dfa982ef27576a17b624e48e6b46a140bcdc2ac34e39d186204ef5"
+  },
+  "notIncluded": ["signed-production-manifest", "SBOM", "licence-clearance", "qualified-backup-restore", "air-gap-qualification"]
+}

@@ -1,5 +1,36 @@
 # Autonomous Build With AI Qualification
 
+## 010.86 managed-team verification
+
+Use the [qualification record](../../doc/Productization/future-work/MarketPlace/Products/Strategy/RoadMaps/Implementation/010_86_MANAGED_TEAM_QUALIFICATION.md) for current version, limits
+and test outcomes. The older 010.75 area runner below is **not** the managed
+release procedure. Do not reuse old host names or infer remaining funds from this file.
+
+- Run `node --test verification-support/autonomous-build-with-ai/*.test.mjs`
+  for the offline fixtures and report checks. No login or model call.
+- `managed-team-journey.mjs` exports cases and assertions, not credentials or a
+  live operator. Use a normal customer session with a dedicated, unpublished
+  test draft. Confirm its identity, no versions, releases, active goal or
+  pending turn. Snapshot every configuration area; never reuse customer data.
+- Check that the status endpoint reports a ready managed team with autonomy.
+  Open one `DEPLOYMENT_DRAFT` session with task `BRAIN_SETUP`. Each chain
+  runs in order. For the teams case only, seed its disabled plan via
+  `cases.teams.target.seed` on an empty copy and verify it before testing.
+  Use the selected source only when supplied. Set the editor section to
+  `item.section`, not to the expected specialist. Use `AUTONOMOUS` when
+  `item.autonomous`, otherwise `BOUNDED`. Use preview-only for guidance.
+- Record the prior turn and goal IDs, submit once with a fresh idempotency
+  key, wait for the matching terminal result, and fetch the draft again.
+  Call `verifyTurn(id, before, after, turn, goal)`. Check that versions and
+  releases remain empty. Review the actual answer for correctness.
+  Restore and compare the exact snapshot between chains. Stop on an
+  unexpected result, reconcile saves before retrying, and keep failures.
+- For timed trials use `managed-team-metrics.mjs` with private JSON files
+  named `01086-TRIAL-SIZE-N-MODE.json` as arguments. Each sample must have a
+  distinct turn ID. Time from submit to result; capture browser paint separately.
+  A correct final state with extra attempted writes does not qualify for
+  a one-write comparison. Missing usage is not zero. Do not commit live samples.
+
 Status, 25 November: staging and production assistant qualification passed.
 Three fresh production API preparations, required write-body mappings and all
 eight Quick edit cases plus three extra compatibility checks passed. Primary
@@ -9,7 +40,7 @@ qualified. A published artifact alone is not proof of an applied or qualified
 customer workflow.
 
 Current production: backend `dea4450e9`, UI `0390c345b`, Runtime `8c9d40db2`,
-Framework0.8.70, authoring release `rel-5dfc5e2e` / `ver-bc9a3ea0`, verified and
+Framework0.8.70, authoring release `rel-example` / `ver-example`, verified and
 ACTIVE. Nine profiles and native autonomous execution are enabled, with the
 staging-qualified Astra generation purpose. Available configuration tasks default
 to Autonomous; explicit Quick edit, explanation-only guidance and normal draft
@@ -39,7 +70,7 @@ ceiling remain. No usage was reset.
 
 ### Primary Harbor Follow-Through
 
-Actual v14 `ver-e5452f3f` / `rel-e26602db` is APPLIED_VERIFIED, with verification
+Actual v14 `ver-example` / `rel-example` is APPLIED_VERIFIED, with verification
 `vrf-39795a8b`: 30 passed, zero failed and four skipped checks. The same existing
 Engage installation was explicitly disabled for editing, connected to v14,
 saved, checked and activated. Routing reconciliation generation76 completed;
@@ -196,12 +227,12 @@ attempt stopped before compilation on a Maven Central HTTP 429 response.
 
 Full backend pre-closure checks passed: 6,191 tests, zero failures/errors and
 one skip. Final assistant/materialization/safety closure checks: 484 passed.
-Staging Runtime artifact `dsa-0a673f73` was registered against the nine official
+Staging Runtime artifact `dsa-example` was registered against the nine official
 JAR checksums and immutable image digest
 `sha256:51fcd9f7eb8752bf5fbcd93e8720f9094e1ea20801a2936c326b8990a017f538`.
 Staging backend and UI are healthy on the exact backend/UI source, with existing
 environment, capacity and storage preserved. Configured authoring release
-`rel-6055b90b` failed before verification: its 68,170-byte workflow bundle exceeded
+`rel-example` failed before verification: its 68,170-byte workflow bundle exceeded
 the entrypoint downloader's stale 65,536-byte limit, despite the compiler/parser
 declaring 96,000 bytes. Production remained unchanged.
 
@@ -220,8 +251,8 @@ claimed at this checkpoint; the failed release remains recorded.
 
 Latest checkpoint: B5 backend `91edaf5e6e6828ce95a60aace919c1f601cef713`,
 UI B1, and verified R5 authoring runtime
-`aef8d6a2b7a414540eabe9398b99be034cc20f82` on release `rel-c44468a4` /
-version `ver-9a715db1`. Runtime image CI 45532500069 passed and all nine official
+`aef8d6a2b7a414540eabe9398b99be034cc20f82` on release `rel-example` /
+version `ver-example`. Runtime image CI 45532500069 passed and all nine official
 Framework 0.8.70 JAR checksums matched. Same-version apply retained mini/8192,
 all nine profiles, saved configuration, keys, capacity, storage and original
 funding/usage. Both registration and apply logouts passed.
@@ -242,8 +273,8 @@ staging amendment is now verified with all six original financial tables
 unchanged. The helper's raw-versus-normalized manifest ordering was corrected
 with 112 offline checks. An immediate receipt timestamp check then required a
 GET-only reconciliation; the existing POST was not replayed. Own logout passed.
-Normal model-only publication passed on staging: version `ver-e914d80e`, release
-`rel-50b35ab2`, verified/ACTIVE with Astra/8192/timeout40. Financial rows, keys,
+Normal model-only publication passed on staging: version `ver-example`, release
+`rel-example`, verified/ACTIVE with Astra/8192/timeout40. Financial rows, keys,
 primary model and other configuration remained unchanged, with verified logout.
 The first paid Astra UI run `s25-r5-astra-1` failed before any action or save with
 PROVIDER_BUDGET_INTERRUPTED. Its uncertain provider outcome retains a conservative
@@ -259,8 +290,8 @@ The earlier checkpoints below remain historical evidence.
 Backend B3 `e2dd3ab1ba4b8927da663376619f851fe7dd0fdc` passed all four
 source-exact gates (code 45518192520 attempt two). Runtime R3
 `8921e6aa579d869b91086c394871db35304b94f4` passed image CI 45520284390 and
-68 focused local checks. Staging authoring release `rel-407a3181` is verified
-and ACTIVE on published version `ver-2a7757a6`, preserving ledger, keys, host
+68 focused local checks. Staging authoring release `rel-example` is verified
+and ACTIVE on published version `ver-example`, preserving ledger, keys, host
 capacity and storage. Production is unchanged.
 
 The first real R3 Harbor one-Prepare attempt admitted native work but paused
@@ -276,8 +307,8 @@ corrected before another paid attempt. This is not hosted completion evidence.
 
 R4 `0546601da6ab763f20987f80f7b33b6560b038c4` subsequently passed full Runtime
 image CI 45524600734 and 68 focused checks, including real Boot/Jackson3 HTTP
-serialization. Staging version `ver-99a2a21d` / release `rel-630090bd` is verified
-on artifact `dsa-5305d19f`; actual Java process generation cap is 8192/MEDIUM.
+serialization. Staging version `ver-example` / release `rel-example` is verified
+on artifact `dsa-example`; actual Java process generation cap is 8192/MEDIUM.
 Twelve readonly host/SDK/schema/authority/accounting/storage gates passed.
 
 Fresh `s25-r4-bulk-1` completed structurally from one normal UI Prepare across
@@ -310,7 +341,7 @@ Generic authoring guidance is being corrected before fresh qualification.
   playable video. Previous partial recording remains historical, not relabelled.
 
 Private authenticated receipts, provider metadata and release intents belong in
-`~/.codex/private/loomai-autonomy-01076/`, not Git. Never include credentials,
+`<private-operator-path>`, not Git. Never include credentials,
 raw provider responses or private reasoning in this record.
 
 ## Latest Staging Qualification - 25 November

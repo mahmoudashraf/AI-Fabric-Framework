@@ -1,0 +1,11 @@
+# Local qualification only: retain the qualified OCR/evaluation base; replace actual built artifacts.
+ARG RUNTIME_BASE=ghcr.io/mahmoudashraf/ai-fabric-runtime@sha256:5e26674e8ca06aa34cfcc0fe53ff4aef824d881658093bc42b724df0e71ed1d8
+FROM ${RUNTIME_BASE}
+COPY runtime.jar /app/runtime.jar
+COPY connector.jar /app/connector.jar
+COPY connector-entrypoint.sh /app/connector-entrypoint.sh
+COPY runtime-entrypoint.sh /app/runtime-entrypoint.sh
+COPY entrypoint.sh /app/entrypoint.sh
+RUN chmod 755 /app/runtime-entrypoint.sh /app/connector-entrypoint.sh /app/entrypoint.sh
+ENV APP_BUILD_COMMIT=local-self-hosted-uncommitted
+LABEL loomai.qualification=local-working-tree

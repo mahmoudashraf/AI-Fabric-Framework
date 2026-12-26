@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly verified staging control backups
+
+[Timer]
+OnCalendar=*-*-* 00:35:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

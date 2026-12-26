@@ -63,12 +63,15 @@ External action-result images are denied by CSP unless their HTTPS origins are
 explicitly configured. The dealership demonstration currently requires:
 
 ```text
-PUBLIC_IMAGE_ORIGINS=https://external-vehicle-provider-simulator.46.224.145.148.sslip.io,https://m.atcdn.co.uk
+DEALERSHIP_DEMO_API_BASE_URL=https://dealer.demos.loomai.pro
+PUBLIC_IMAGE_ORIGINS=https://external-vehicle-provider-simulator.46.224.145.148.sslip.io,https://m.atcdn.co.uk,https://simulator.demos.loomai.pro
 ```
 
 This is a public origin allowlist, not a credential. Keep it aligned with the
 host-injected renderer allowlist; adding an origin to CSP alone does not make a
-provider response trusted.
+provider response trusted. The first origin is retained temporarily for
+earlier responses. New stock uses simulator.demos.loomai.pro. Check both
+Engage installations before retiring the old entry.
 
 Production resource:
 
@@ -93,7 +96,7 @@ domains.
 2. Set the redirect preference to `non-www` so `www.loomai.pro` resolves to the
    canonical apex domain.
 3. In Namecheap Advanced DNS, add `A` record `@` pointing to
-   `46.225.162.106`.
+   `192.0.2.25`.
 4. Add `CNAME` record `www` pointing to `loomai.pro`.
 5. Remove only conflicting parking, redirect, `A`, `AAAA`, or `CNAME` records
    for `@` and `www`. Leave `api`, `console`, `partners`, and

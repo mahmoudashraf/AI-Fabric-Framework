@@ -1,0 +1,31 @@
+services:
+  worker:
+    build:
+      context: ../coolify/deployment-host
+      dockerfile: lab/Dockerfile
+    image: ${WORKER_IMAGE:?immutable worker image required}
+    privileged: true
+    restart: unless-stopped
+    mem_limit: 1536m
+    cpus: 1.5
+    labels:
+      loomai.installation: ${LOOMAI_INSTALLATION_ID}
+      loomai.package: self-hosted
+    volumes:
+      - ${LOOMAI_PRIVATE_DIR}/host.json:/run/lab/host.json:ro
+      - worker-docker:/var/lib/docker
+      - worker-coolify:/data/coolify
+    networks: [control]
+    healthcheck:
+      test: [CMD-SHELL, "docker info >/dev/null && /usr/sbin/sshd -t"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+volumes:
+  worker-docker:
+    labels: {loomai.installation: "${LOOMAI_INSTALLATION_ID}"}
+  worker-coolify:
+    labels: {loomai.installation: "${LOOMAI_INSTALLATION_ID}"}

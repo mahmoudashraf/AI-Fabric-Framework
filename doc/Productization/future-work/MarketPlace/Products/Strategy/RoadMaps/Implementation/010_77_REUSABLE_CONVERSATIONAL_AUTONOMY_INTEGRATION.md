@@ -1,8 +1,10 @@
 # 010.77 Reusable Conversational Autonomy
 
-Status: source implemented, release qualification in progress, 25 November 2026. Owner requested autonomy for
-any AI product after the live Harbor public-chat probe found the authoring-only
-Runtime integration. No live rollout or quality improvement is established yet.
+Status, 25 November 2026: SDK0.8.72 published and deployed; staging/production
+Build with AI Autonomous and Quick edit regression passed. Harbor ordinary chat
+is active but **quality qualification is not closed**. See Hosted Outcome below.
+The owner requested autonomy for any AI product after the live Harbor public-chat
+probe found the authoring-only Runtime integration.
 
 Release target: **0.8.72**. Version 0.8.71 is officially published and its nine
 checked Central artifacts passed checksum verification, but rollout was held
@@ -75,9 +77,40 @@ are not rolled back or automatically replayed when a request is interrupted.
 - [x] Traced the public mode rejection and private-authoring permission boundary.
 - [x] Shared Framework integration and focused tests.
 - [x] Configuration controls, compiler and Runtime capability (source/local proof).
-- [ ] Complete regression and immutable release.
+- [x] Complete regression and immutable release.
 - [ ] Harbor live comparison and Build with AI regression.
-- [ ] Actual rollout evidence and customer guide.
+- [x] Actual rollout evidence and customer guide.
+
+### Hosted Outcome, 25 November 18:44 UTC
+
+SDK72 source636934bd passed framework45648988414 and publisher45659897069;
+official Central jars matched the real Runtime images. Main23ff368a5 passed
+all five exact CI gates and is deployed on both Console environments. Native
+assistant releases rel-example staging and rel-example production passed
+empty-Brain autonomous five-operation API import, Quick edit and related
+regression, retaining nine configured profiles. Temporary resources were cleaned
+up and own sessions logged out. No capacity, credential or storage change.
+
+Harbor retained its Brain/app/address and existing staging target, now running
+SDK72 rel-example with Autonomous explicitly saved, reviewed, published and
+applied. Release and all13 app readiness checks passed. This does not prove
+answer quality: the natural UI trial had catalogue/policy/arithmetic failures
+and invented a product ID for an enquiry. Confirmation was enforced; upstream404
+and unchanged service counters proved zero effects. Receipt/rejection/visitor
+denial checks were not reached in that trial. Do not mark the combined gate done.
+
+The conversation recorder skips early-terminated ordinary autonomy results, so
+approved returned references are not recorded/seeding later turns. A bounded
+Framework follow-up is awaiting owner review. It must preserve ownership, epoch,
+approved-evidence and consent checks and receive full cross-turn pipeline tests.
+Other quality findings require independent qualification, not a presumed cure.
+
+Production Console recording (90.87 seconds, mouse highlights) demonstrates
+actual autonomous API-document -> five saved draft capabilities. A separate
+71.8-second Harbor diagnostic clip preserves the unsuccessful customer trial.
+Videos exclude credentials and are not committed. See verification README for
+paths, exact live proofs, financial preservation and remaining acceptance gates.
+Everything below is earlier local/release history, not the current hosted state.
 
 ### Local Qualification
 

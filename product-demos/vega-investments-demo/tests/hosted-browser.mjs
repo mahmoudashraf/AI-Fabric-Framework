@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { chromium } from "playwright";
 
-const base = "https://vega-investments-demo.46.224.145.148.sslip.io";
+const base = "https://vega.demos.loomai.pro";
 if (!process.env.VEGA_ACCESS_CODE_FILE)
   throw new Error("Private access-code file required");
 const { accessCode } = JSON.parse(

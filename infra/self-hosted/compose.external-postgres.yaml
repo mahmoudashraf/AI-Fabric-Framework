@@ -1,0 +1,8 @@
+services:
+  api:
+    environment:
+      SPRING_FLYWAY_ENABLED: "false"
+      SPRING_CONFIG_IMPORT: configtree:/run/platform-auth/
+    volumes:
+      - ${LOOMAI_PRIVATE_DIR}/platform-root.pem:/run/platform-root.pem:ro
+      - ${LOOMAI_PRIVATE_DIR}/platform-password:/run/platform-auth/spring.datasource.password:ro

@@ -1,0 +1,58 @@
+[Unit]
+Description=ProdUS native Codex source reviewer
+Requires=produs-source-net.service
+After=produs-source-net.service
+PartOf=produs-source-net.service docker.service
+AssertPathExists=/run/produs-source-net/namespace
+AssertPathExists=/srv/produs-owner-review/current/root/app/app.jar
+
+[Service]
+User=prodsource
+Group=prodsource
+Type=exec
+RootDirectory=/srv/produs-owner-review/current/root
+WorkingDirectory=/app
+MountAPIVFS=yes
+NetworkNamespacePath=/run/produs-source-net/namespace
+LoadCredential=worker.properties:/etc/produs-native/worker.properties
+BindReadOnlyPaths=/root/produs-01082-prod-review/review-worker-key:/run/secrets/produs_review_openai_key
+BindReadOnlyPaths=/root/produs-01082-prod-review/private-github-grants:/run/produs-review-github
+ReadWritePaths=+/review/sessions
+Environment=PRODUS_MINIMAL_REVIEW_WORKER=true PRODUS_GITHUB_EGRESS_ONLY=true
+Environment=HOME=/review/sessions PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8
+ExecStartPre=/usr/bin/test -r /run/secrets/produs_review_openai_key
+ExecStartPre=/usr/bin/test -x /usr/bin/bwrap
+ExecStartPre=/usr/bin/test -x /usr/local/bin/codex
+ExecStartPre=/usr/bin/test -x /usr/bin/rg
+ExecStartPre=/usr/bin/getent hosts pilotdb
+ExecStartPre=/usr/bin/getent hosts ai-egress
+ExecStartPre=/usr/bin/getent hosts github-egress
+ExecStart=/opt/java/openjdk/bin/java -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -XX:TieredStopAtLevel=1 -Xms32m -Xmx150m -Xss512k \
+  -Dhttps.proxyHost=ai-egress -Dhttps.proxyPort=3144 -jar /app/app.jar \
+  --spring.config.location=classpath:/application.yml,file:%d/worker.properties
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectKernelLogs=yes
+ProtectProc=invisible
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+LimitCORE=0
+MemoryMax=680M
+MemorySwapMax=0
+CPUQuota=65%
+TasksMax=120
+# The JVM translates an orderly SIGTERM into exit code 143.
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=15
+KillMode=control-group
+[Install]
+WantedBy=multi-user.target

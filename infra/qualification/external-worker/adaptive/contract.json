@@ -1,0 +1,16 @@
+{
+  "purpose": "offline-qualification-only",
+  "activation": false,
+  "version": "cr01-fixtures.v1",
+  "profile": "adaptive.v1",
+  "authorizationVersion": 2,
+  "routes": [
+    "direct",
+    "chat"
+  ],
+  "outcomes": [
+    "reviewed-outcome.v1",
+    "review-settlement.v1"
+  ],
+  "corpusDigest": "sha256:85da9f9015b883cf1d7df46dccd62673bf68debe9c57524d0e32405d03a05425"
+}

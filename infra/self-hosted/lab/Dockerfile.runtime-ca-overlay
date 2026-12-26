@@ -1,0 +1,11 @@
+ARG RUNTIME_BASE
+FROM ${RUNTIME_BASE}
+ARG INSTALLATION_CA_SHA256
+COPY public-ca.crt /usr/local/share/ca-certificates/loomai-isolated-lab.crt
+RUN chmod 644 /usr/local/share/ca-certificates/loomai-isolated-lab.crt \
+    && update-ca-certificates \
+    && keytool -importcert -noprompt -alias loomai-isolated-lab \
+       -file /usr/local/share/ca-certificates/loomai-isolated-lab.crt \
+       -cacerts -storepass changeit
+LABEL loomai.qualification="isolated-lab-private-ca" \
+      loomai.installation-ca-sha256="${INSTALLATION_CA_SHA256}"

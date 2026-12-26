@@ -1,0 +1,6 @@
+{
+  "runtimeHealthCheckIntervalSeconds": 15,
+  "runtimeHealthCheckRetries": 12,
+  "connectorHealthCheckIntervalSeconds": 15,
+  "connectorHealthCheckRetries": 12
+}

@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "mode": "lab",
+  "dockerContext": "desktop-linux",
+  "project": "loomai-self-hosted",
+  "adminEmail": "owner@localhost.test",
+  "ownerEmail": "workspace-owner@localhost.test",
+  "workspaceName": "Local company",
+  "consoleUrl": "http://127.0.0.1:19881",
+  "apiUrl": "http://127.0.0.1:19888",
+  "publicDomainSuffix": "localhost",
+  "ports": {"coolify": 19800, "api": 19888, "console": 19881, "realtime": 19801, "terminal": 19802, "object": 19833, "vector": 19834},
+  "profiles": [],
+  "images": {
+    "backend": "REPLACE_WITH_IMMUTABLE_LOCAL_IMAGE_ID_OR_RELEASE_DIGEST",
+    "console": "REPLACE_WITH_IMMUTABLE_LOCAL_IMAGE_ID_OR_RELEASE_DIGEST",
+    "worker": "REPLACE_WITH_IMMUTABLE_CACHED_WORKER_IMAGE_ID"
+  }
+}

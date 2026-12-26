@@ -1,0 +1,6 @@
+**
+!infra/
+!infra/self-hosted/
+!infra/self-hosted/**
+**/*.private.*
+**/.state/**

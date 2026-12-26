@@ -3,7 +3,7 @@ import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { chromium } from "playwright";
 import { assertDocumentedFields } from "./sample-document-expectations.mjs";
 
-const base = "https://vega-investments-demo.46.224.145.148.sslip.io";
+const base = "https://vega.demos.loomai.pro";
 if (process.env.VEGA_LIVE_MATRIX !== "two-fresh-users-four-goals")
   throw new Error(
     "Explicit approval for four finite real-model goals required",

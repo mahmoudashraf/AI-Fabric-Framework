@@ -11,7 +11,7 @@ const approved = process.env.VEGA_SECURITY_TARGET_FILE
   ? JSON.parse(readFileSync(process.env.VEGA_SECURITY_TARGET_FILE, "utf8"))
   : { deploymentId: "dep-9258e18b", customerId: "cus-15cb6129", tenantId: "ten-f41887a8" };
 if (
-  base !== "https://vega-investments-demo.46.224.145.148.sslip.io" ||
+  base !== "https://vega.demos.loomai.pro" ||
   config.deploymentId !== approved.deploymentId ||
   config.customerId !== approved.customerId ||
   config.tenantId !== approved.tenantId

@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 2,
+  "platformDatabase": {
+    "mode": "external-postgres",
+    "operation": "initialize-empty",
+    "host": "postgres.example.org",
+    "port": 5432,
+    "database": "loomai_platform",
+    "appRole": "loomai_platform_app",
+    "passwordFile": "/run/loomai-private/platform.password",
+    "migrationRole": "loomai_migrator",
+    "migrationPasswordFile": "/run/loomai-private/migration.password",
+    "tls": {"mode": "verify-full", "caFile": "/run/loomai-private/ca.pem"}
+  },
+  "mode": "server",
+  "allowEmbeddedConnector": true,
+  "project": "loomai-company",
+  "adminEmail": "admin@example.org",
+  "ownerEmail": "owner@example.org",
+  "workspaceName": "Company",
+  "consoleUrl": "https://console.ai.example.org",
+  "apiUrl": "https://api.ai.example.org",
+  "publicDomainSuffix": "ai.example.org",
+  "engageUrl": "https://apps.ai.example.org",
+  "profiles": ["engage"],
+  "server": {
+    "address": "192.0.2.20",
+    "port": 22,
+    "user": "loomops",
+    "privateKeyFile": "/etc/loomai/deploy-key",
+    "hostKey": "ssh-ed25519 REPLACE_WITH_INDEPENDENTLY_VERIFIED_HOST_KEY"
+  }
+}

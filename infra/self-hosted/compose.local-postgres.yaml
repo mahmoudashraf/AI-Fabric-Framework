@@ -1,0 +1,29 @@
+services:
+  platform-postgres:
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+    labels:
+      loomai.installation: ${LOOMAI_INSTALLATION_ID:?installation identity required}
+      loomai.package: self-hosted
+    image: ${POSTGRES_IMAGE:?pinned image required}
+    mem_limit: 384m
+    env_file: ${LOOMAI_PRIVATE_DIR}/platform-database.env
+    volumes: [platform-db:/var/lib/postgresql/data]
+    networks: [platform]
+    healthcheck:
+      test: [CMD, pg_isready, -U, platform, -d, loomai]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  api:
+    environment:
+      PLATFORM_DB_HOST: platform-postgres
+      PLATFORM_DB_NAME: loomai
+      PLATFORM_DB_USERNAME: platform
+    depends_on:
+      platform-postgres: {condition: service_healthy}
+volumes:
+  platform-db:
+    labels: {loomai.installation: "${LOOMAI_INSTALLATION_ID}"}

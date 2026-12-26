@@ -1,0 +1,14 @@
+[Unit]
+Description=Verify and archive the two Stockholm staging databases
+After=docker.service network-online.target
+Requires=docker.service
+ConditionHost=cloud-server-00000001
+ConditionPathExists=/etc/loomai/staging-candidate/control-rds.active
+
+[Service]
+Type=oneshot
+WorkingDirectory=/etc/loomai/staging-candidate
+UMask=0077
+ExecStart=/usr/bin/python3 -IB control-1083/tools/staging-upload.py nightly
+TimeoutStartSec=15min
+NoNewPrivileges=true

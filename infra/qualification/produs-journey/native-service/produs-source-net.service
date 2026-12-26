@@ -1,0 +1,16 @@
+[Unit]
+Description=Verify the private ProdUS source worker network
+Requires=docker.service
+After=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RuntimeDirectory=produs-source-net
+RuntimeDirectoryMode=0700
+ExecStart=/usr/local/libexec/produs-source.network.sh
+RemainAfterExit=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes

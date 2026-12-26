@@ -1,0 +1,7 @@
+services:
+  api:
+    networks: [database-lab]
+networks:
+  database-lab:
+    external: true
+    name: ${DATABASE_LAB_NETWORK:?isolated database lab network required}

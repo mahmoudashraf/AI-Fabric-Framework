@@ -1,0 +1,164 @@
+x-common: &common
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: {max-size: 10m, max-file: "3"}
+  labels:
+    loomai.installation: ${LOOMAI_INSTALLATION_ID:?installation identity required}
+    loomai.package: self-hosted
+
+services:
+  coolify:
+    <<: *common
+    image: ${COOLIFY_IMAGE:?pinned image required}
+    mem_limit: 1280m
+    cpus: 1.5
+    working_dir: /var/www/html
+    env_file: ${LOOMAI_PRIVATE_DIR:?private directory required}/coolify.env
+    environment:
+      APP_ENV: production
+      DB_HOST: coolify-postgres
+      REDIS_HOST: coolify-redis
+      PHP_MEMORY_LIMIT: 256M
+      PHP_FPM_PM_MAX_CHILDREN: "5"
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${COOLIFY_PORT:?port required}:8080"
+      - "${BIND_ADDRESS:-127.0.0.1}:${REALTIME_PORT:?port required}:6001"
+      - "${BIND_ADDRESS:-127.0.0.1}:${TERMINAL_PORT:?port required}:6002"
+    volumes:
+      - ${LOOMAI_PRIVATE_DIR}/coolify.env:/var/www/html/.env:ro
+      - coolify-storage:/var/www/html/storage/app
+    networks:
+      control:
+        aliases: [coolify-realtime]
+    depends_on:
+      coolify-postgres: {condition: service_healthy}
+      coolify-redis: {condition: service_healthy}
+    healthcheck:
+      test: [CMD-SHELL, "curl -fsS http://127.0.0.1:8080/api/health && curl -fsS http://127.0.0.1:6001/up"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+  coolify-postgres:
+    <<: *common
+    image: ${COOLIFY_POSTGRES_IMAGE:?pinned image required}
+    mem_limit: 384m
+    env_file: ${LOOMAI_PRIVATE_DIR}/coolify-database.env
+    volumes: [coolify-db:/var/lib/postgresql/data]
+    networks: [control]
+    healthcheck:
+      test: [CMD, pg_isready, -U, coolify, -d, coolify]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  coolify-redis:
+    <<: *common
+    image: ${REDIS_IMAGE:?pinned image required}
+    mem_limit: 128m
+    env_file: ${LOOMAI_PRIVATE_DIR}/redis.env
+    command: [sh, -c, 'exec redis-server --save 20 1 --loglevel warning --requirepass "$$REDIS_PASSWORD"']
+    volumes: [coolify-redis:/data]
+    networks: [control]
+    healthcheck:
+      test: [CMD-SHELL, 'redis-cli -a "$$REDIS_PASSWORD" --no-auth-warning -e ping']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  api:
+    <<: *common
+    image: ${BACKEND_IMAGE:?immutable backend image required}
+    mem_limit: 1536m
+    cpus: 1.5
+    env_file: ${LOOMAI_PRIVATE_DIR}/backend.env
+    environment:
+      JAVA_OPTS: -Xms128m -Xmx900m -XX:+UseSerialGC
+      PORT: "8088"
+    ports: ["${BIND_ADDRESS:-127.0.0.1}:${API_PORT:?port required}:8088"]
+    volumes:
+      - ${LOOMAI_PRIVATE_DIR}/documents:/var/lib/loomai/documents
+    networks: [edge, platform, control, objects, vectors]
+    healthcheck:
+      test: [CMD-SHELL, "curl -fsS http://127.0.0.1:8088/actuator/health/readiness >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+  console:
+    <<: *common
+    image: ${CONSOLE_IMAGE:?immutable Console image required}
+    mem_limit: 256m
+    env_file: ${LOOMAI_PRIVATE_DIR}/console.env
+    ports: ["${BIND_ADDRESS:-127.0.0.1}:${CONSOLE_PORT:?port required}:3000"]
+    networks: [edge]
+    healthcheck:
+      test: [CMD-SHELL, "curl -fsS http://127.0.0.1:3000/health >/dev/null"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+  engage:
+    <<: *common
+    profiles: [engage]
+    image: ${ENGAGE_IMAGE:?immutable Engage image required when profile selected}
+    mem_limit: 192m
+    env_file: ${LOOMAI_PRIVATE_DIR}/engage.env
+    ports: ["${BIND_ADDRESS:-127.0.0.1}:${ENGAGE_PORT:?port required}:8080"]
+    networks: [edge]
+    healthcheck:
+      test: [CMD-SHELL, "curl -fsS http://127.0.0.1:8080/health >/dev/null"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+  object:
+    <<: *common
+    profiles: [object]
+    image: ${OBJECT_IMAGE:?pinned image required}
+    mem_limit: 512m
+    command: [server, -dir=/data, -ip=object, -ip.bind=0.0.0.0, -s3, -s3.config=/etc/seaweedfs/s3.json, -master.volumeSizeLimitMB=1024, -volume.max=10]
+    volumes:
+      - object-data:/data
+      - ${LOOMAI_PRIVATE_DIR}/s3.json:/etc/seaweedfs/s3.json:ro
+    ports: ["${BIND_ADDRESS:-127.0.0.1}:${OBJECT_PORT:?port required}:8333"]
+    networks: [objects]
+    healthcheck:
+      test: [CMD-SHELL, "wget -q -O /dev/null http://127.0.0.1:9333/cluster/status"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+  vector:
+    <<: *common
+    profiles: [vector]
+    image: ${VECTOR_IMAGE:?pinned image required}
+    mem_limit: 512m
+    env_file: ${LOOMAI_PRIVATE_DIR}/vector.env
+    volumes: [vector-data:/qdrant/storage]
+    ports: ["${BIND_ADDRESS:-127.0.0.1}:${VECTOR_PORT:?port required}:6333"]
+    networks: [vectors]
+
+networks:
+  edge:
+    labels: {loomai.installation: "${LOOMAI_INSTALLATION_ID}"}
+  control:
+    labels: {loomai.installation: "${LOOMAI_INSTALLATION_ID}"}
+  platform:
+    internal: true
+    labels: {loomai.installation: "${LOOMAI_INSTALLATION_ID}"}
+  objects:
+    internal: true
+    labels: {loomai.installation: "${LOOMAI_INSTALLATION_ID}"}
+  vectors:
+    internal: true
+    labels: {loomai.installation: "${LOOMAI_INSTALLATION_ID}"}
+volumes:
+  coolify-storage:
+    labels: {loomai.installation: "${LOOMAI_INSTALLATION_ID}"}
+  coolify-db:
+    labels: {loomai.installation: "${LOOMAI_INSTALLATION_ID}"}
+  coolify-redis:
+    labels: {loomai.installation: "${LOOMAI_INSTALLATION_ID}"}
+  object-data:
+    labels: {loomai.installation: "${LOOMAI_INSTALLATION_ID}"}
+  vector-data:
+    labels: {loomai.installation: "${LOOMAI_INSTALLATION_ID}"}

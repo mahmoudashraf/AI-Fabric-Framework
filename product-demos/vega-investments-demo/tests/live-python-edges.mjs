@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 
 if(process.env.VEGA_LIVE_QUALIFICATION!=="approved-finite-dual-agent")throw Error("Finite qualification required");
-const base="https://vega-investments-demo.46.224.145.148.sslip.io";
+const base="https://vega.demos.loomai.pro";
 const {accessCode}=JSON.parse(readFileSync(process.env.VEGA_ACCESS_CODE_FILE));
 const admitted=await fetch(base+"/api/session",{method:"POST",headers:{Origin:base,"Content-Type":"application/json"},body:JSON.stringify({code:accessCode})});
 assert.equal(admitted.status,200);let state=await admitted.json();

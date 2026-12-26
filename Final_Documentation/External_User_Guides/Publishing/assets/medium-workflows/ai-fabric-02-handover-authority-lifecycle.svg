@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900" role="img" aria-labelledby="title desc">
+<title id="title">One conversation. One authorized responder.</title><desc id="desc">The successful AI-to-human-to-AI path changes authority through explicit framework commands.</desc>
+<defs><marker id="arrow-blue" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M1 1 L11 6 L1 11 Z" fill="#2457db"/></marker><marker id="arrow-teal" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M1 1 L11 6 L1 11 Z" fill="#087f79"/></marker><marker id="arrow-amber" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M1 1 L11 6 L1 11 Z" fill="#a96316"/></marker><marker id="arrow-rose" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M1 1 L11 6 L1 11 Z" fill="#b13d54"/></marker><marker id="arrow-purple" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M1 1 L11 6 L1 11 Z" fill="#77519b"/></marker><marker id="arrow-neutral" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M1 1 L11 6 L1 11 Z" fill="#596a79"/></marker>
+<style>
+text {font-family:Arial,Helvetica,sans-serif;letter-spacing:0}
+.kicker {font-size:17px;font-weight:700;fill:#087f79}
+.title {font-size:45px;font-weight:700;fill:#13263a}
+.subtitle {font-size:23px;fill:#506171}
+.node-title {font-size:26px;font-weight:700;fill:#13263a}
+.body {font-size:22px;fill:#506171}
+.panel-title {font-size:18px;font-weight:700;fill:#13263a}
+.tag {font-size:15px;font-weight:700;fill:#506171}
+.note {font-size:20px;fill:#506171}
+.command {font-size:18px;font-family:Consolas,monospace;fill:#506171}
+.footer {font-size:17px;fill:#506171}
+</style></defs>
+<rect width="1440" height="900" fill="#ffffff"/>
+<text x="64" y="48" class="kicker" text-anchor="start"><tspan x="64" dy="0">AI FABRIC / CONVERSATION HANDOVER</tspan></text><text x="64" y="108" class="title" text-anchor="start"><tspan x="64" dy="0">One conversation. One authorized responder.</tspan></text><text x="64" y="153" class="subtitle" text-anchor="start"><tspan x="64" dy="0">The successful AI-to-human-to-AI path changes authority through explicit framework commands.</tspan></text>
+<path d="M64 180 H1376" stroke="#cfd9e2"/>
+<g data-node="AI_ACTIVE"><rect x="64" y="276" width="400" height="144" rx="6" fill="#eff4ff" stroke="#cfd9e2" stroke-width="1.5"/><rect x="64" y="276" width="4" height="144" rx="2" fill="#2457db"/><text x="86" y="314" class="node-title" text-anchor="start"><tspan x="86" dy="0">AI_ACTIVE</tspan></text><text x="86" y="354" class="body" text-anchor="start"><tspan x="86" dy="0">AI may answer</tspan><tspan x="86" dy="28">1. Normal conversation</tspan></text> </g>
+<g data-node="HUMAN_PENDING"><rect x="520" y="276" width="400" height="144" rx="6" fill="#fff6e9" stroke="#cfd9e2" stroke-width="1.5"/><rect x="520" y="276" width="4" height="144" rx="2" fill="#a96316"/><text x="542" y="314" class="node-title" text-anchor="start"><tspan x="542" dy="0">HUMAN_PENDING</tspan></text><text x="542" y="354" class="body" text-anchor="start"><tspan x="542" dy="0">Waiting for an operator</tspan><tspan x="542" dy="28">2. AI responses paused</tspan></text> </g>
+<g data-node="HUMAN_ACTIVE"><rect x="976" y="276" width="400" height="144" rx="6" fill="#fff6e9" stroke="#cfd9e2" stroke-width="1.5"/><rect x="976" y="276" width="4" height="144" rx="2" fill="#a96316"/><text x="998" y="314" class="node-title" text-anchor="start"><tspan x="998" dy="0">HUMAN_ACTIVE</tspan></text><text x="998" y="354" class="body" text-anchor="start"><tspan x="998" dy="0">Operator owns replies</tspan><tspan x="998" dy="28">3. Human conversation</tspan></text> </g>
+<g data-node="AI_RESUME_PENDING"><rect x="976" y="584" width="400" height="144" rx="6" fill="#f5f1fa" stroke="#cfd9e2" stroke-width="1.5"/><rect x="976" y="584" width="4" height="144" rx="2" fill="#77519b"/><text x="998" y="622" class="node-title" text-anchor="start"><tspan x="998" dy="0">AI_RESUME_PENDING</tspan></text><text x="998" y="662" class="body" text-anchor="start"><tspan x="998" dy="0">Explicit return requested</tspan><tspan x="998" dy="28">4. AI still paused</tspan></text> </g>
+<g data-node="AI_ACTIVE"><rect x="520" y="584" width="400" height="144" rx="6" fill="#eef9f6" stroke="#cfd9e2" stroke-width="1.5"/><rect x="520" y="584" width="4" height="144" rx="2" fill="#087f79"/><text x="542" y="622" class="node-title" text-anchor="start"><tspan x="542" dy="0">AI_ACTIVE</tspan></text><text x="542" y="662" class="body" text-anchor="start"><tspan x="542" dy="0">AI authority restored</tspan><tspan x="542" dy="28">5. Same ordered conversation</tspan></text> </g>
+<path d="M 474 348 L 510 348" fill="none" stroke="#a96316" stroke-width="2.5" stroke-linejoin="round"  marker-end="url(#arrow-amber)"/>
+<path d="M 930 348 L 966 348" fill="none" stroke="#a96316" stroke-width="2.5" stroke-linejoin="round"  marker-end="url(#arrow-amber)"/>
+<text x="492" y="248" class="command" text-anchor="middle"><tspan x="492" dy="0">REQUEST_HUMAN</tspan></text>
+<text x="948" y="248" class="command" text-anchor="middle"><tspan x="948" dy="0">CLAIM_HUMAN</tspan></text>
+<path d="M 1384 348 L 1406 348 L 1406 656 L 1384 656" fill="none" stroke="#77519b" stroke-width="2.5" stroke-linejoin="round"  marker-end="url(#arrow-purple)"/>
+<text x="1176" y="505" class="command" text-anchor="middle"><tspan x="1176" dy="0">REQUEST_AI_RESUME</tspan></text>
+<path d="M 966 656 L 930 656" fill="none" stroke="#087f79" stroke-width="2.5" stroke-linejoin="round"  marker-end="url(#arrow-teal)"/>
+<text x="948" y="556" class="command" text-anchor="middle"><tspan x="948" dy="0">COMPLETE_AI_RESUME</tspan></text>
+<text x="64" y="523" class="panel-title" text-anchor="start"><tspan x="64" dy="0">Every transition checks:</tspan></text>
+<text x="64" y="564" class="body" text-anchor="start"><tspan x="64" dy="0">Trusted scope and actor</tspan><tspan x="64" dy="28">Expected state version</tspan><tspan x="64" dy="28">Idempotency key</tspan></text>
+<text x="64" y="797" class="note" text-anchor="start"><tspan x="64" dy="0">The happy path is shown. Failed admission never advances the authority state.</tspan></text>
+<path d="M64 832 H1376" stroke="#cfd9e2"/>
+<text x="64" y="866" class="footer" text-anchor="start"><tspan x="64" dy="0">Framework-only Spring Boot demo. Application owns identity, intake, UI and operator dispatch.</tspan></text>
+<text x="1376" y="866" class="footer" text-anchor="end"><tspan x="1376" dy="0">LOOM AI LABS</tspan></text>
+</svg>

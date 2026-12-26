@@ -42,6 +42,7 @@
     <h1>One application. Two AI experiences.</h1>
     <p>Independent LoomAI concept demonstration. Not affiliated with or endorsed by Vega or any investment firm. Fictional records only.</p>
     <div role="tablist" aria-label="Choose a recording">
+      <button type="button" role="tab" id="python-wide-tab" data-video="python-wide">Widescreen Python walkthrough</button>
       <button type="button" role="tab" id="python-tab" data-video="python">Python AI experience</button>
       <button type="button" role="tab" id="journey-tab" data-video="journey">Earlier staging journey</button>
       <button type="button" role="tab" id="brain-tab" data-video="brain">Earlier Smart Brain tour</button>
@@ -67,7 +68,7 @@
     const format = seconds => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, "0")}`;
     function load(id) {
       const recording = recordings.find(item => item.id === id) || recordings[0];
-      document.body.classList.toggle("landscape", recording.id === "brain");
+      document.body.classList.toggle("landscape", recording.width > recording.height);
       video.pause(); video.src = recording.file; video.poster = recording.poster;
       video.style.aspectRatio = `${recording.width}/${recording.height}`;
       video.setAttribute("aria-label", recording.title);

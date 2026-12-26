@@ -1,0 +1,7 @@
+# Local qualification only. The cached shell supplies unchanged Express dependencies.
+FROM ghcr.io/mahmoudashraf/loomai-standalone-ai-workspace@sha256:59a9cf1626fc00b7ade93d4c14fbbedf6814ce8e0f0a1d5fa17735872bf85774
+COPY --chown=node:node workspace-apps/standalone-ai-workspace/dist/ /app/dist/
+COPY --chown=node:node workspace-apps/standalone-ai-workspace/server.mjs /app/server.mjs
+USER node
+EXPOSE 8080
+CMD ["node", "/app/server.mjs"]

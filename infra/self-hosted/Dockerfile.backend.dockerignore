@@ -1,0 +1,9 @@
+**
+!Platfrom/
+!Platfrom/backend/
+!Platfrom/backend/target/
+!Platfrom/backend/target/ai-enablement-platform-backend-release.jar
+!Platfrom/backend/target/customer-hosted-assets/
+!Platfrom/backend/target/customer-hosted-assets/**
+!Platfrom/backend/target/ai-workspace-assets/
+!Platfrom/backend/target/ai-workspace-assets/**

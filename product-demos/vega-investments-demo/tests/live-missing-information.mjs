@@ -5,7 +5,7 @@ import { missingInformationCases } from "./missing-information-cases.mjs";
 
 if (process.env.VEGA_MISSING_LIVE !== "approved-staging-finite-goals")
   throw new Error("Explicit finite real-model qualification required");
-const base = "https://vega-investments-demo.46.224.145.148.sslip.io";
+const base = "https://vega.demos.loomai.pro";
 const { accessCode } = JSON.parse(
   readFileSync(process.env.VEGA_ACCESS_CODE_FILE, "utf8"),
 );

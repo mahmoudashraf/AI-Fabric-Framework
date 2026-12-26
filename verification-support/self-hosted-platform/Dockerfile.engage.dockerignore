@@ -1,0 +1,6 @@
+**
+!workspace-apps/
+!workspace-apps/standalone-ai-workspace/
+!workspace-apps/standalone-ai-workspace/dist/
+!workspace-apps/standalone-ai-workspace/dist/**
+!workspace-apps/standalone-ai-workspace/server.mjs

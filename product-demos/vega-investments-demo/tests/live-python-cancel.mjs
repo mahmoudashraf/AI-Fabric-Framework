@@ -3,7 +3,7 @@ import { readFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { chromium } from "playwright";
 
 if(process.env.VEGA_LIVE_QUALIFICATION!=="approved-finite-dual-agent")throw Error("Finite live qualification required");
-const base="https://vega-investments-demo.46.224.145.148.sslip.io";
+const base="https://vega.demos.loomai.pro";
 const {accessCode}=JSON.parse(readFileSync(process.env.VEGA_ACCESS_CODE_FILE));
 const root="verification/python-live-cancel";mkdirSync(root,{recursive:true});
 const browser=await chromium.launch(),context=await browser.newContext({viewport:{width:1280,height:1000}});

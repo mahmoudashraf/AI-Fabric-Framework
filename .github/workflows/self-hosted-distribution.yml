@@ -1,0 +1,120 @@
+name: Self-hosted distribution candidate
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Product version (x.y.z)
+        required: true
+      upgrade_from:
+        description: Comma-separated qualified previous product versions (blank for first release)
+      runtime:
+        description: Approved runtime registry image pinned by sha256
+        required: true
+      installer:
+        description: Existing trusted installer image pinned by sha256 (blank for new installation line)
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: self-hosted-distribution
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: self-hosted-distribution
+    env:
+      VERSION: ${{ inputs.version }}
+      PREVIOUS: ${{ inputs.upgrade_from }}
+      RUNTIME: ${{ inputs.runtime }}
+      INSTALLER: ${{ inputs.installer }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check operator inputs and installation contracts
+        run: |
+          node --test infra/self-hosted/test/*.test.mjs
+          sh -n infra/self-hosted/loomai
+          python3 -IB -m unittest discover -s infra/self-hosted/test -p 'test_*.py'
+          bash -n infra/coolify/deployment-host/prepare-host.sh
+          python3 -B -m unittest discover -s infra/coolify/deployment-host
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$RUNTIME" =~ ^ghcr.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]
+          docker pull "$RUNTIME"
+          if [[ -z "$INSTALLER" ]]; then
+            test -z "$PREVIOUS"
+            docker build -f infra/self-hosted/Dockerfile.installer -t distribution-installer .
+          else
+            [[ "$INSTALLER" =~ ^ghcr.io/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]
+            docker pull "$INSTALLER"
+          fi
+      - name: Build customer-facing applications from this revision
+        run: |
+          npm ci --prefix max-mode-widget
+          npm run build:embedded --prefix max-mode-widget
+          for pack in dealership-experience generic-workspace-experience support-experience; do
+            npm ci --prefix "experience-packs/$pack"
+            npm run build --prefix "experience-packs/$pack"
+          done
+          npm ci --prefix Platfrom/ui
+          npm run build --prefix Platfrom/ui
+          mvn -B -ntp -f Platfrom/backend/pom.xml -Dtest='SelfHosted*Test' package
+          node Platfrom/backend/scripts/build-ai-workspace-assets.mjs --output Platfrom/backend/target/customer-hosted-assets
+          docker build -f infra/self-hosted/Dockerfile.console -t distribution-console .
+          docker build -f infra/self-hosted/Dockerfile.backend -t distribution-backend .
+          docker build -f workspace-apps/standalone-ai-workspace/Dockerfile -t distribution-engage .
+      - name: Assemble release inputs
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs'
+          const e=process.env
+          const config={version:e.VERSION,namespace:'ghcr.io/'+e.GITHUB_REPOSITORY_OWNER.toLowerCase()+'/loomai-self-hosted',
+            upgradeFrom:e.PREVIOUS.split(',').map(s=>s.trim()).filter(Boolean),commit:e.GITHUB_SHA,
+            build:'github-'+e.GITHUB_RUN_ID+'-'+e.GITHUB_RUN_ATTEMPT,
+            inputs:{backend:'distribution-backend',console:'distribution-console',engage:'distribution-engage',
+            runtime:e.RUNTIME,installer:e.INSTALLER||'distribution-installer'}}
+          fs.writeFileSync('release-input.json',JSON.stringify(config))
+          NODE
+      - name: Generate software inventories
+        run: |
+          mkdir -p signed/inventory
+          for image in backend console engage installer runtime; do
+            ref=$(jq -r --arg image "$image" '.inputs[$image]' release-input.json)
+            docker save "$ref" -o "$RUNNER_TEMP/image.tar"
+            docker run --rm --network none -v "$RUNNER_TEMP/image.tar:/input.tar:ro" anchore/syft:v1.20.0 docker-archive:/input.tar -o spdx-json > "signed/inventory/$image.spdx.json"
+            rm "$RUNNER_TEMP/image.tar"
+          done
+      - name: Publish images and sign the immutable candidate
+        env:
+          SIGNING_KEY: ${{ secrets.LOOMAI_RELEASE_ED25519_PEM }}
+        run: |
+          umask 077
+          test -n "$SIGNING_KEY"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          unset SIGNING_KEY
+          node infra/self-hosted/publish.mjs release-input.json signed "$key"
+          cp infra/self-hosted/loomai signed/
+          cp infra/self-hosted/connector.py signed/
+          mkdir signed/worker
+          cp infra/coolify/deployment-host/{prepare-host.sh,host_baseline.py} signed/worker/
+          cd signed
+          sha256sum *.json *.sig trusted.pem loomai connector.py worker/* inventory/*.json > SHA256SUMS
+          openssl pkeyutl -sign -inkey "$key" -rawin -in SHA256SUMS -out SHA256SUMS.signature
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loomai-self-hosted-${{ inputs.version }}
+          path: signed/
+          if-no-files-found: error

@@ -2,8 +2,9 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { brainDraft, actions } from "../brain/configuration.mjs";
 
-const name = "Vega Investments";
 const args = new Set(process.argv.slice(2));
+const useConversationTeam = args.has("--conversation-team");
+const name = useConversationTeam ? "Vega Investments - staging team" : "Vega Investments";
 if (args.has("--plan")) {
   console.log(
     JSON.stringify(
@@ -11,6 +12,7 @@ if (args.has("--plan")) {
         name,
         environment: "staging",
         behavior: "CONVERSATIONAL",
+        conversationTeam: useConversationTeam,
         aiExecution:
           "Configured Smart Brain canonical conversation messages with conversational autonomy",
         capabilities: actions.map(({ name, accessMode, requiredScopes }) => ({
@@ -30,7 +32,9 @@ if (args.has("--plan")) {
         ],
         requiredEnvironment: [
           "VEGA_STAGING_PLATFORM_URL",
-          "PLATFORM_API_KEY or VEGA_PLATFORM_SESSION_FILE",
+          ...(useConversationTeam
+            ? ["VEGA_PLATFORM_SESSION_FILE", "VEGA_TARGET_PROFILE_ID=dtp-onehome-staging"]
+            : ["PLATFORM_API_KEY or VEGA_PLATFORM_SESSION_FILE"]),
           "VEGA_CUSTOMER_ID",
           "VEGA_TEMPLATE_ID",
           "VEGA_UPSTREAM_URL",
@@ -99,7 +103,18 @@ if (
   );
 const root = resolve("data/staging");
 mkdirSync(root, { recursive: true, mode: 0o700 });
-const stateFile = resolve(root, "deployment.private.json");
+if (useConversationTeam && (base.origin !== "https://staging-api.loomai.pro" ||
+    process.env.VEGA_TARGET_PROFILE_ID !== "dtp-onehome-staging" || !staffSession || process.env.PLATFORM_API_KEY)) {
+  throw new Error("The team pilot requires the one.com staging session and destination.");
+}
+if (useConversationTeam) {
+  const upstream = new URL(process.env.VEGA_UPSTREAM_URL);
+  if (upstream.protocol !== "https:" || upstream.username || upstream.password ||
+      upstream.origin === base.origin || !upstream.hostname.endsWith(".staging-apps.loomai.pro")) {
+    throw new Error("Use an isolated Vega receiver under staging-apps.loomai.pro.");
+  }
+}
+const stateFile = resolve(root, useConversationTeam ? "team-deployment.private.json" : "deployment.private.json");
 let state = existsSync(stateFile)
   ? JSON.parse(readFileSync(stateFile, "utf8"))
   : {};
@@ -146,6 +161,9 @@ if (matches.length > 1)
     "Multiple matching deployments require explicit operator reconciliation.",
   );
 let deployment = matches[0];
+if (useConversationTeam && deployment && !state.deploymentId) {
+  throw new Error("A team pilot already exists. Review its owner and use Console to resume it.");
+}
 if (state.deploymentId && deployment?.id !== state.deploymentId)
   throw new Error("The saved deployment and live inventory disagree.");
 if (
@@ -185,6 +203,7 @@ if (!state.versionId) {
   if (!draft.id || draft.deploymentId !== id)
     throw new Error("The draft does not belong to the expected Brain.");
   const config = brainDraft({
+    useConversationTeam,
     existing: draft,
     upstreamUrl: process.env.VEGA_UPSTREAM_URL,
     deploymentId: id,
@@ -247,6 +266,8 @@ if (args.has("--apply")) {
   const artifact = compatible.find(
     (a) => a.id === process.env.VEGA_SOURCE_ARTIFACT_ID,
   );
+  if (useConversationTeam && !artifact?.capabilityManifest?.capabilities?.includes("conversation-delegation-v1"))
+    throw new Error("The selected runtime does not support the published conversation team.");
   if (
     !artifact?.capabilityManifest?.capabilities?.includes(
       "conversational-autonomy-v1",

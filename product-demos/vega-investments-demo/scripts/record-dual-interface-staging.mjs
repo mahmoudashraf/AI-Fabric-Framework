@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { chromium } from "playwright";
 import { assertDocumentedFields } from "../tests/sample-document-expectations.mjs";
 
-const base = "https://vega-investments-demo.46.224.145.148.sslip.io";
+const base = "https://vega.demos.loomai.pro";
 if (process.env.VEGA_RECORD_LIVE !== "approved-staging-two-goals")
   throw new Error(
     "Explicitly acknowledge two real staging goals. This script never retries inference automatically.",

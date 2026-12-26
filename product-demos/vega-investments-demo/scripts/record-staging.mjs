@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { chromium } from "playwright";
 
-const base = "https://vega-investments-demo.46.224.145.148.sslip.io";
+const base = "https://vega.demos.loomai.pro";
 if (process.env.VEGA_RECORD_LIVE !== "approved-staging-three-goals")
   throw new Error("Explicitly acknowledge three real staging AI goals. No automatic retries.");
 if (!process.env.VEGA_ACCESS_CODE_FILE)

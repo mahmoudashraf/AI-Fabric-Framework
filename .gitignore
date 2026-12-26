@@ -23,6 +23,21 @@ Thumbs.db
 .env
 .env.local
 .env.*.local
+# Private installation state, access files and authenticated browser sessions.
+*.private.json
+*.private.env
+*.private.log
+*.private.md
+.private/
+.env.private
+**/first-admin.private.json
+**/deploy-key
+**/worker-key
+**/qualification-signing.pem
+**/playwright/.auth/
+**/storageState.json
+**/storage-state.json
+**/auth-material.private.*
 customer-proposals/.private/
 customer-proposals/supabase/.temp/
 dev.env
@@ -114,6 +129,41 @@ node_modules/
 dist/
 build/
 out/
+*.tsbuildinfo
+.vite/
+vite-cache/
+
+# Local artifact output and independent review/prototype checkouts.
+# Product sites and reusable source belong in their normal project directories.
+/output/
+/sites/
+
+# Generated verification media, not the scripts, fixtures or written records.
+# Do not ignore verification-support/ itself: it contains runnable test services.
+/verification-support/**/*.png
+/verification-support/**/*.jpg
+/verification-support/**/*.jpeg
+/verification-support/**/*.mp4
+/verification-support/**/*.webm
+/verification-support/**/*.mov
+# Media used by runnable verification fixtures is source, not a screenshot.
+!/verification-support/**/src/main/resources/**/*.png
+!/verification-support/**/src/main/resources/**/*.jpg
+!/verification-support/**/src/main/resources/**/*.jpeg
+
+# Local video recordings, thumbnails and recording evidence; keep guides/scripts.
+/Final_Documentation/Demo_Videos/**/*.mp4
+/Final_Documentation/Demo_Videos/**/*.webm
+/Final_Documentation/Demo_Videos/**/*.mov
+/Final_Documentation/Demo_Videos/**/*.m4v
+/Final_Documentation/Demo_Videos/**/*.png
+/Final_Documentation/Demo_Videos/**/*.jpg
+/Final_Documentation/Demo_Videos/**/*.jpeg
+/Final_Documentation/Demo_Videos/*-evidence/
+/Final_Documentation/Demo_Videos/finals/
+
+# Generated bundles exported from the customer-console UI preview.
+/doc/Productization/future-work/MarketPlace/Products/Strategy/RoadMaps/Implementation/designs/010_45_customer_console/phase-*/
 
 # Test coverage
 coverage/
@@ -137,3 +187,13 @@ product-services/shopify-bridge-service/.shopify/
 product-services/shopify-bridge-service/deploy/shopify/.env.shopify
 # Generated from the shared widget presentation entry during Console builds.
 Platfrom/ui/public/engage-preview.iife.js
+
+# Machine-specific handoffs, session material, and private assessment outputs
+**/*_PRIVATE.md
+**/*.private.*
+**/.auth/
+**/*.tfstate.backup
+/Final_Documentation/Interview_Preparation/
+/Final_Documentation/Security_Reviews/
+/verification-support/security-risk-review/
+/verification-support/staging-resource-audit/

@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "hostName": "loomai-production-worker-02",
+  "user": "loomops",
+  "sshPort": 22,
+  "sshAllowedCidrs": ["192.0.2.10/32", "10.44.0.3/32"],
+  "authorizedKeys": ["REPLACE_WITH_OPERATOR_AND_COOLIFY_PUBLIC_KEYS"],
+  "dockerVersion": "REPLACE_WITH_REVIEWED_PRODUCTION_VERSION",
+  "dockerAddressPool": "172.30.0.0/16",
+  "dockerSubnetSize": 24
+}
