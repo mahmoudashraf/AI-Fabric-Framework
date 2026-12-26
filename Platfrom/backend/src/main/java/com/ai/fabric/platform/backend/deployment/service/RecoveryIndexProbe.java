@@ -22,6 +22,37 @@ final class RecoveryIndexProbe {
     private static final String PROBE = "weaviate_ready_api";
     private RecoveryIndexProbe() {}
 
+    // The only provider failure safe to retry here is the mount gate, before
+    // secrets are installed or a start is issued. Unknown or later effects stop.
+    static void requireMountFailure(DeploymentReleaseEntity release, DeploymentVerificationRunEntity run, JsonNode details) {
+        require("FAILED".equals(release.getStatus()) && "FAILED".equals(release.getProvisioningStatus())
+            && "SKIPPED".equals(release.getVerificationStatus()) && "apply_failed".equals(release.getCurrentStepKey())
+            && release.getCreatedAt()!=null && release.getCreatedAt().equals(release.getAppliedAt())
+            && release.getProviderResourceHandleId()==null
+            && run!=null && "PRE_APPLY".equals(run.getVerificationType()) && "PASSED".equals(run.getStatus())
+            && run.getCompletedAt()!=null && run.getId().equals(release.getVerificationRunId())
+            && release.getId().equals(run.getReleaseId()) && release.getDeploymentId().equals(run.getDeploymentId())
+            && release.getDeploymentVersionId().equals(run.getDeploymentVersionId())
+            && !details.has("mountRecheck") && !details.has("postProvisionResume"));
+        var steps=details.at("/progress/steps");
+        var expected=java.util.List.of("queue_release","preflight_verification","prepare_apply","coolify_preflight",
+            "prepare_desk_target_binding","ensure_deployment_execution_secrets","resolve_coolify_source",
+            "resolve_coolify_customer_scope","reconcile_coolify_runtime_application",
+            "record_coolify_runtime_handle_provisional","reconcile_coolify_document_source_storage",
+            "verify_document_publication","apply_failed");
+        require(steps.isArray() && steps.size()==expected.size());
+        for (int i=0;i<expected.size();i++) {
+            var key=expected.get(i);
+            String status=switch (key) {
+                case "queue_release" -> "QUEUED";
+                case "prepare_apply" -> "RUNNING";
+                case "verify_document_publication","apply_failed" -> "FAILED";
+                default -> "COMPLETED";
+            };
+            require(key.equals(steps.get(i).path("key").textValue()) && status.equals(steps.get(i).path("status").textValue()));
+        }
+    }
+
     static void requireBlocked(DeploymentReleaseEntity release, DeploymentVerificationRunEntity run, JsonNode checks) {
         require("PRE_APPLY_BLOCKED".equals(release.getStatus()) && "BLOCKED".equals(release.getProvisioningStatus())
             && "preflight_verification".equals(release.getCurrentStepKey()) && "FAILED".equals(release.getVerificationStatus())
@@ -79,11 +110,12 @@ final class RecoveryIndexProbe {
             require("FLEET_PRE_APPLY".equals(receipt.path("phase").textValue()) && !receipt.has("blockedRun")
                 && time<=release.getCreatedAt().getEpochSecond());
         } else {
+            boolean mount="FAILED".equals(release.getStatus());
             require("FLEET_RECHECK".equals(receipt.path("phase").textValue())
                 && release.getVerificationRunId().equals(receipt.path("blockedRun").textValue())
                 && time>=release.getCreatedAt().getEpochSecond()
-                && ("PRE_APPLY_BLOCKED".equals(release.getStatus()) || "PRE_APPLY_VERIFYING".equals(release.getStatus())));
-            if ("PRE_APPLY_BLOCKED".equals(release.getStatus()))
+                && (mount || "PRE_APPLY_BLOCKED".equals(release.getStatus()) || "PRE_APPLY_VERIFYING".equals(release.getStatus())));
+            if (mount || "PRE_APPLY_BLOCKED".equals(release.getStatus()))
                 require(release.getUpdatedAt()!=null && time>=release.getUpdatedAt().getEpochSecond());
         }
         require(image.release().equals(receipt.path("predecessor").textValue())

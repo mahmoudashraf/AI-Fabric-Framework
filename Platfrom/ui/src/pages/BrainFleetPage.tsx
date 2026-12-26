@@ -21,7 +21,7 @@ const date = (s: string) => new Date(s).toLocaleString()
 const line = { direction: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 1 } as const
 const control: Record<string,string> = { approve: 'Approve plan', start: 'Start canary', pause: 'Pause', cancel: 'Cancel plan',
   fail: 'Record failed check', release: 'Confirm original restored', reindex: 'Reindex approved documents',
-  recheck: 'Retry private index check',
+  recheck: 'Recheck and restart upgrade',
   resume: 'Resume', drain: 'Prepare drain', apply: 'Apply upgrade', verify: 'Check release', rollback: 'Restore previous release' }
 const itemActions = ['drain','apply','recheck','reindex','verify','rollback','release','fail']
 function reasonLabel(reason: string) {
@@ -68,7 +68,7 @@ export function BrainFleetPage() {
     if (next.state === 'DRAINING') actions.push('release')
     if (pending && ['VERIFYING','ROLLING_BACK'].includes(run.state) && next.reason?.startsWith('REINDEX_'))
       actions.push('reindex')
-    if (pending && !next.rollbackRelease && next.reason === 'INDEX_CHECK_REQUIRED') {
+    if (pending && !next.rollbackRelease && (next.reason === 'INDEX_CHECK_REQUIRED' || next.reason === 'MOUNT_CHECK_REQUIRED')) {
       if (run.state === 'VERIFYING') actions.push('recheck')
     } else if (pending && !next.rollbackRelease && next.state !== 'FAILED') actions.push('fail')
     if ((running && next.state === 'CHECK_CURRENT') || pending) actions.push('verify')

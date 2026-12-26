@@ -67,9 +67,14 @@ class FleetInspection {
         var run=verificationRuns.findById(release.getVerificationRunId()).orElse(null);
         if (run==null) return false;
         try {
-            RecoveryIndexProbe.requireBlocked(release,run,read(mapper,run.getChecksJson()));
             var details=read(mapper,release.getProvisioningDetailsJson());
-            return details.isObject() && !details.has("indexRecheck") && !details.has("postProvisionResume");
+            if (!details.isObject() || details.has("mountRecheck") || details.has("postProvisionResume")) return false;
+            if ("FAILED".equals(release.getStatus())) {
+                RecoveryIndexProbe.requireMountFailure(release,run,details);
+                return true;
+            }
+            RecoveryIndexProbe.requireBlocked(release,run,read(mapper,run.getChecksJson()));
+            return !details.has("indexRecheck");
         } catch (IllegalStateException otherFailure) {
             return false;
         }
@@ -84,7 +89,8 @@ class FleetInspection {
         var brain=deployments.findById(item.deploymentId()).orElseThrow(() -> denied("FLEET_UNKNOWN_DEPLOYMENT"));
         access.requireDeploymentAdminAccess(brain);
         var version=versions.findById(item.desiredVersion()).orElseThrow(() -> denied("FLEET_VERSION_MISSING"));
-        require(item.sourceVersion().equals(brain.getActiveVersionId()) && "ACTIVE".equals(brain.getStatus())
+        boolean remount="FAILED".equals(release.getStatus());
+        require(item.sourceVersion().equals(brain.getActiveVersionId()) && (remount?"APPLY_FAILED":"ACTIVE").equals(brain.getStatus())
             && version.getId().equals(release.getDeploymentVersionId()) && "PUBLISHED".equals(version.getStatus())
             && brain.getId().equals(version.getDeploymentId()),"FLEET_VERSION_DRIFT");
         var profile=targets.requireActiveProfile(item.targetId());
@@ -92,6 +98,13 @@ class FleetInspection {
         publisher.requireRecoveredCandidate(brain,profile,item.sourceRelease(),approval.manifest());
         publisher.requireDocumentHandover(approval,version,release);
         documents.checkBinding(brain,version,item.targetId(),approved(brain,review));
+        if (remount) {
+            var app=review.previous().retry().application();
+            var connection=connections.requireConnection(profile);
+            var mounts=coolify.listApplicationStorages(connection,app);
+            require(!mounts.isEmpty(),"FLEET_MOUNT_REQUIRED");
+            RecoveryPublication.awaitMount(app,review.brainManifest(),() -> mounts);
+        }
         publisher.recheckFleetIndex(brain,version,profile,release,key,approval);
     }
 

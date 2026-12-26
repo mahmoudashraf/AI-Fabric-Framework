@@ -198,7 +198,7 @@ class FleetCoordinatorTest {
     private Signed documentProof(Report run,String phase,String release) throws Exception {
         var extra=new java.util.HashSet<>(checks);
         extra.addAll(List.of("privateIndex","emptyIndex","documentSelection","rollbackSelection",
-            "indexBackup","readOnlyReader","reindexed"));
+            "indexBackup","readOnlyReader","reindexed","readOnlyMount","noDispatch"));
         return sign("observation",new Proof(run.run().environment(),"brain","worker",release,run.run().scopeHash(),phase,
             digest,digest,Instant.now().getEpochSecond(),1000,500,10,extra));
     }
@@ -230,9 +230,16 @@ class FleetCoordinatorTest {
         verify(inspection,times(1)).recheck(any(),eq(rel),anyString());
         verify(deployments,times(1)).applyRecoveredFleetVersion(any(),anyString(),anyString());
         assertThat(jdbc.queryForObject("select count(*) from platform_fleet_claim",Integer.class)).isEqualTo(1);
+        rel.setStatus("FAILED");rel.setVerificationStatus("SKIPPED");
+        var mount=step(queued,Op.VERIFY,null);
+        assertThat(mount.items().getFirst().reason()).isEqualTo("MOUNT_CHECK_REQUIRED");
+        assertThatThrownBy(() -> step(mount,Op.RECHECK,documentProof(mount,"INDEX_RECHECK","new")))
+            .hasMessageContaining("FRESH_PROOF");
+        var retried=step(mount,Op.RECHECK,documentProof(mount,"MOUNT_RECHECK","new"));
+        verify(inspection,times(2)).recheck(any(),eq(rel),anyString());
         rel.setStatus("APPLIED_VERIFICATION_FAILED");rel.setVerificationStatus("FAILED");
         when(inspection.missingIndexOnly(rel)).thenReturn(true);
-        var waiting=step(queued,Op.VERIFY,null);
+        var waiting=step(retried,Op.VERIFY,null);
         assertThat(waiting.items().getFirst().reason()).isEqualTo("REINDEX_REQUIRED");
         assertThatThrownBy(() -> step(waiting,Op.REINDEX,proof(waiting,"REINDEX","new",0)))
             .hasMessageContaining("FRESH_PROOF");

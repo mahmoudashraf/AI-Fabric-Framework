@@ -2184,7 +2184,9 @@ public class DeploymentService {
             || release.getProviderResourceHandleId()!=null || deploymentReleaseExecutionService.isApplyExecuting(release.getId()))
             throw new ResponseStatusException(CONFLICT,"Review the current recovery before retrying.");
         var run = verificationRunRepository.findById(release.getVerificationRunId()).orElseThrow();
-        RecoveryIndexProbe.requireBlocked(release,run,readJson(run.getChecksJson()));
+        boolean remount=approval!=null && "FAILED".equals(release.getStatus());
+        if (remount) RecoveryIndexProbe.requireMountFailure(release,run,readJson(release.getProvisioningDetailsJson()));
+        else RecoveryIndexProbe.requireBlocked(release,run,readJson(run.getChecksJson()));
         if (approval==null) productionRecovery.requireDispatch(deployment,version,release,target);
         else requireDocumentHandover(approval,version,release);
         productionRecovery.requirePublication(release,deploymentSourceArtifactService.require(image.artifact()));
@@ -2195,9 +2197,12 @@ public class DeploymentService {
         documentBindingResolver.requireUnchanged(deployment,version,release);
         var proof = RecoveryIndexProbe.read(objectMapper,deployment,release,image,approval!=null);
         var details = (ObjectNode)readJson(release.getProvisioningDetailsJson());
-        if (details.has("indexRecheck") || details.has("postProvisionResume"))
+        if ((!remount && details.has("indexRecheck")) || details.has("mountRecheck") || details.has("postProvisionResume"))
             throw new ResponseStatusException(CONFLICT,"Review the previous index recheck.");
-        details.put("indexRecheck",run.getId());
+        if (remount) {
+            details.put("mountRecheck",run.getId());
+            details.set("previousMountProgress",details.remove("progress"));
+        } else details.put("indexRecheck",run.getId());
         release.setProvisioningDetailsJson(details.toString());
         release.setStatus("APPLY_REQUESTED");
         release.setProvisioningStatus("QUEUED");
@@ -2210,7 +2215,7 @@ public class DeploymentService {
         deployment.setUpdatedAt(release.getUpdatedAt());
         deploymentRepository.save(deployment);
         releaseRepository.saveAndFlush(release);
-        platformAuditService.record("REBUILD_INDEX_RECHECK_REQUESTED","DEPLOYMENT_RELEASE",release.getId(),
+        platformAuditService.record(remount?"FLEET_MOUNT_RECHECK_REQUESTED":"REBUILD_INDEX_RECHECK_REQUESTED","DEPLOYMENT_RELEASE",release.getId(),
             java.util.Map.of("deploymentId",deployment.getId(),"previousVerification",run.getId(),"probe",proof.message()));
         scheduleApplyAfterCommit(deployment.getId(),version.getId(),release.getId());
         return toReleaseSummary(release);

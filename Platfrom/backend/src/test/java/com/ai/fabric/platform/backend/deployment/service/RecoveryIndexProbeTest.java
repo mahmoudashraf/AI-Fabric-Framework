@@ -82,6 +82,31 @@ class RecoveryIndexProbeTest {
         verifyNoInteractions(http);
     }
 
+    @Test void mountCorrectionCannotReplayAStartOrAnUnknownProviderOutcome() {
+        release.setStatus("FAILED");release.setProvisioningStatus("FAILED");
+        release.setCurrentStepKey("apply_failed");release.setVerificationStatus("SKIPPED");
+        release.setAppliedAt(release.getCreatedAt());
+        var run=new DeploymentVerificationRunEntity();
+        run.setId("attempt");run.setDeploymentId("brain");run.setDeploymentVersionId("version");
+        run.setReleaseId("replacement");run.setStatus("PASSED");run.setVerificationType("PRE_APPLY");run.setCompletedAt(now);
+        var details=mapper.createObjectNode();
+        var steps=details.putObject("progress").putArray("steps");
+        steps.addObject().put("key","queue_release").put("status","QUEUED");
+        steps.addObject().put("key","preflight_verification").put("status","COMPLETED");
+        steps.addObject().put("key","prepare_apply").put("status","RUNNING");
+        for (String step : List.of("coolify_preflight","prepare_desk_target_binding","ensure_deployment_execution_secrets",
+                "resolve_coolify_source","resolve_coolify_customer_scope","reconcile_coolify_runtime_application",
+                "record_coolify_runtime_handle_provisional","reconcile_coolify_document_source_storage"))
+            steps.addObject().put("key",step).put("status","COMPLETED");
+        steps.addObject().put("key","verify_document_publication").put("status","FAILED");
+        steps.addObject().put("key","apply_failed").put("status","FAILED");
+        RecoveryIndexProbe.requireMountFailure(release,run,details);
+        assertThatThrownBy(() -> RecoveryIndexProbe.requireMountFailure(release,run,details.deepCopy().put("mountRecheck","attempt")))
+            .isInstanceOf(IllegalStateException.class);
+        steps.addObject().put("key","trigger_coolify_runtime_deploy").put("status","RUNNING");
+        assertThatThrownBy(() -> RecoveryIndexProbe.requireMountFailure(release,run,details)).isInstanceOf(IllegalStateException.class);
+    }
+
     @Test void fleetPreflightCannotBeUsedAsALegacyRecheckOrForAnotherIndex() {
         assertThatThrownBy(() -> RecoveryIndexProbe.verifyFleet(mapper,brain,release,image,receipt,now))
             .isInstanceOf(IllegalStateException.class);
