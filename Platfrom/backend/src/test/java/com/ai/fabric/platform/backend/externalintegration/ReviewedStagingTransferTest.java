@@ -104,21 +104,6 @@ class ReviewedStagingTransferTest {
             .hasMessageContaining("STAGING_DESK_ROUTE_CHANGED");
     }
 
-    @Test void retiredDeskRequiresExplicitOptInAndExactStagingOwnership() {
-        assertThat(transfer.chatOnly(brain, target)).isFalse();
-        org.springframework.test.util.ReflectionTestUtils.setField(transfer, "chatOnly", true);
-        assertThatThrownBy(() -> transfer.chatOnly(brain, target)).hasMessageContaining("STAGING_SUPPORT_ROUTE_CHANGED");
-        org.springframework.test.util.ReflectionTestUtils.setField(transfer, "deskVersion", "version");
-        org.springframework.test.util.ReflectionTestUtils.setField(transfer, "supportRelease", "rel");
-        org.springframework.test.util.ReflectionTestUtils.setField(transfer, "supportConsumer", "app");
-        assertThat(transfer.chatOnly(brain, target)).isTrue();
-        brain.setCustomerId("other");
-        assertThatThrownBy(() -> transfer.chatOnly(brain, target)).hasMessageContaining("STAGING_SUPPORT_ROUTE_CHANGED");
-        brain.setCustomerId("owner");
-        brain.setEnvironmentName("production");
-        assertThatThrownBy(() -> transfer.chatOnly(brain, target)).hasMessageContaining("STAGING_SUPPORT_ROUTE_CHANGED");
-    }
-
     @Test void privateWorkspaceRequiresExactReleaseConsumerAndOriginalPrivateServices() {
         brain.setRuntimeBaseUrl("http://loomai-runtime-brain:8097");
         brain.setConnectorBaseUrl("http://loomai-connector-brain:8082");

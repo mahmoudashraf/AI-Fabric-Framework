@@ -102,9 +102,6 @@ public class SupportRuntimeAccessService {
             behavior.path("specialistAssistance").path("compiled").path("invocations").forEach(invocation ->
                 invocation.path("requiredScopes").forEach(scope -> scopes.add(scope.asText())));
         }
-        if (settings.chatOnly()) {
-            scopes.removeIf(s -> s.startsWith("support:tickets:") || s.startsWith("chat:handover:"));
-        }
         var snapshot = authority.requireReleaseUnchangedForProvisioning(assignment.deployment(), assignment.version(), assignment.release());
         if (!owned.assertionIssuer().equals(snapshot.binding().privateIssuer())
             || !owned.assertionAudience().equals(snapshot.binding().privateAudience())) throw unavailable();
@@ -129,18 +126,11 @@ public class SupportRuntimeAccessService {
         support.remove("requesterOrigin");
         // Console's reviewed native provider uses its registered target binding as both IDs.
         // Session/capability checks happen separately, so a Desk outage does not hide ordinary AI help.
-        boolean chatOnly = settings.chatOnly();
-        if (chatOnly) {
-            support.remove(List.of("spaceId", "ticketProviderBindingId"));
-            publicConfiguration.with("capabilities").put("tickets", false).put("handover", false);
-        } else {
-            support.put("spaceId", settings.deskBindingId()).put("ticketProviderBindingId", settings.deskBindingId());
-        }
+        support.put("spaceId", settings.deskBindingId()).put("ticketProviderBindingId", settings.deskBindingId());
         var workspace = assets.workspace();
         var pack = assets.experiencePack(access.installation().getExperiencePackCode(), access.installation().getExperiencePackVersion());
         var handover = mapper.createObjectNode();
-        var configured = chatOnly ? mapper.createObjectNode().put("enabled", false)
-            : access.behavior().path("conversationHandover");
+        var configured = access.behavior().path("conversationHandover");
         for (String field : List.of("enabled", "contractVersion", "modelInitiatedPolicy", "userCanCancelPending", "userCanResumeAi", "queueTimeoutSeconds", "intake")) {
             if (configured.has(field)) handover.set(field, configured.path(field));
         }

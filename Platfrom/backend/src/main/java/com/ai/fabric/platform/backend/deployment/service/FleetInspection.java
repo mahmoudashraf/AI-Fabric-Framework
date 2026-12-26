@@ -31,8 +31,6 @@ class FleetInspection {
     private final CoolifyTargetProfileResolver connections;
     private final FleetReleaseTrust trust;
     private final ObjectMapper mapper;
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    private com.ai.fabric.platform.backend.externalintegration.ReviewedStagingTransfer stagingTransfer;
 
     record Snapshot(DeploymentEntity brain, DeploymentReleaseEntity current, DeploymentVersionEntity version,
                     DeploymentVersionEntity desired, String observed, String config, String image,
@@ -134,29 +132,18 @@ class FleetInspection {
         require(m.modes().contains(mode) && (m.framework().equals(before.getAiFabricFrameworkVersion())
             || m.predecessors().contains(before.getAiFabricFrameworkVersion())), "FLEET_INCOMPATIBLE");
         var observed = observe(profile, r, old, mode);
-        boolean chatOnly = stagingTransfer != null && stagingTransfer.chatOnly(brain, profile);
-        if (chatOnly) observed.put("stagingSupportChatOnly", true);
-        var next = before;
-        if (compile && !m.framework().equals(before.getAiFabricFrameworkVersion())) {
-            next = chatOnly ? publisher.compileChatOnlyFleetVersion(brain, before, reservedVersion)
-                : publisher.compileFleetVersion(brain,before,reservedVersion);
-        }
+        var next = compile && !m.framework().equals(before.getAiFabricFrameworkVersion())
+            ? publisher.compileFleetVersion(brain,before,reservedVersion) : before;
         if (compile) {
             compiler.requireRuntimeArtifactCompatible(next);
             require(next == before || !next.isReindexRequired(), "FLEET_REINDEX_REVIEW_REQUIRED");
         }
         var config = configuration(next);
-        var expected = configuration(before);
-        if (chatOnly) {
-            StagingSupportChatOnly.expected(expected, mapper);
-            StagingSupportChatOnly.requireDisabled(config.path("actionsConfig"), config.path("routingConfig"),
-                config.path("behaviorConfig"));
-        }
         var fingerprint = hash(Arrays.asList(id,brain.getCustomerId(),brain.getTenantId(),target,r.getId(),before.getId(),
             before.getConfigHash(),old.getId(),old.getImageDigest(),old.getCapabilityManifestHash(),
             r.getRuntimeAuthorityFingerprint(), r.getAiStateStorageFingerprint(), r.getDocumentBindingFingerprint(),
             profile.getResourceDefaultsJson(),observed));
-        return new Snapshot(brain,r,before,next,fingerprint,hash(config),old.getImageDigest(),mode,diff(expected,config));
+        return new Snapshot(brain,r,before,next,fingerprint,hash(config),old.getImageDigest(),mode,diff(configuration(before),config));
     }
 
     private Map<String,Object> observe(DeploymentTargetProfileEntity profile, DeploymentReleaseEntity r,

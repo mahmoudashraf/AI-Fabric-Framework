@@ -48,8 +48,6 @@ public final class ReviewedStagingTransfer {
     private String supportRelease = "";
     @Value("${LOOMAI_REVIEWED_STAGING_SUPPORT_CONSUMER:}")
     private String supportConsumer = "";
-    @Value("${LOOMAI_REVIEWED_STAGING_SUPPORT_CHAT_ONLY:false}")
-    private boolean chatOnly;
 
     ReviewedStagingTransfer(@Value("${LOOMAI_REVIEWED_STAGING_TRANSFER}") String encoded,
                              @Value("${PLATFORM_PUBLIC_BASE_URL:}") String base,
@@ -121,19 +119,6 @@ public final class ReviewedStagingTransfer {
 
     boolean applies(String deploymentId, String targetId) {
         return review.deploymentId().equals(deploymentId) && review.target().equals(targetId);
-    }
-
-    /** A retired staging Desk cannot be replaced by an arbitrary endpoint or the production Desk. */
-    public boolean chatOnly(DeploymentEntity brain, DeploymentTargetProfileEntity target) {
-        if (!chatOnly || !applies(brain.getId(), target.getId())) return false;
-        if (supportConsumer.isBlank() || supportRelease.isBlank() || deskVersion.isBlank()
-            || !"staging".equals(brain.getEnvironmentName()) || !"staging".equals(target.getEnvironmentName())
-            || !target.isActive() || !review.customerId().equals(brain.getCustomerId())
-            || !review.tenantId().equals(brain.getTenantId())
-            || !review.targetFingerprint().equals(DeploymentTargetProfileIdentity.fingerprint(mapper, target))) {
-            throw conflict("STAGING_SUPPORT_ROUTE_CHANGED");
-        }
-        return true;
     }
 
     /** Desk uses a restricted HTTPS edge. Neither private service has a public domain. */

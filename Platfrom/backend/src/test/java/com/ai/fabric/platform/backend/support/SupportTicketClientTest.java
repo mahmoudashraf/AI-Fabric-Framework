@@ -27,17 +27,6 @@ class SupportTicketClientTest {
   }
 
   @Test
-  void chatOnlyNeverConnectsToDesk() {
-    var settings = mock(SupportSettings.class);
-    when(settings.chatOnly()).thenReturn(true);
-    var desk = mock(DeskServiceClient.class);
-    var http = mock(HttpClient.class);
-    var client = new SupportTicketClient(settings, null, desk, null, null, http);
-    assertThatThrownBy(client::connection).isInstanceOf(ResponseStatusException.class);
-    verifyNoInteractions(desk, http);
-  }
-
-  @Test
   void privateRuntimeProofUsesActualAuthorityHeaderWithoutReplacingRequesterAuthorization()
       throws Exception {
     var f = new SupportFixture();

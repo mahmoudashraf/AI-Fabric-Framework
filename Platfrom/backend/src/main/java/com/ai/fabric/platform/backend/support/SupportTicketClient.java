@@ -96,7 +96,6 @@ public class SupportTicketClient {
 
     public String spaceId() { return settings.deskBindingId(); }
     public DeskServiceClient.Connection connection() {
-        if (settings.chatOnly()) throw SupportPolicy.unavailable();
         var binding = settings.binding();
         var target = targets.findById(binding.targetProfileId()).filter(value -> value.isActive()).orElseThrow(SupportPolicy::unavailable);
         return desk.connection(target.getEnvironmentName());
