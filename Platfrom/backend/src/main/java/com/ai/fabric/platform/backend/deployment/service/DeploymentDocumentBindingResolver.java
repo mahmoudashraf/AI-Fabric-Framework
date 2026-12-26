@@ -123,6 +123,28 @@ public class DeploymentDocumentBindingResolver {
         }
     }
 
+    // Compare the frozen storage authority, not the contents of the bucket or index.
+    boolean retainsBinding(DeploymentReleaseEntity previous, DeploymentReleaseEntity current) {
+        if (!StringUtils.hasText(previous.getDocumentBindingFingerprint())
+            || !StringUtils.hasText(current.getDocumentBindingFingerprint())) return false;
+        try {
+            var before = read(previous.getDocumentBindingSnapshotJson());
+            var after = read(current.getDocumentBindingSnapshotJson());
+            return matchesSnapshot(previous, before) && matchesSnapshot(current, after)
+                && ((ObjectNode) before).without("versionId").equals(((ObjectNode) after).without("versionId"));
+        } catch (ResponseStatusException malformedHistory) {
+            return false;
+        }
+    }
+
+    private boolean matchesSnapshot(DeploymentReleaseEntity release, JsonNode snapshot) {
+        return "DOCUMENT_STORAGE_BINDING_V1".equals(snapshot.path("schema").asText())
+            && snapshot.path("deploymentId").asText().equals(release.getDeploymentId())
+            && snapshot.path("targetProfileId").asText().equals(release.getTargetProfileId())
+            && snapshot.path("versionId").asText().equals(release.getDeploymentVersionId())
+            && release.getDocumentBindingFingerprint().equals(fingerprint(snapshot));
+    }
+
     String fingerprint(JsonNode node) {
         return DeploymentEvidenceFingerprint.hash(mapper, node);
     }

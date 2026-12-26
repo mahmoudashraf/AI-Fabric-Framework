@@ -64,5 +64,9 @@ public interface DeploymentReleaseRepository extends JpaRepository<DeploymentRel
         String targetProfileId
     );
 
+    java.util.Optional<DeploymentReleaseEntity> findFirstByDeploymentIdAndTargetProfileIdAndCreatedAtBeforeOrderByCreatedAtDesc(
+        String deploymentId, String targetProfileId, Instant createdAt
+    );
+
     long deleteByDeploymentId(String deploymentId);
 }

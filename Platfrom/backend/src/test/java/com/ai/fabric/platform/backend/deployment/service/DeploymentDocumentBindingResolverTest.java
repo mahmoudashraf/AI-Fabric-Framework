@@ -98,6 +98,35 @@ class DeploymentDocumentBindingResolverTest {
     }
 
     @Test
+    void storageContinuityIgnoresOnlyTheVerifiedVersionId() {
+        var handle = handle("storage-stage", "stage");
+        when(handles.findByDeploymentIdAndTargetProfileIdOrderByUpdatedAtDesc("dep-a", "stage")).thenReturn(List.of(handle));
+        var secret = credentials("stage");
+        var previous = release();
+        previous.setDeploymentId("dep-a");
+        previous.setDeploymentVersionId("ver-a");
+        resolver.freeze(deployment(), version(), previous);
+        var version = version();
+        version.setId("ver-b");
+        var current = release();
+        current.setDeploymentId("dep-a");
+        current.setDeploymentVersionId(version.getId());
+        resolver.freeze(deployment(), version, current);
+        assertThat(resolver.retainsBinding(previous, current)).isTrue();
+        current.setTargetProfileId("production");
+        assertThat(resolver.retainsBinding(previous, current)).isFalse();
+        current.setTargetProfileId("stage");
+        previous.setDeploymentVersionId("ver-other");
+        assertThat(resolver.retainsBinding(previous, current)).isFalse();
+        previous.setDeploymentVersionId("ver-a");
+        secret.setUpdatedAt(Instant.parse("2026-10-14T01:01:00Z"));
+        resolver.freeze(deployment(), version, current);
+        assertThat(resolver.retainsBinding(previous, current)).isFalse();
+        previous.setDocumentBindingSnapshotJson("invalid");
+        assertThat(resolver.retainsBinding(previous, current)).isFalse();
+    }
+
+    @Test
     void awsRoleReleaseFreezesBrokerRevisionsWithoutStaticKeysOrSecretValues() throws Exception {
         awsRoleBinding();
         var credentials = brokerCredentials();

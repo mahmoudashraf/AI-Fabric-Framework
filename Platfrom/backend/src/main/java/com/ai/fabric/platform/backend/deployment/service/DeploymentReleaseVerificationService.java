@@ -23,6 +23,7 @@ import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderPreflig
 import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentTenantScopedVectorSummary;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentVectorizationVerificationSummary;
+import com.ai.fabric.platform.backend.deployment.repository.DeploymentReleaseRepository;
 import com.ai.fabric.platform.backend.marketplace.entity.MarketplaceDatasetHandleEntity;
 import com.ai.fabric.platform.backend.marketplace.entity.MarketplaceDatasetSyncRunEntity;
 import com.ai.fabric.platform.backend.deployment.model.RailwayPreflightCheckSummary;
@@ -67,6 +68,8 @@ public class DeploymentReleaseVerificationService {
 
     @Autowired
     private DeploymentDocumentBindingResolver documentBindingResolver;
+    @Autowired
+    private DeploymentReleaseRepository releaseRepository;
     @Autowired
     private DeploymentRuntimeAuthorityService runtimeAuthorityService;
     @Autowired
@@ -326,7 +329,8 @@ public class DeploymentReleaseVerificationService {
                     "Compiled manifest exists for the release version."
                 );
                 verifyPlatformAuthenticatedRuntimeTokenIssuance(checks, targetDeployment);
-                verifyLiveEndpoints(checks, targetDeployment, release, expectations, connectorVerificationRequired);
+                verifyLiveEndpoints(checks, targetDeployment, release, expectations, connectorVerificationRequired,
+                    retainsDocumentStorage(verificationType, release, expectations));
             }
         }
 
@@ -512,11 +516,31 @@ public class DeploymentReleaseVerificationService {
         );
     }
 
+    private boolean retainsDocumentStorage(String verificationType, DeploymentReleaseEntity release,
+                                           VerificationExpectations expectations) {
+        if (!"POST_APPLY".equals(verificationType) || !hasExternalDocumentDataset(expectations.marketplaceDatasetConfig())
+            || release.getCreatedAt() == null || release.getProviderType() == null
+            || !hasText(release.getDocumentBindingFingerprint())
+            || hasText(release.getPromotionCandidateJson()) || hasText(release.getPromotionCandidateFingerprint())) {
+            return false;
+        }
+        // Reviewed recovery can replace the index while retaining the exact same storage credentials.
+        if (recoveryReview != null && (recoveryReview.fleetDocuments(release.getDeploymentId(), release.getTargetProfileId()) != null
+            || recoveryReview.documentRetryForDispatch(release) != null)) return false;
+        return releaseRepository.findFirstByDeploymentIdAndTargetProfileIdAndCreatedAtBeforeOrderByCreatedAtDesc(
+                release.getDeploymentId(), release.getTargetProfileId(), release.getCreatedAt())
+            .filter(BrainRebuildService::verified)
+            .filter(previous -> previous.getProviderType() == release.getProviderType())
+            .filter(previous -> documentBindingResolver.retainsBinding(previous, release))
+            .isPresent();
+    }
+
     private void verifyLiveEndpoints(ArrayNode checks,
                                      DeploymentEntity deployment,
                                      DeploymentReleaseEntity release,
                                      VerificationExpectations expectations,
-                                     boolean connectorVerificationRequired) {
+                                     boolean connectorVerificationRequired,
+                                     boolean retainedDocuments) {
         if ("RAILWAY_STUB".equalsIgnoreCase(release.getProvisioningTarget())) {
             addSkippedCheck(checks, "runtime_health_http_probe",
                 "Live runtime probe skipped because the deployment is still using stub provisioning.");
@@ -678,15 +702,30 @@ public class DeploymentReleaseVerificationService {
         addProbeCheck(checks, "runtime_actions_overview_http_probe", "Runtime actions overview", runtimeActionsOverview);
         validateRuntimeActions(checks, runtimeActionsOverview, expectations);
 
-        JsonProbeResult runtimeIndexingOverview = awaitSuccessfulJsonProbe(
-            deployment.getRuntimeBaseUrl(),
-            verificationProperties.runtimeIndexingOverviewPath(),
-            runtimeAdminHeaders,
-            verificationProperties.runtimeIndexingOverviewTimeout()
-        );
-        addProbeCheck(checks, "runtime_indexing_overview_http_probe", "Runtime indexing overview", runtimeIndexingOverview);
-        validateRuntimeIndexing(checks, runtimeIndexingOverview, expectations);
-        verifyDocumentSourceConnector(checks, deployment, release, expectations);
+        if (retainedDocuments) {
+            // Indexing overview counts vectors and even connector status may read every approved object.
+            String reason = "In-place upgrade retained the storage binding. Run explicit verification for knowledge evidence.";
+            addSkippedCheck(checks, "runtime_indexing_overview_http_probe", reason);
+            JsonNode types = runtimeOverview.body() == null ? null : runtimeOverview.body().path("supportedEntityTypes");
+            boolean matches = runtimeOverview.success() && types != null && types.isArray()
+                && textSet(types).equals(expectations.expectedEntityTypes());
+            addCheck(checks, "runtime_entity_types_match_expected", matches ? "PASSED" : "FAILED",
+                matches ? "Runtime configuration reports the expected entity types."
+                    : "Runtime configuration did not confirm the expected entity types.", null);
+            addSkippedCheck(checks, "document_source_connector_ready", reason);
+            addSkippedCheck(checks, "document_active_sources_ready", reason);
+            addSkippedCheck(checks, "document_retrieval_evidence_ready", reason);
+        } else {
+            JsonProbeResult runtimeIndexingOverview = awaitSuccessfulJsonProbe(
+                deployment.getRuntimeBaseUrl(),
+                verificationProperties.runtimeIndexingOverviewPath(),
+                runtimeAdminHeaders,
+                verificationProperties.runtimeIndexingOverviewTimeout()
+            );
+            addProbeCheck(checks, "runtime_indexing_overview_http_probe", "Runtime indexing overview", runtimeIndexingOverview);
+            validateRuntimeIndexing(checks, runtimeIndexingOverview, expectations);
+            verifyDocumentSourceConnector(checks, deployment, release, expectations);
+        }
 
         if (connectorVerificationRequired) {
             JsonProbeResult connectorOverview = settledOverviews.connectorOverview();

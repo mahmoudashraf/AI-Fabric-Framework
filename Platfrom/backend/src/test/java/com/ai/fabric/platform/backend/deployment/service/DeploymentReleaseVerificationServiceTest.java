@@ -19,6 +19,7 @@ import com.ai.fabric.platform.backend.deployment.model.DeploymentTenantScopedVec
 import com.ai.fabric.platform.backend.deployment.model.DeploymentVectorizationVerificationSummary;
 import com.ai.fabric.platform.backend.deployment.model.RailwayPreflightCheckSummary;
 import com.ai.fabric.platform.backend.deployment.model.RailwayPreflightSummary;
+import com.ai.fabric.platform.backend.deployment.repository.DeploymentReleaseRepository;
 import com.ai.fabric.platform.backend.security.RuntimePrivateAccessSupport;
 import com.ai.fabric.platform.backend.secret.model.DeploymentSecretResolutionSummary;
 import com.ai.fabric.platform.backend.secret.service.DeploymentProviderSecretResolutionService;
@@ -47,6 +48,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -1198,6 +1200,82 @@ class DeploymentReleaseVerificationServiceTest {
             assertThat(checkStatus(missing, "connector_health_http_probe")).isEqualTo("FAILED");
         } finally {
             runtimeServer.stop(0);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"upgrade", "initial", "failed", "changed", "promotion", "recovery", "manual"})
+    void automaticUpgradeLeavesRetainedDocumentStorageAlone(String scenario) throws Exception {
+        var server = HttpServer.create(new InetSocketAddress(0), 0);
+        var probes = new AtomicInteger();
+        try {
+            var artifacts = artifactBundle();
+            registerRuntimeOnlyImageHandlers(server, artifacts);
+            server.removeContext("/api/admin/indexing/overview");
+            HttpHandler unexpected = exchange -> {
+                probes.incrementAndGet();
+                writeJson(exchange, 403, "{}");
+            };
+            server.createContext("/api/admin/indexing/overview", unexpected);
+            server.createContext("/api/documents/", unexpected);
+            server.start();
+            var artifactService = mock(DeploymentArtifactService.class);
+            when(artifactService.toBundleSummary(any())).thenReturn(artifacts);
+            var service = releaseVerificationService(runtimePrivateSecrets(), artifactService);
+            var bindings = mock(DeploymentDocumentBindingResolver.class);
+            var releases = mock(DeploymentReleaseRepository.class);
+            ReflectionTestUtils.setField(service, "documentBindingResolver", bindings);
+            ReflectionTestUtils.setField(service, "releaseRepository", releases);
+            var target = "dtp-coolify-staging";
+            var handle = new com.ai.fabric.platform.backend.deployment.entity.DeploymentProviderResourceHandleEntity();
+            handle.setId("documents-primary");
+            when(bindings.resolve("dep-123", target, "documents-primary")).thenReturn(handle);
+            var current = runtimeOnlyImageRelease();
+            current.setProviderType(DeploymentProviderType.COOLIFY);
+            current.setDocumentBindingFingerprint("current");
+            if ("promotion".equals(scenario)) current.setPromotionCandidateJson("{}");
+            var previous = runtimeOnlyImageRelease();
+            previous.setId("rel-earlier");
+            previous.setTargetProfileId(target);
+            previous.setCreatedAt(current.getCreatedAt().minusSeconds(60));
+            previous.setDeploymentVersionId("ver-earlier");
+            previous.setProviderType(DeploymentProviderType.COOLIFY);
+            previous.setStatus("failed".equals(scenario) ? "APPLIED_VERIFICATION_FAILED" : "APPLIED_VERIFIED");
+            previous.setProvisioningStatus("ACTIVE");
+            previous.setVerificationStatus("PASSED");
+            previous.setVerificationRunId("vrf-earlier");
+            when(releases.findFirstByDeploymentIdAndTargetProfileIdAndCreatedAtBeforeOrderByCreatedAtDesc(
+                "dep-123", target, current.getCreatedAt()))
+                .thenReturn("initial".equals(scenario) ? Optional.empty() : Optional.of(previous));
+            when(bindings.retainsBinding(previous, current)).thenReturn(!"changed".equals(scenario));
+            if ("recovery".equals(scenario)) {
+                var review = mock(ProductionRecoveryReview.class);
+                when(review.fleetDocuments("dep-123", target)).thenReturn(mock(DocumentFleetTransition.class));
+                ReflectionTestUtils.setField(service, "recoveryReview", review);
+            }
+            var url = "http://127.0.0.1:" + server.getAddress().getPort();
+            var brain = deployment(url, url);
+            var version = documentEnabledRuntimeOnlyVersion();
+            var run = verifyWithTargetEvidence(service, brain, version, current,
+                "manual".equals(scenario) ? "MANUAL_RERUN" : "POST_APPLY");
+            org.mockito.Mockito.verify(bindings).requireUnchanged(brain, version, current);
+            if ("upgrade".equals(scenario)) {
+                assertThat(probes.get()).isZero();
+                assertThat(run.getStatus()).isEqualTo("PASSED");
+                for (var name : List.of("runtime_indexing_overview_http_probe",
+                    "document_source_connector_ready", "document_active_sources_ready", "document_retrieval_evidence_ready")) {
+                    assertThat(checkStatus(run, name)).isEqualTo("SKIPPED");
+                }
+                assertThat(checkStatus(run, "runtime_config_matches_expected")).isEqualTo("PASSED");
+                assertThat(checkStatus(run, "runtime_entity_types_match_expected")).isEqualTo("PASSED");
+                assertThat(checkStatus(run, "runtime_auth_overview_http_probe")).isEqualTo("PASSED");
+            } else {
+                assertThat(probes.get()).isPositive();
+                assertThat(checkStatus(run, "document_source_connector_ready")).isEqualTo("FAILED");
+                assertThat(run.getStatus()).isEqualTo("FAILED");
+            }
+        } finally {
+            server.stop(0);
         }
     }
 
