@@ -29,6 +29,40 @@ import static org.mockito.Mockito.*;
 class ApprovedS3DocumentsTest {
     @TempDir Path root;
 
+    @Test void releaseIndependentSelectionRequiresAnExplicitFullBrainBoundary() throws Exception {
+        var properties = new DocumentKnowledgeProperties();
+        var later = new DocumentRuntimeIdentity("tenant-a", "customer-a", "deployment-a", "staging", "release-b");
+        var legacy = new ExactFiles(root, properties);
+        assertThatThrownBy(() -> ApprovedS3Documents.load(properties, later)).isInstanceOf(DocumentKnowledgeException.class);
+        var files = new ExactFiles(root, properties, 2);
+        var stable = ApprovedS3Documents.load(properties, later);
+        assertThat(stable.digest()).isEqualTo(ApprovedS3Documents.load(properties, files.identity).digest());
+        for (var foreign : List.of(
+            new DocumentRuntimeIdentity("other", "customer-a", "deployment-a", "staging", "release-b"),
+            new DocumentRuntimeIdentity("tenant-a", "other", "deployment-a", "staging", "release-b"),
+            new DocumentRuntimeIdentity("tenant-a", "customer-a", "other", "staging", "release-b"),
+            new DocumentRuntimeIdentity("tenant-a", "customer-a", "deployment-a", "production", "release-b"))) {
+            assertThatThrownBy(() -> ApprovedS3Documents.load(properties, foreign)).isInstanceOf(DocumentKnowledgeException.class);
+        }
+        var mapper = new ObjectMapper();
+        var source = mapper.readTree(Files.readAllBytes(files.manifest));
+        assertThat(source.path("owner").has("releaseId")).isFalse();
+        for (var fault : List.of("extra", "releaseId", "missing", "legacy", "unknown")) {
+            var altered = (com.fasterxml.jackson.databind.node.ObjectNode) source.deepCopy();
+            switch (fault) {
+                case "missing" -> altered.withObject("/owner").remove("customerId");
+                case "legacy" -> altered.put("schemaVersion", 1);
+                case "unknown" -> altered.put("schemaVersion", 3);
+                default -> altered.withObject("/owner").put(fault, "release-b");
+            }
+            byte[] bytes = mapper.writeValueAsBytes(altered);
+            Files.write(files.manifest, bytes);
+            properties.getConnector().getS3().setApprovedManifestSha256(DocumentConnectorSupport.sha256(bytes));
+            assertThatThrownBy(() -> ApprovedS3Documents.load(properties, later)).isInstanceOf(DocumentKnowledgeException.class);
+        }
+        verifyNoInteractions(legacy.client, files.client);
+    }
+
     @Test void exactModeRequiresExplicitReaderCredentialsEvenOnAConfiguredHost() throws Exception {
         var properties = new DocumentKnowledgeProperties();
         var files = new ExactFiles(root, properties);
@@ -225,6 +259,10 @@ final class ExactFiles {
     String fault = "";
 
     ExactFiles(Path root, DocumentKnowledgeProperties properties) throws IOException {
+        this(root, properties, 1);
+    }
+
+    ExactFiles(Path root, DocumentKnowledgeProperties properties, int schema) throws IOException {
         this.properties = properties;
         temp = new DocumentTemporaryFileManager(root.resolve("isolated"), Duration.ofHours(1), Clock.systemUTC());
         temp.initialize();
@@ -245,7 +283,9 @@ final class ExactFiles {
             return new Entry(key, "approved-" + n, "\"tag-" + n + "\"", body(key).length,
                 DocumentConnectorSupport.sha256(body(key)), n < 12, processing);
         }).toList();
-        var review = new Manifest(1, identity.requireConfiguredBoundary(), connector.getBindingRef(), s3.getBucket(),
+        var owner = identity.requireConfiguredBoundary();
+        var review = new Manifest(schema, new ObjectMapper().valueToTree(schema == 2 ? owner.ownerMetadata() : owner.metadata()),
+            connector.getBindingRef(), s3.getBucket(),
             s3.getRegion(), s3.getPrefix(), "document-knowledge", documents);
         byte[] bytes = new ObjectMapper().writeValueAsBytes(review);
         manifest = Files.write(root.resolve("selection.json"), bytes);

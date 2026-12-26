@@ -4,6 +4,7 @@ import com.ai.fabric.runtime.documents.DocumentRuntimeIdentity.Boundary;
 import com.ai.fabric.runtime.documents.entity.DocumentSourceEntity;
 import com.fasterxml.jackson.core.StreamReadFeature;
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.MapperFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
@@ -18,7 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** The manifest is mounted privately; its digest must come from the reviewed release, not the upload. */
+/** The manifest is mounted privately; its digest comes from the reviewed storage binding, never the upload. */
 final class ApprovedS3Documents {
     private static final int MAX_BYTES = 512 * 1024;
     private static final ObjectMapper JSON = JsonMapper.builder()
@@ -30,7 +31,7 @@ final class ApprovedS3Documents {
         .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
         .build();
 
-    record Manifest(int schemaVersion, Boundary owner, String bindingRef, String bucket, String region, String prefix,
+    record Manifest(int schemaVersion, JsonNode owner, String bindingRef, String bucket, String region, String prefix,
                     String datasetId, List<Entry> documents) { }
 
     record Entry(String reference, String versionId, String etag, long size, String sha256,
@@ -54,14 +55,14 @@ final class ApprovedS3Documents {
 
     private final Path path;
     private final String digest;
-    private final Boundary owner;
+    private final Map<String, Object> owner;
     private final String dataset;
     private final Map<String, Entry> entries;
 
-    private ApprovedS3Documents(Path path, String digest, Manifest manifest, Map<String, Entry> entries) {
+    private ApprovedS3Documents(Path path, String digest, Manifest manifest, Map<String, Object> owner, Map<String, Entry> entries) {
         this.path = path;
         this.digest = digest;
-        owner = manifest.owner();
+        this.owner = owner;
         dataset = manifest.datasetId();
         this.entries = Map.copyOf(entries);
     }
@@ -80,7 +81,15 @@ final class ApprovedS3Documents {
             Path path = Path.of(file);
             var manifest = JSON.readValue(verifiedBytes(path, digest), Manifest.class);
             var policy = properties.getPolicy();
-            if (manifest.schemaVersion() != 1 || !identity.requireConfiguredBoundary().equals(manifest.owner())
+            var boundary = identity.requireConfiguredBoundary();
+            // A legacy approval must never silently expand to other releases. V2 deliberately
+            // owns the selection at the same tenant/customer/Brain/target as ordinary documents.
+            var owner = switch (manifest.schemaVersion()) {
+                case 1 -> boundary.metadata();
+                case 2 -> boundary.ownerMetadata();
+                default -> throw unavailable();
+            };
+            if (!manifest.owner().equals(JSON.valueToTree(owner))
                 || !valid(manifest.bindingRef(), 128) || !manifest.bindingRef().equals(connector.getBindingRef())
                 || !valid(manifest.bucket(), 63) || !manifest.bucket().equals(s3.getBucket())
                 || !valid(manifest.region(), 64) || !manifest.region().equals(s3.getRegion())
@@ -103,7 +112,7 @@ final class ApprovedS3Documents {
                 for (String language : entry.processing().ocrLanguage().split("\\+"))
                     if (!properties.getOcrLanguages().contains(language)) throw unavailable();
             }
-            return new ApprovedS3Documents(path, digest, manifest, entries);
+            return new ApprovedS3Documents(path, digest, manifest, owner, entries);
         } catch (IOException | RuntimeException invalid) {
             // Parsing errors may contain private paths and values.
             throw unavailable();
@@ -131,7 +140,7 @@ final class ApprovedS3Documents {
     String digest() { return digest; }
 
     boolean matchesEvidence(DocumentSourceEntity source, Map<String, ?> metadata) {
-        // Called after permits has revalidated the same release, file digest and source row.
+        // Called after permits has revalidated the approval scope, file digest and source row.
         var entry = entries.get(source.getObjectLocator());
         return entry != null && entry.publicationMatches(metadata);
     }
@@ -145,14 +154,18 @@ final class ApprovedS3Documents {
 
     Entry registration(Boundary boundary, DocumentKnowledgeService.RegisterSourceCommand command) {
         Entry entry = require(command.objectReference());
-        if (!owner.equals(boundary) || !dataset.equals(command.datasetId())
+        if (!matches(boundary) || !dataset.equals(command.datasetId())
             || !entry.permits(command.visibility(), command.metadata())) throw forbidden();
         return entry;
     }
 
+    private boolean matches(Boundary boundary) {
+        return owner.equals(owner.containsKey("releaseId") ? boundary.metadata() : boundary.ownerMetadata());
+    }
+
     boolean permits(Boundary boundary, DocumentSourceEntity source, ObjectMapper mapper) {
         try {
-            if (!owner.equals(boundary) || !owner.releaseId().equals(source.getReleaseId())
+            if (!matches(boundary) || (owner.containsKey("releaseId") && !boundary.releaseId().equals(source.getReleaseId()))
                 || !dataset.equals(source.getDatasetId())) return false;
             Entry entry = require(source.getObjectLocator());
             entry.verify(source.getProviderVersionId(), source.getProviderEtag(), source.getContentLength());
@@ -165,7 +178,7 @@ final class ApprovedS3Documents {
 
     static DocumentKnowledgeException unavailable() {
         return new DocumentKnowledgeException("DOCUMENT_APPROVAL_UNAVAILABLE", HttpStatus.SERVICE_UNAVAILABLE,
-            "The approved document selection is unavailable or does not match this release.");
+            "The approved document selection is unavailable or does not match this deployment.");
     }
 
     static DocumentKnowledgeException forbidden() {

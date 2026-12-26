@@ -1089,6 +1089,40 @@ class DocumentKnowledgeServiceLifecycleTest {
     }
 
     @Test
+    void brainScopedSelectionSurvivesAReleaseAndKeepsOriginalEvidenceProvenance() throws Exception {
+        var files = new ExactFiles(testRoot, documentProperties, 2);
+        documentConnector = files.connector();
+        service = newService();
+        var command = new DocumentKnowledgeService.RegisterSourceCommand(
+            "document-knowledge", "file-0.txt", "tenant", Map.of("publicationStatus", "PUBLIC_APPROVED"));
+        var id = service.register(tenantA(), command, "registration").sourceId();
+        var first = service.index(tenantA(), id, "index");
+        complete(indexWorkIds(first));
+        service.reconcile(tenantA(), id, "complete");
+        var original = new LinkedHashMap<>(queuedDocuments.getFirst().vectorMetadata());
+        var later = new DocumentRuntimeIdentity("tenant-a", "customer-a", "deployment-a", "staging", "release-b");
+        documentProperties.getConnector().getS3().install(ApprovedS3Documents.load(documentProperties, later));
+        var cold = newService(later);
+        var filter = new DocumentActiveVersionFilter(sourceRepository, later, documentProperties, new ObjectMapper());
+        assertThat(filter.accepts("document", original)).isTrue();
+        original.put("releaseId", "release-b");
+        assertThat(filter.accepts("document", original)).isFalse();
+        assertThat(cold.register(tenantA(), command, "registration").sourceId()).isEqualTo(id);
+        assertThat(sourceRepository.count()).isOne();
+        assertThat(cold.preview(tenantA(), id).chunkCount()).isPositive();
+        var again = cold.index(tenantA(), id, "index-again");
+        complete(indexWorkIds(again));
+        cold.reconcile(tenantA(), id, "complete-again");
+        assertThat(filter.accepts("document", queuedDocuments.getLast().vectorMetadata())).isTrue();
+        assertThat(cold.list(tenantA())).hasSize(1);
+        assertThat(sourceRepository.findById(id).orElseThrow().getReleaseId()).isEqualTo("release-a");
+        assertThat(commandRepository.findAll()).anyMatch(c -> c.getReleaseId().equals("release-b"));
+        Files.writeString(files.manifest, "{}");
+        assertThat(cold.list(tenantA())).isEmpty();
+        assertThat(filter.accepts("document", queuedDocuments.getLast().vectorMetadata())).isFalse();
+    }
+
+    @Test
     void exactDocumentsKeepPublicationAndProcessingThroughPreviewIndexAndRecovery() throws Exception {
         var files = new ExactFiles(testRoot, documentProperties);
         documentConnector = files.connector();
