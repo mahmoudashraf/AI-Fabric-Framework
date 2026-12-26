@@ -79,6 +79,7 @@ public class FleetConsumerHandoff {
             && (rollback ? item.sourceArtifact() : manifest.runtimeArtifact()).equals(current.current().getSourceArtifactId())
             && (rollback ? item.sourceImage() : manifest.runtime().index()).equals(current.image())
             && item.desiredConfig().equals(current.config()) && item.mode().equals(current.mode()), "FLEET_HANDOFF_DRIFT");
+        FleetReleaseTrust.require(!FleetPlacement.MODE.equals(item.mode()), "FLEET_PLACEMENT_ONLY");
         var result = consumers.updateFleetBinding(new Permit(review, item));
         require(destination.equals(result.boundReleaseId()) && result.bindingRevision() == review.bindingRevision()+1
             && item.deploymentId().equals(result.boundDeploymentId()) && item.targetId().equals(result.boundTargetProfileId())

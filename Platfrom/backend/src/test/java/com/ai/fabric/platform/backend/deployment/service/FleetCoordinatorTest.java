@@ -34,6 +34,31 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class FleetCoordinatorTest {
+    @Test void fleetPlacementBindsOnlyTheReviewedPhysicalRelease() throws Exception {
+        var m = new ObjectMapper();
+        var published = m.createObjectNode().put("connectorPlacement","SEPARATE");
+        var r = new DeploymentReleaseEntity();
+        r.setId("rel-ok");
+        r.setDeploymentVersionId("ver-ok");
+        r.setTargetProfileId("target");
+        r.setSourceArtifactId("artifact");
+        var details = m.createObjectNode().put("connectorPlacement","EMBEDDED");
+        r.setProvisioningDetailsJson(details.toString());
+        assertThat(FleetPlacement.effective(r,published,m)).isEqualTo(ConnectorPlacement.SEPARATE);
+        details.putObject("fleetPlacement").put("campaign","fleet-"+UUID.randomUUID())
+            .put("targetId","target").put("releaseId","rel-ok").put("versionId","ver-ok")
+            .put("artifactId","artifact").put("evidence","sha256:"+"a".repeat(64));
+        r.setProvisioningDetailsJson(details.toString());
+        assertThat(FleetPlacement.effective(r,published,m)).isEqualTo(ConnectorPlacement.EMBEDDED);
+        assertThat(ConnectorPlacement.from(published)).isEqualTo(ConnectorPlacement.SEPARATE);
+        for (var field : List.of("releaseId","targetId","artifactId","versionId","campaign","evidence")) {
+            var changed = details.deepCopy();
+            ((com.fasterxml.jackson.databind.node.ObjectNode)changed.path("fleetPlacement")).put(field,"wrong");
+            r.setProvisioningDetailsJson(changed.toString());
+            assertThatThrownBy(() -> FleetPlacement.effective(r,published,m)).isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("FLEET_PLACEMENT_DRIFT");
+        }
+    }
     private final ObjectMapper mapper = new ObjectMapper();
     private KeyPair keys;
     private final FleetInspection inspection = mock(FleetInspection.class);

@@ -335,6 +335,13 @@ public class CoolifyApiClient {
         requestJson(connection, "PATCH", "/applications/" + encodePath(uuid), body, true);
     }
 
+    void resizeFleetRuntime(CoolifyConnection connection, String uuid, boolean embedded) {
+        var body = objectMapper.createObjectNode().put("limits_memory",embedded ? "1280m" : "1024m")
+            .put("limits_memory_swap",embedded ? "1280m" : "1024m")
+            .put("limits_memory_reservation",embedded ? "640m" : "512m").put("limits_cpus","1");
+        requestJson(connection,"PATCH","/applications/" + encodePath(uuid), body,true);
+    }
+
     public void updatePublicApplication(CoolifyConnection connection,
                                         String uuid,
                                         CoolifyCreatePublicApplicationRequest request) {

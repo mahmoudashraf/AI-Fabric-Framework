@@ -207,6 +207,15 @@ class FleetInspection {
     }
 
     Snapshot inspect(String id, String target, String release, Manifest m, boolean compile, String reservedVersion) {
+        return inspect(id,target,release,m,compile,reservedVersion,false);
+    }
+
+    Snapshot placement(FleetLedger.Item item,Manifest manifest) {
+        return inspect(item.deploymentId(),item.targetId(),item.sourceRelease(),manifest,false,null,true);
+    }
+
+    private Snapshot inspect(String id, String target, String release, Manifest m, boolean compile, String reservedVersion,
+                             boolean changingPlacement) {
         var brain = locked(id);
         var r = latest(id,target);
         require(release.equals(r.getId()) && "APPLIED_VERIFIED".equals(r.getStatus())
@@ -234,10 +243,10 @@ class FleetInspection {
             && before.getAiFabricFrameworkVersion().equals(read(mapper,old.getCapabilityManifestJson()).path("aiFabricVersion").asText()),
             "FLEET_ROLLBACK_ARTIFACT_MISSING");
         var mode = "loomai-configuration-assistant".equals(old.getServiceName()) ? "MANAGED_ASSISTANT"
-            : ConnectorPlacement.from(read(mapper,before.getProviderConfigJson())).name();
+            : FleetPlacement.effective(r,read(mapper,before.getProviderConfigJson()),mapper).name();
         require(m.modes().contains(mode) && (m.framework().equals(before.getAiFabricFrameworkVersion())
             || m.predecessors().contains(before.getAiFabricFrameworkVersion())), "FLEET_INCOMPATIBLE");
-        var observed = observe(profile, r, old, mode);
+        var observed = observe(profile, r, old, mode,changingPlacement);
         var next = compile && !m.framework().equals(before.getAiFabricFrameworkVersion())
             ? publisher.compileFleetVersion(brain,before,reservedVersion) : before;
         if (compile) {
@@ -255,7 +264,7 @@ class FleetInspection {
     }
 
     private Map<String,Object> observe(DeploymentTargetProfileEntity profile, DeploymentReleaseEntity r,
-                                        DeploymentSourceArtifactEntity artifact, String mode) {
+                                        DeploymentSourceArtifactEntity artifact, String mode, boolean changingPlacement) {
         var connection = connections.requireConnection(profile);
         var config = connection.config();
         var result = new TreeMap<String,Object>();
@@ -270,7 +279,8 @@ class FleetInspection {
                 && Set.of("ACTIVE","RUNNING_HEALTHY").contains(h.getStatus()), "FLEET_HANDLE_DRIFT");
             var app = coolify.getApplication(connection,h.getProviderResourceUuid())
                 .orElseThrow(() -> denied("FLEET_APPLICATION_MISSING"));
-            require(h.getProviderResourceUuid().equals(app.uuid()) && "running:healthy".equals(app.status())
+            require(h.getProviderResourceUuid().equals(app.uuid()) && ("running:healthy".equals(app.status())
+                || (changingPlacement && Set.of("APPLICATION","CONNECTOR_APPLICATION").contains(kind)))
                 && config.serverUuid().equals(app.raw().at("/destination/server/uuid").asText())
                 && config.destinationUuid().equals(app.raw().at("/destination/uuid").asText()), "FLEET_PLACEMENT_DRIFT");
             if (primary.equals(kind)) {

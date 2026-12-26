@@ -83,6 +83,7 @@ public class FleetCoordinator {
         if (replay!=null) return status(replay);
         boolean control = Set.of(Op.PAUSE,Op.CANCEL,Op.VERIFY,Op.ROLLBACK,Op.RELEASE,Op.FAIL).contains(op);
         var report = ledger.read(id,!control);
+        require(report.items().stream().noneMatch(i -> FleetPlacement.MODE.equals(i.mode())), "FLEET_PLACEMENT_ONLY");
         var run = report.run();
         require(run.revision()==request.revision() && run.scopeHash().equals(request.scopeHash()),"FLEET_STALE_REVIEW");
         if (!control) inspection.checkRelease(report.manifest());

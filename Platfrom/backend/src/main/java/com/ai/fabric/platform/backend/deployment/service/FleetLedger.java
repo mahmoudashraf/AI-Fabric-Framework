@@ -115,6 +115,31 @@ public class FleetLedger {
 
     record Handover(Item item, Manifest manifest, boolean rollback) {}
 
+    // Only a previously verified installation is eligible. This signature is historical
+    // provenance, not authorization for a new release or for a placement change.
+    Report installed(String brain, String target, String release) {
+        var matches = db.queryForList("""
+            select i.run_id from platform_fleet_item i join platform_fleet_run r on r.id=i.run_id
+            where i.deployment_id=? and i.target_id=? and i.mode='SEPARATE'
+              and r.state='VERIFIED' and r.approved_at is not null and i.state='VERIFIED'
+              and coalesce(i.new_release,i.source_release)=?
+            order by i.updated_at desc
+            """,String.class,brain,target,release);
+        require(!matches.isEmpty(),"FLEET_VERIFIED_INSTALLATION_REQUIRED");
+        return read(matches.getFirst(),false);
+    }
+
+    void reservePlacement(Item item) {
+        db.update("insert into platform_fleet_claim values(?,?,?,?)",item.deploymentId(),item.id(),
+            item.sourceRelease(),Timestamp.from(Instant.now().plusSeconds(1800)));
+    }
+
+    void requirePlacement(Item i) {
+        require(db.queryForObject("""
+            select count(*) from platform_fleet_claim where deployment_id=? and item_id=? and release_id=?
+            """,Integer.class,i.deploymentId(),i.id(),i.sourceRelease())==1,"FLEET_CLAIM_DRIFT");
+    }
+
     // A version can inherit an existing connection only during its approved handover
     // or after verification. A plan, a cancelled drain or a stale claim is not authority.
     String connectionFramework(String deployment, String target, String sourceVersion, String desiredVersion) {

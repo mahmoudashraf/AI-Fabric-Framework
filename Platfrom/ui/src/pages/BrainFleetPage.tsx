@@ -6,7 +6,7 @@ import { CloudUploadRounded, DownloadRounded, RefreshRounded } from '@mui/icons-
 import { platformRequest } from '../api/platformApi'
 import { usePlatformAuth } from '../auth/PlatformAuthProvider'
 
-type Target = { deploymentId: string; name: string; customerId: string; targetId: string | null; environment: string
+type Target = { deploymentId: string; name: string; customerId: string; targetId: string | null; environment: string; connector?: string
   releaseId: string | null; verifiedRelease: string | null; verifiedAt: string | null; framework: string | null; disposition: string }
 type Run = { id: string; revision: number; state: string; environment: string; scopeHash: string; updatedAt: string }
 type Item = { id: string; deploymentId: string; sourceRelease: string; sourceFramework: string; newRelease?: string; desiredVersion?: string
@@ -51,6 +51,7 @@ export function BrainFleetPage() {
   const inventory = useQuery({ queryKey: ['fleet', session?.actorId], gcTime: 0, retry: false,
     queryFn: ({ signal }) => platformRequest<Inventory>(root + '/inventory', { signal }) })
   const report = useQuery({ queryKey: ['fleet-report', session?.actorId, runId], gcTime: 0, retry: false, enabled: !!runId,
+    refetchInterval: query => ['AWAITING_HOST','AWAITING_CHECKS','RESTORING'].includes(query.state.data?.run.state ?? '') ? 5000 : false,
     queryFn: ({ signal }) => platformRequest<Report>(root + '/runs/' + encodeURIComponent(runId), { signal }) })
   const refresh = () => { void inventory.refetch(); if (runId) void report.refetch() }
   const open = (id: string) => { setRunId(id); setSigned(undefined); setError(''); setSelected([]); setConfirm('') }
@@ -60,7 +61,9 @@ export function BrainFleetPage() {
   const running = run?.state === 'RUNNING'
   const pending = !!next?.newRelease
   const actions: string[] = []
-  if (run && next && !['VERIFIED', 'CANCELLED', 'ROLLED_BACK'].includes(run.state)) {
+  const placement = plan?.items[0]?.mode === 'SEPARATE_TO_EMBEDDED'
+  if (placement && run?.state === 'AWAITING_HOST') actions.push('cancel')
+  if (!placement && run && next && !['VERIFIED', 'CANCELLED', 'ROLLED_BACK'].includes(run.state)) {
     if (run.state === 'PREFLIGHT') actions.push('approve')
     if (run.state === 'APPROVED') actions.push('start')
     if (running && next.state === 'PREFLIGHT') actions.push('drain')
@@ -87,13 +90,15 @@ export function BrainFleetPage() {
       setSigned({ file: file.name, data: { payload, signature } }); setError('')
     } catch { setError('Invalid signed document.') }
   }
-  async function send(op: string) {
+  async function send(op: string, target?: Target) {
     if (busy) return
     setBusy(true); setError(''); setConfirm('')
     const perItem = itemActions.includes(op)
-    const path = op === 'preview' ? '/plans' : op === 'approve' ? '/plans/' + runId + '/approve'
+    const path = target ? '/placements' : placement && op === 'cancel' ? '/placements/' + runId + '/cancel'
+      : op === 'preview' ? '/plans' : op === 'approve' ? '/plans/' + runId + '/approve'
       : '/runs/' + runId + (perItem ? '/items/' + next?.id : '') + '/' + op
-    const command = op === 'preview'
+    const command = target ? { deploymentId: target.deploymentId, targetId: target.targetId, releaseId: target.releaseId }
+      : op === 'preview'
       ? { release: signed?.data, targets: selected.map(({ deploymentId, targetId, releaseId }) => ({ deploymentId, targetId, releaseId })) }
       : { revision: run?.revision, scopeHash: run?.scopeHash, observation: perItem ? signed?.data : undefined }
     const body = path + JSON.stringify(command)
@@ -144,7 +149,8 @@ export function BrainFleetPage() {
           <Chip size="small" label={label(i.state)} />{i.reason && <Typography>{reasonLabel(i.reason)}</Typography>}</Stack>
         <Typography variant="body2">{i.targetId} · {label(i.mode)} · {i.sourceFramework} → {plan.manifest.framework}</Typography>
         {i.desiredVersion && <Typography variant="body2">Target version: {i.desiredVersion}</Typography>}
-        <Typography variant="body2">Previous: {i.sourceRelease} · New: {i.newRelease ?? 'Pending'} · Rollback: {i.rollbackRelease ?? 'Not requested'}</Typography>
+        {placement ? <Typography variant="body2">Release: {i.sourceRelease} · Standalone to embedded</Typography> :
+          <Typography variant="body2">Previous: {i.sourceRelease} · New: {i.newRelease ?? 'Pending'} · Rollback: {i.rollbackRelease ?? 'Not requested'}</Typography>}
         <Typography variant="body2" color={i.changedFields ? 'warning.main' : 'text.secondary'}>
           {i.changedFields ? 'Configuration changes: ' + i.changedFields : 'Published configuration unchanged'}</Typography>
       </Stack>)}</Stack>
@@ -182,7 +188,12 @@ export function BrainFleetPage() {
             <Typography variant="body2">{t.deploymentId} · {t.customerId} · {t.targetId ?? 'Unassigned'}</Typography>
             <Typography variant="body2" color="text.secondary">{t.releaseId ?? 'No release'} · {label(t.disposition)}</Typography>
             {t.verifiedAt && <Typography variant="caption">Last verified: {t.verifiedRelease} · {date(t.verifiedAt)}</Typography>}
-          </Box></Stack>
+          </Box>
+          {t.connector === 'EMBEDDED' && <Chip label="Embedded" size="small" />}
+          {t.connector === 'SEPARATE' && ['LIVE_CHECK_REQUIRED','RESERVED_FOR_RECOVERY'].includes(t.disposition) &&
+            <Button disabled={busy || !signingConfigured} variant="outlined" onClick={() => void send('embed', t)}
+              aria-label={'Embed connector for ' + t.name}>Embed connector</Button>}
+          </Stack>
       })}</Stack>
       {!visible.length && <Typography>No matching targets</Typography>}
     </>}

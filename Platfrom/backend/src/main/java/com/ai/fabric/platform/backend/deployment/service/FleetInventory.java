@@ -23,7 +23,7 @@ public class FleetInventory {
 
     public record Row(String deploymentId, String name, String customerId, String tenantId, String environment,
         String targetId, String releaseId, String versionId, String framework, String artifactId, String image,
-        String status, String verifiedRelease, Instant verifiedAt, String disposition) {}
+        String status, String verifiedRelease, Instant verifiedAt, String disposition, String connector) {}
     public record CustomerView(String deploymentId, String currentFramework, String proposedFramework, String state) {}
 
     static String actor() {
@@ -52,7 +52,20 @@ public class FleetInventory {
                    r.target_profile_id,r.id as release_id,r.deployment_version_id,v.ai_fabric_framework_version,
                    r.source_artifact_id,a.image_digest,r.status,r.verification_status,
                    b.id as last_good,b.updated_at as verified_at,d.archived_at,d.active_version_id,t.active,
-                   d.deletion_status,d.status as brain_state
+                   d.deletion_status,d.status as brain_state,
+                   case when a.service_name='ai-fabric-runtime' and exists (
+                        select 1 from platform_fleet_item i join platform_fleet_run f on f.id=i.run_id
+                        where i.deployment_id=d.id and i.target_id=r.target_profile_id and i.state='VERIFIED'
+                          and f.state='VERIFIED' and f.approved_at is not null
+                          and coalesce(i.new_release,i.source_release)=r.id
+                   ) then case
+                        when exists(select 1 from deployment_provider_resource_handles h
+                          where h.release_id=r.id and h.resource_kind='CONNECTOR_APPLICATION'
+                          and h.status in ('ACTIVE','RUNNING_HEALTHY')) then 'SEPARATE'
+                        when exists(select 1 from deployment_provider_resource_handles h
+                          where h.release_id=r.id and h.resource_kind='RETAINED_CONNECTOR'
+                          and h.status='STOPPED') then 'EMBEDDED'
+                   end end as connector
             from platform_deployments d
             left join ranked r on r.deployment_id=d.id and r.rn=1
             left join verified b on b.deployment_id=d.id and b.target_profile_id=r.target_profile_id and b.rn=1
@@ -81,7 +94,8 @@ public class FleetInventory {
                     rs.getString("tenant_id"), rs.getString("env"), rs.getString("target_profile_id"),
                     rs.getString("release_id"), rs.getString("deployment_version_id"),
                     rs.getString("ai_fabric_framework_version"), rs.getString("source_artifact_id"),
-                    rs.getString("image_digest"), status, rs.getString("last_good"), at == null ? null : at.toInstant(), reason);
+                    rs.getString("image_digest"), status, rs.getString("last_good"), at == null ? null : at.toInstant(), reason,
+                    rs.getString("connector"));
             });
     }
 

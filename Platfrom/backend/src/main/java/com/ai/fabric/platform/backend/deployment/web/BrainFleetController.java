@@ -17,6 +17,21 @@ public class BrainFleetController {
     private final FleetCoordinator coordinator;
     private final FleetReleaseTrust trust;
     private final FleetConsumerHandoff handoff;
+    private final FleetPlacement placement;
+
+    @PostMapping("/placements")
+    public FleetLedger.Report embed(@RequestBody FleetPlacement.Request request) {
+        return placement.request(request);
+    }
+
+    @GetMapping("/placements/{id}")
+    public FleetPlacement.Binding binding(@PathVariable String id) { return placement.binding(id); }
+
+    @PostMapping("/placements/{id}/{action:apply|verify|restore|restored|cancel}")
+    public FleetLedger.Report placement(@PathVariable String id,@PathVariable String action,
+                                        @RequestBody FleetCoordinator.Command command) {
+        return placement.advance(id,action,command);
+    }
 
     public record Inventory(List<FleetInventory.Row> targets,List<FleetLedger.Campaign> runs,boolean signingConfigured) {}
 

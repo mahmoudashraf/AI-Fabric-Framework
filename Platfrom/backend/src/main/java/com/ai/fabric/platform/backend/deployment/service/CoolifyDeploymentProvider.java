@@ -1439,6 +1439,51 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
 
     private record AuthorizedCoolifyResource(ManagedResourceOwnershipService.Receipt receipt, boolean present) { }
 
+    void requirePlacementOwner(CoolifyConnection connection, DeploymentProviderResourceHandleEntity handle) {
+        requireOwnedHandle(connection,handle,false);
+    }
+
+    // Resolve only the published connector plan. Never fetch masked secrets from the
+    // controller, rotate client keys, rebuild the runtime plan or provision a database.
+    Map<String,String> placementEnvironment(FleetInspection.Snapshot snapshot, DeploymentTargetProfileEntity profile,
+            CoolifyConnection connection, DeploymentProviderResourceHandleEntity databaseHandle) {
+        var brain = snapshot.brain();
+        var version = snapshot.version();
+        var release = snapshot.current();
+        var details = readJson(release.getProvisioningDetailsJson());
+        var provider = details.path("effectiveProviderConfig");
+        var plan = railwayProvisioningPlanService.buildPlan(brain,version,
+            provider.isObject() ? provider : readJson(version.getProviderConfigJson()),
+            profile.getId(),release.getRuntimeAuthorityFingerprint());
+        var env = new LinkedHashMap<String,CoolifyEnvVar>();
+        var role = plan.services().restConnector();
+        FleetReleaseTrust.require(role!=null && role.env()!=null,"FLEET_CONNECTOR_PLAN_REQUIRED");
+        for (var item : role.env()) {
+            if ("PORT".equals(item.key()) || "JAVA_OPTS".equals(item.key())) continue;
+            putEnv(env,item.key(),resolveEnvVarValue(item,brain.getId(),profile.getId(),
+                FleetPlacement.RUNTIME,ConnectorPlacement.ORIGIN),true);
+        }
+        mergeFrozenRuntimeAuthorityEnvironment(brain,version,release,SERVICE_ROLE_CONNECTOR,env);
+        mergeFrozenExternalIntegrationEnvironment(brain,version,release,SERVICE_ROLE_CONNECTOR,env);
+        if (requiresDurableConnectorPersistence(version)) {
+            FleetReleaseTrust.require(databaseHandle!=null && databaseHandle.getProviderResourceUuid()
+                .equals(details.path("runtimeDatabaseUuid").asText()),"FLEET_MANAGED_DATABASE_REQUIRED");
+            requirePlacementOwner(connection,databaseHandle);
+            var database = coolifyApiClient.getDatabase(connection,databaseHandle.getProviderResourceUuid()).orElseThrow();
+            var defaults = readJson(profile.getResourceDefaultsJson());
+            var jdbc = "jdbc:postgresql://" + text(defaults,"runtimeDatabaseInternalHost",resolveRuntimeDatabaseInternalHost(database))
+                + ":" + text(defaults,"runtimeDatabasePort","5432") + "/" + database.postgresDatabase();
+            putEnv(env,"REST_CONNECTOR_JDBC_URL",text(defaults,"runtimeDatabaseJdbcUrl",jdbc),true);
+            restrictRecoveredConnector(env,readJson(databaseHandle.getMetadataJson()).path("postgresUser").asText());
+        }
+        var result = new java.util.TreeMap<String,String>();
+        env.forEach((key,var) -> {
+            if (!key.startsWith("PLATFORM_") && !"APP_BUILD_COMMIT".equals(key))
+                result.put(key,var.value());
+        });
+        return result;
+    }
+
     private AuthorizedCoolifyResource requireOwnedHandle(CoolifyConnection connection, DeploymentProviderResourceHandleEntity handle,
                                                         boolean allowAbsent) {
         if (!List.of(RESOURCE_KIND_APPLICATION, RESOURCE_KIND_CONNECTOR_APPLICATION,
@@ -3396,7 +3441,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
             || normalized.startsWith("DEPLOYING");
     }
 
-    private boolean applicationStopped(CoolifyApplicationSummary application) {
+    boolean applicationStopped(CoolifyApplicationSummary application) {
         if (application == null || !StringUtils.hasText(application.status())) {
             return false;
         }
