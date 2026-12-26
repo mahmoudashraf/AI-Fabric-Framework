@@ -519,6 +519,106 @@ class RuntimeDurableGoalIntegrationTest {
         chat.deleteConversation(client.conversation(), "erase-renewal-transport", client.request());
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"preview", "read", "before-save", "after-save", "revoked", "repinned", "cancel"})
+    void expiredAssertionRequiresFreshAuthorityAndPreservesReceipts(String mode) throws Exception {
+        var client = client("ACTIONS", "preview".equals(mode));
+        var writes = new ConcurrentLinkedQueue<String>();
+        var reads = new AtomicInteger();
+        var planning = new java.util.concurrent.CountDownLatch(1);
+        var finish = new java.util.concurrent.CountDownLatch(1);
+        var expired = new java.util.concurrent.atomic.AtomicBoolean();
+        var renewal = lease(client, List.of(), List.of("source-one"));
+        var calls = new AtomicInteger();
+        var segments = new ConcurrentLinkedQueue<Integer>();
+        var field = "clock";
+        var previous = org.springframework.test.util.ReflectionTestUtils.getField(durableHost, field);
+        var time = mock(Clock.class);
+        when(time.instant()).thenAnswer(inv -> Instant.now().plusSeconds(expired.get() ? 5 : 0));
+        doAnswer(call -> {
+            var work = call.getArgument(0, ChatQueryRequest.ConfigurationWork.class);
+            var response = renewal.apply(work, call.getArgument(1));
+            segments.add(work.segment());
+            response.put("previewOnly", work.previewOnly());
+            if (work.segment() == 2 && "revoked".equals(mode))
+                throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.UNAUTHORIZED);
+            if (work.segment() == 2 && "repinned".equals(mode))
+                response.withObject("/sourceVersions").put("source-one", "sha256:" + "b".repeat(64));
+            if (work.segment() == 1) response.withObject("/runtimeHeaders").put(assertions.authorizationHeaderName(),
+                assertions.tokenScheme() + " " + assertions.issueAssertion(
+                    client.auth().toBuilder().expiresAt(Instant.now().plusSeconds(4)).build()));
+            return response;
+        }).when(platform).renew(any(), nullable(String.class));
+        doAnswer(call -> {
+            WorkflowModelCallScope.beforeModelCall();
+            int attempt = calls.incrementAndGet();
+            if ("cancel".equals(mode)) {
+                planning.countDown();
+                assertThat(finish.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+            }
+            if (attempt == ("after-save".equals(mode) ? 2 : 1)) expired.set(true);
+            String decision;
+            if ("read".equals(mode) && reads.get() == 0)
+                decision = "{\"type\":\"ACTION\",\"action\":\"authoring_get_context\",\"parameters\":{}}";
+            else if (mode.endsWith("-save") && writes.isEmpty()) decision = save("Updated once.");
+            else decision = "{\"type\":\"COMPLETE\",\"message\":\"Ready for review.\"}";
+            return AIGenerationResponse.builder().content(decision).build();
+        }).when(core).generateContent(any(), any());
+        doAnswer(call -> {
+            String action = call.getArgument(0);
+            var result = MAPPER.createObjectNode();
+            if ("authoring_update_draft".equals(action)) {
+                String id = String.valueOf(call.getArgument(1, Map.class).get("operationId"));
+                writes.add(id);
+                result.put("operationId", id).put("status", "EXECUTED");
+            } else if ("authoring_get_context".equals(action)) {
+                reads.incrementAndGet();
+                result.putObject("configuration").put("value", "draft");
+            } else result.putObject("sourceCoverage").put("required", false);
+            return new AuthoringPlatformClient.Reply(200, result);
+        }).when(platform).call(anyString(), anyMap(), any());
+        var before = funded.readCurrent();
+        org.springframework.test.util.ReflectionTestUtils.setField(durableHost, field, time);
+        try {
+            var id = conversations.message(client.conversation(), client.turn(), client.body(), client.request()).getBody().getWorkId();
+            if ("cancel".equals(mode)) {
+                assertThat(planning.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+                conversations.interrupt(client.conversation(), "interrupt-expired",
+                    new ConversationHandoverController.Interruption(client.turn()), client.request());
+                finish.countDown();
+                await(id, client, ExecutionHandleStatus.CANCELLED);
+                assertThat(segments).doesNotContain(2);
+                assertThat(writes).isEmpty();
+                return;
+            }
+            if (List.of("revoked", "repinned").contains(mode)) {
+                await(id, client, ExecutionHandleStatus.PAUSED);
+                assertThat(segments).contains(1, 2);
+                assertThat(calls).hasValue(1);
+                assertThat(writes).isEmpty();
+                return;
+            }
+            await(id, client, ExecutionHandleStatus.SUCCEEDED);
+            var checkpoint = workflowCheckpoint(id, client);
+            assertThat(segments).contains(1, 2);
+            assertThat(checkpoint.state().name()).isEqualTo("COMPLETE");
+            assertThat(checkpoint.goal().segmentNumber()).isEqualTo(2);
+            int expectedWrites = mode.endsWith("-save") ? 1 : 0;
+            assertThat(writes).hasSize(expectedWrites);
+            assertThat(reads).hasValue("read".equals(mode) ? 1 : 0);
+            assertThat(calls).hasValue("preview".equals(mode) ? 2 : 3);
+            assertThat(checkpoint.usage().modelCalls()).isEqualTo(calls.get());
+            assertThat(checkpoint.usage().writes()).isEqualTo(expectedWrites);
+            assertThat(checkpoint.steps().stream().filter(step -> step.write()).map(step -> step.operationId()))
+                .containsExactlyElementsOf(writes);
+            assertThat(funded.readCurrent().chatAttempts()).isEqualTo(before.chatAttempts() + 1);
+        } finally {
+            finish.countDown();
+            org.springframework.test.util.ReflectionTestUtils.setField(durableHost, field, previous);
+            chat.deleteConversation(client.conversation(), "erase-expiry", client.request());
+        }
+    }
+
     @Test void sourceLessNativeGoalsPinAnEmptyFrozenMapRatherThanRemainingUnadmitted() throws Exception {
         var client = client(); renewSources(client, List.of());
         doAnswer(call -> {
@@ -1076,6 +1176,9 @@ class RuntimeDurableGoalIntegrationTest {
         return client("ACTIONS");
     }
     private Client client(String task) {
+        return client(task, false);
+    }
+    private Client client(String task, boolean preview) {
         String suffix = UUID.randomUUID().toString(), session = "cas-" + suffix, turn = "cat-" + suffix, goal = "cag-" + suffix;
         String conversation = "authoring-" + suffix; var profile = bundle.select(task, null);
         var scopes = new ArrayList<>(profile.requiredScopes()); scopes.addAll(List.of("chat:query", "chat:messages", "chat:conversations"));
@@ -1086,7 +1189,7 @@ class RuntimeDurableGoalIntegrationTest {
         var request = new org.springframework.mock.web.MockHttpServletRequest(); addPrivateRuntimeHeaders(request, authProperties, auth);
         var body = new ChatQueryRequest(); body.setQuery("Explain the selected editable draft.");
         body.setConfigurationWork(new ChatQueryRequest.ConfigurationWork(session, turn, task, profile.id(), "release-test",
-            bundle.contentHash(), false, 2, true, goal, goal, Instant.now().plusSeconds(3600), 1, 0, 1));
+            bundle.contentHash(), preview, 2, true, goal, goal, Instant.now().plusSeconds(3600), 1, 0, 1));
         return new Client(session, turn, goal, conversation, auth, request, body);
     }
     private void renew(Client client, String directive) {

@@ -7,6 +7,10 @@ import ai.fabric.intent.orchestration.OrchestrationContext;
 import ai.fabric.intent.orchestration.control.OrchestrationControlException;
 import ai.fabric.intent.orchestration.control.OrchestrationTurnGuard;
 import ai.fabric.intent.orchestration.conversation.ApprovedConversationSnapshot;
+import ai.fabric.intent.orchestration.workflow.WorkflowAllowance;
+import ai.fabric.intent.orchestration.workflow.WorkflowCheckpoint;
+import ai.fabric.intent.orchestration.workflow.WorkflowDelegation;
+import ai.fabric.intent.orchestration.workflow.WorkflowGoalProgress;
 import com.ai.fabric.budget.ProviderBudgetLedger.ChatReceipt;
 import com.ai.fabric.runtime.auth.*;
 import com.ai.fabric.runtime.budget.RuntimeBudgetTurnScopes;
@@ -75,6 +79,53 @@ class RuntimeDurableGoalHostTest {
             .isInstanceOf(ResponseStatusException.class);
         verifyNoInteractions(fixture.gateway);
     }
+
+    @Test void expiryCannotRestartAnActiveDelegationEvenBeforeItsFirstReceipt() {
+        var now = Instant.parse("2026-01-01T00:00:00Z");
+        var pending = new WorkflowGoalProgress.Delegation("child",
+            new WorkflowDelegation("review", "Read context", List.of(), List.of()), "definition");
+        var goal = new WorkflowGoalProgress(1, now.minusSeconds(60), now, WorkflowAllowance.Usage.empty(),
+            null, 0, 0, pending, List.of());
+        var current = new WorkflowCheckpoint("work", "request", "authority", "definition", now.plusSeconds(60), 3,
+            WorkflowAllowance.Usage.empty(), List.of(), WorkflowCheckpoint.State.PAUSED, null, List.of(),
+            "WORKFLOW_AUTHORITY_EXPIRED", goal);
+        assertThat(RuntimeDurableGoalHost.renewal(current, 1, 3, now.plusSeconds(1))).isNull();
+    }
+
+    @Test void onlyAnExpiredSafeCheckpointCanYieldWithinTheOriginalLimits() {
+        var now = Instant.parse("2026-01-01T00:00:00Z");
+        var goal = new WorkflowGoalProgress(1, now.minusSeconds(60), now,
+            WorkflowAllowance.Usage.empty(), null, 1, 1, null, List.of());
+        var current = new WorkflowCheckpoint("work", "request", "authority", "definition", now.plusSeconds(60), 3,
+            new WorkflowAllowance.Usage(0, 0, 1, 0), List.of(), WorkflowCheckpoint.State.PAUSED, null,
+            List.of(), "WORKFLOW_AUTHORITY_EXPIRED", goal);
+        var next = now.plusSeconds(1);
+        var renewed = RuntimeDurableGoalHost.renewal(current, 1, 3, next);
+        assertThat(renewed.state()).isEqualTo(WorkflowCheckpoint.State.YIELDED);
+        assertThat(renewed.version()).isEqualTo(4);
+        assertThat(renewed.goal().nextEligibleAt()).isEqualTo(next);
+        assertThat(renewed.goal().consecutiveNoProgress()).isEqualTo(2);
+        assertThat(renewed.goal().consecutivePlannerFailures()).isEqualTo(1);
+        assertThat(renewed.usage()).isEqualTo(current.usage());
+        assertThat(renewed.deadline()).isEqualTo(current.deadline());
+        assertThat(RuntimeDurableGoalHost.renewal(current, 1, 2, next)).isNull();
+        assertThat(RuntimeDurableGoalHost.renewal(current, 2, 3, next)).isNull();
+        assertThat(RuntimeDurableGoalHost.renewal(current, 1, 3, current.deadline())).isNull();
+        assertThat(RuntimeDurableGoalHost.renewal(renewed, 1, 3, next)).isNull();
+        for (var effect : List.of(WorkflowCheckpoint.Effect.OUTCOME_UNKNOWN,
+                WorkflowCheckpoint.Effect.DISPATCHING, WorkflowCheckpoint.Effect.CONFIRMATION_REQUIRED)) {
+            var step = new WorkflowCheckpoint.Step("op", "save", true, Map.of(), "fingerprint", effect, Map.of(), null);
+            var uncertain = new WorkflowCheckpoint("work", "request", "authority", "definition", current.deadline(),
+                4, new WorkflowAllowance.Usage(1, 1, 1, 0), List.of(step), current.state(), null, List.of(), current.stopCode(), goal);
+            assertThat(RuntimeDurableGoalHost.renewal(uncertain, 1, 3, next)).isNull();
+        }
+        for (String code : List.of("WORKFLOW_CONFIRMATION_REQUIRED", "AUTHORING_AUTHORITY_UNAVAILABLE", "PAUSED", "BUDGET_EXCEEDED")) {
+            var paused = new WorkflowCheckpoint("work", "request", "authority", "definition", current.deadline(),
+                3, current.usage(), List.of(), current.state(), null, List.of(), code, goal);
+            assertThat(RuntimeDurableGoalHost.renewal(paused, 1, 3, next)).isNull();
+        }
+    }
+
     @Test void submissionPreparationIsLocalAndKeepsTheOriginalQueryIdentityAndDeadline() throws Exception {
         var fixture = new Fixture();
         var root = fixture.root();

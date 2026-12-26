@@ -9,6 +9,8 @@ import ai.fabric.intent.orchestration.OrchestrationContext;
 import ai.fabric.intent.orchestration.conversation.ApprovedConversationSnapshot;
 import ai.fabric.intent.orchestration.control.OrchestrationControlException;
 import ai.fabric.intent.orchestration.workflow.WorkflowCheckpoint;
+import ai.fabric.intent.orchestration.workflow.WorkflowGoalPolicy;
+import ai.fabric.intent.orchestration.workflow.WorkflowGoalProgress;
 import com.ai.fabric.budget.ProviderBudgetLedger.ChatReceipt;
 import com.ai.fabric.runtime.auth.*;
 import com.ai.fabric.runtime.budget.RuntimeBudgetTurnScopes;
@@ -315,8 +317,20 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
                     var result = execute.apply(new AIExecutionRequest<>(persisted.specialistId(), persisted.input(),
                         trusted(identity, root.conversationId()).withCallerIdentity(liveCaller), binding,
                         min(persisted.deadline(), claim.deadline()), persisted.idempotencyKey()));
-                    if (guard.failure() != null && pauseAuthorityCheckpoint(claim, guard.failure()))
-                        result = paused(claim, persisted, guard.failure());
+                    if (guard.failure() != null) {
+                        if (pauseAuthorityCheckpoint(claim, guard.failure()))
+                            result = paused(claim, persisted, guard.failure());
+                    } else if (admission.strategy() != WorkflowSegmentGuard.Strategy.DELEGATED
+                        && result.status() == AIExecutionStatus.PAUSED
+                        && segmentDeadline.equals(identity.getAuthContext().getExpiresAt())
+                        && !clock.instant().isBefore(segmentDeadline) && segmentDeadline.isBefore(work.authorityDeadline())) {
+                        // The runner may persist an expiry instead of throwing it to the outer handler.
+                        var policy = required(registries).require(profile.specialist()).executionProfile().workflowPolicy().goal();
+                        var next = clock.instant().plus(policy.continuationDelay());
+                        if (next.isBefore(work.authorityDeadline()) && next.isBefore(claim.deadline())
+                            && scheduleRenewal(claim, work, state(scope, root.controlEpoch()), turn.lease(), policy, next))
+                            result = yielded(claim, persisted, next);
+                    }
                     var diagnostics = new LinkedHashMap<>(result.diagnostics());
                     diagnostics.put("providerDiagnostics", budget.providerDiagnostics());
                     diagnostics.put("authoringRequestRevision", work.requestRevision());
@@ -585,6 +599,50 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         return new OrchestrationControlException("AUTHORING_GOAL_SOURCE_PINS_MISSING", "Execution progress has no pinned source authority.");
     }
 
+    private boolean scheduleRenewal(GoalExecutionClaim claim, ConfigurationWork work, JsonNode live,
+            ConversationTurnLease lease, WorkflowGoalPolicy policy, Instant next) {
+        if (!policy.enabled() || !clock.instant().isBefore(lease.expiresAt())
+            || live.path("segmentLease").path("segment").asInt(-1) != work.segment()
+            || !claim.invocationId().equals(live.path("workId").asText())
+            || live.path("requestRevision").asLong(-1) != work.requestRevision()
+            || live.path("cancellationEpoch").asLong(-1) != work.cancellationEpoch()
+            || !lease.leaseId().equals(live.path("segmentLease").path("leaseId").asText())
+            || Set.of("PAUSED", "CANCELLED").contains(live.path("state").asText())) return false;
+        var latest = required(repositories).findById(claim.invocationId()).orElseThrow();
+        if (latest.status() != ExecutionHandleStatus.RUNNING || latest.attemptCount() != claim.attemptCount()
+            || !claim.leaseOwner().equals(latest.leaseOwner()) || latest.leaseUntil() == null
+            || !clock.instant().isBefore(latest.leaseUntil())) return false;
+        var store = new DurableWorkflowCheckpointStore(required(repositories), required(securities), mapper, clock, latest);
+        var checkpoint = store.find(claim.invocationId()).orElse(null);
+        if (checkpoint == null || checkpoint.goal() == null
+            || checkpoint.goal().consecutivePlannerFailures() >= policy.maxConsecutivePlannerFailures()) return false;
+        var replacement = renewal(checkpoint, work.segment(), policy.maxConsecutiveNoProgress(), next);
+        return replacement != null && store.compareAndSet(checkpoint, replacement);
+    }
+
+    static WorkflowCheckpoint renewal(WorkflowCheckpoint current, int segment, int maxNoProgress, Instant next) {
+        if (current == null || current.state() != WorkflowCheckpoint.State.PAUSED
+            || !"WORKFLOW_AUTHORITY_EXPIRED".equals(current.stopCode()) || current.goal() == null
+            || current.goal().segmentNumber() != segment || !next.isBefore(current.deadline())
+            || !current.questions().isEmpty() || current.activeDelegation() != null) return null;
+        for (var step : current.steps()) {
+            if (step.effect() != WorkflowCheckpoint.Effect.EXECUTED && step.effect() != WorkflowCheckpoint.Effect.REJECTED)
+                return null;
+        }
+        // Carry forward the original ledger and all receipts. An expiry without an
+        // observed action counts toward the published cross-segment stall limit.
+        var goal = current.goal();
+        int stalls = goal.consecutiveNoProgress();
+        if (current.usage().actions() == goal.segmentStartUsage().actions()) stalls++;
+        if (stalls >= maxNoProgress) return null;
+        var scheduled = new WorkflowGoalProgress(
+            goal.segmentNumber(), goal.segmentStartedAt(), goal.segmentDeadline(), goal.segmentStartUsage(),
+            next, stalls, goal.consecutivePlannerFailures(), goal.activeDelegation(), goal.recentFailures());
+        return new WorkflowCheckpoint(current.workId(), current.requestFingerprint(), current.authorityFingerprint(),
+            current.definitionFingerprint(), current.deadline(), current.version() + 1, current.usage(), current.steps(),
+            WorkflowCheckpoint.State.YIELDED, current.message(), current.questions(), "AUTHORING_SEGMENT_AUTHORITY_RENEWAL", scheduled);
+    }
+
     private boolean pauseAuthorityCheckpoint(GoalExecutionClaim claim, String code) {
         var latest = required(repositories).findById(claim.invocationId()).orElseThrow();
         if (latest.attemptCount() != claim.attemptCount() || !claim.leaseOwner().equals(latest.leaseOwner())) throw denied();
@@ -832,10 +890,13 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
             new AIExecutionFailure(code, "Authoring work is paused because current authority or execution state is unavailable.", false), now, now);
     }
     private AIExecutionResult<?> yielded(GoalExecutionClaim claim, AIExecutionRequest<?> request) {
+        return yielded(claim, request, clock.instant().plusSeconds(1));
+    }
+    private AIExecutionResult<?> yielded(GoalExecutionClaim claim, AIExecutionRequest<?> request, Instant next) {
         Instant now = clock.instant();
         return new AIExecutionResult<>(claim.invocationId(), request.specialistId(), AIExecutionStatus.YIELDED, null, List.of(),
             Map.of("workflow", Map.of("state", "YIELDED", "stopCode", "AUTHORING_SEGMENT_AUTHORITY_RENEWAL",
-                "nextEligibleAt", now.plusSeconds(1).toString())), null, now, now);
+                "nextEligibleAt", next.toString())), null, now, now);
     }
     private JsonNode workflow(ExecutionSnapshot snapshot) {
         if (snapshot.result() == null) return mapper.createObjectNode();
