@@ -25,7 +25,7 @@ import{CustomerWorkflowAssistance}from'/src/components/customer/CustomerWorkflow
 import{setPlatformAccessTokenProvider,platformRequest}from'/src/api/platformApi.ts';setPlatformAccessTokenProvider(async()=> 'assistant-fixture-token');
 function Editor(){const[value,setValue]=useState('Saved manual value');const[other,setOther]=useState('Keep this manual value');const[real]=useState(()=>new URLSearchParams(window.location.search).has('real'));
  const location=useLocation();const{brainId}=useParams();const params=new URLSearchParams(location.search);const kind=params.get('kind');
- if(params.has('workflowForm'))return <Box sx={{p:2}}><CustomerWorkflowAssistance draft={window.__workflowDraft} canEdit={true}/></Box>;
+ if(params.has('workflowForm'))return <Box sx={{p:2}}><CustomerWorkflowAssistance draft={window.__workflowDraft} canEdit={true} canAdmin={true} backgroundOnly={params.has('background')}/></Box>;
  if(real)return <SmartBrainShell session={{role:'CUSTOMER_ADMIN',actorId:'actor-37',customerId:'customer-37',authenticationMode:'SUPABASE',displayName:'Customer',authenticated:true}} onSignOut={async()=>{}}>{location.pathname.includes('/action-reviews')?<BrainActionReviewsPage/>:location.pathname.includes('/human-support')?<BrainHumanSupportPage/>:location.pathname.includes('/capabilities')?<BrainCapabilitiesPage/>:<BrainModelsPage/>}</SmartBrainShell>;
  const defaultOpen=params.has('defaultOpen');
  const scope=kind==='ENGAGE_APP'?{resourceKind:kind,resourceId:'app-37',task:'ENGAGE'}:kind==='DOCUMENT_SOURCE'?{resourceKind:kind,resourceId:'brain-37|target-stage|release-37|source-37',task:'DOCUMENT_PREPARATION'}:(defaultOpen?brainPageAssistantScope:brainAssistantScope)(location.pathname,location.search,brainId??'brain-37');
@@ -91,7 +91,7 @@ async function run(name, work, options = {}) {
     const requestedSession = path.match(/\/sessions\/(session-\d+)/)?.[1]
     if (requestedSession) session = sessions.get(requestedSession)
     if (path === '/api/platform/auth/session') return send({ actorId: 'actor-37', customerId: 'customer-37', role: 'CUSTOMER_ADMIN', authenticationMode: 'SUPABASE', authenticated: true })
-    if (workflowDraft && path === '/api/deployments/brain-37/workflow-actions') return send({ deploymentId: 'brain-37', readActions: ['authoring_get_context'], writeActions: ['authoring_update_draft'] })
+    if (workflowDraft && path === '/api/deployments/brain-37/workflow-actions') return send({ deploymentId: 'brain-37', readActions: options.background ? ['read_catalogue'] : ['authoring_get_context'], writeActions: options.background ? ['authoring_update_draft', 'save_catalogue'] : ['authoring_update_draft'] })
     if (workflowDraft && path === '/api/deployments/brain-37/draft') return send(workflowDraft)
     if (workflowDraft && path === '/api/deployment-drafts/draft-same' && method === 'PUT') { workflowDraft = { ...workflowDraft, ...input }; return send(workflowDraft) }
     if (path === '/api/configuration-assistant/status') return send({ enabled: !options.unavailable, ready: !options.unavailable, engine: 'CONFIGURED_BRAIN', documentFetchEnabled: Boolean(options.url), unavailableReason: options.unavailable ? 'Authoring provider is not configured.' : '', ...(options.missingAutonomousAvailability ? {} : { autonomousEnabled, autonomousUnavailableReason }), validationFeedback: options.validationFeedback === null ? undefined : options.validationFeedback ?? { defaultEnabled: true, maxCorrections: 2 } })
@@ -1481,6 +1481,37 @@ try {
     assert.equal(calls.filter(call => /\/apply$|publish|activate|disable/.test(call.path)).length, 0)
     await page.screenshot({ path: join(evidence, 'kit-guide-real-details.png') })
   }, { path: '/kits/kit-37' })
+  await run('workflow background autonomy saves explicit tasks without changing ordinary chat', async ({ page, calls }) => {
+    await page.getByRole('button', { name: 'Add background autonomy' }).click()
+    const section = page.getByRole('region', { name: 'Background autonomy' })
+    await section.getByLabel('Task code').fill('catalogue_review')
+    await section.getByRole('checkbox', { name: /read_catalogue/ }).check()
+    assert.equal(await section.getByText('authoring_update_draft').count(), 0)
+    await section.getByRole('button', { name: 'Add task', exact: true }).click()
+    await section.getByLabel('Task code').last().fill('CATALOGUE_REVIEW')
+    const save = section.getByRole('button', { name: 'Save workflow draft' })
+    assert.equal(await save.isDisabled(), true)
+    await section.getByLabel('Task code').last().fill('CATALOGUE_SUMMARY')
+    await section.getByRole('checkbox', { name: /save_catalogue/ }).check()
+    assert.equal(await save.isDisabled(), true)
+    await section.getByLabel('Write attempts').first().fill('1')
+    await save.click()
+    await section.getByText(/Workflow draft saved/).waitFor()
+    const saved = calls.find(call => call.method === 'PUT').input
+    assert.equal('providerConfig' in saved, false)
+    assert.equal(saved.behaviorConfig.other, 'keep')
+    const workflow = saved.behaviorConfig.workflowAssistance
+    assert.equal(workflow.entryPoint, 'APPLICATION_TASK')
+    assert.equal(workflow.policy.maxWriteSteps, 1)
+    assert.deepEqual(workflow.profiles[0].writeActions, ['save_catalogue'])
+    assert.equal(workflow.goal.enabled, true)
+    assert.deepEqual(workflow.profiles[0].readActions, ['read_catalogue'])
+    assert.equal(workflow.taskBindings[0].task, 'CATALOGUE_REVIEW')
+    assert.equal(workflow.taskBindings[1].task, 'CATALOGUE_SUMMARY')
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+    await page.screenshot({ path: join(evidence, 'background-autonomy-390.png'), fullPage: true })
+  }, { path: '/smart-brains/brain-37/responses?workflowForm&background', viewport: { width: 390, height: 844 },
+    background: true, workflowDraft: { id: 'draft-same', deploymentId: 'brain-37', behaviorConfig: { type: 'CONVERSATIONAL', other: 'keep' } } })
   await run('workflow editor saves prompts, bounded limits and tool switches without dropping unknown configuration', async ({ page, calls }) => {
     const section = page.getByRole('region', { name: 'Configuration workflows', exact: true })
     await section.getByLabel('Instructions', { exact: true }).fill('Use the actual receipts and explain the saved draft changes.')

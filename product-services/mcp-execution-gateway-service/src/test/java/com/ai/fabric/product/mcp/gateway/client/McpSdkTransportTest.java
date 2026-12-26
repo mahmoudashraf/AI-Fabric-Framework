@@ -1,6 +1,7 @@
 package com.ai.fabric.product.mcp.gateway.client;
 
 import com.ai.fabric.product.mcp.gateway.config.McpGatewayProperties;
+import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.Progress;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -21,6 +22,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -36,6 +40,118 @@ class McpSdkTransportTest {
     void closeFixtures() {
         clients.forEach(McpStreamableHttpClient::close);
         servers.forEach(server -> server.stop(0));
+    }
+
+    @Test
+    void concurrentSessionsIgnoreEachOthersActiveTokens() throws Exception {
+        var tokens = new java.util.concurrent.ConcurrentHashMap<Integer, String>();
+        var arrived = new CountDownLatch(2);
+        var client = client(Duration.ofSeconds(5), 8192);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<java.util.concurrent.Future<List<Progress>>> results = new ArrayList<>();
+            for (int i = 0; i < 2; i++) {
+                int index = i;
+                var server = fixture((exchange, request) -> {
+                    tokens.put(index, request.at("/params/_meta/progressToken").asText());
+                    arrived.countDown();
+                    try {
+                        if (!arrived.await(3, TimeUnit.SECONDS)) return;
+                    } catch (InterruptedException stopped) {
+                        Thread.currentThread().interrupt();
+                        return;
+                    }
+                    write(exchange, 200, "text/event-stream",
+                        tick(tokens.get(1 - index), 99) + tick(tokens.get(index), index + 0.5)
+                            + "data: " + response(request, mapper.createObjectNode().put("index", index)) + "\n\n");
+                });
+                results.add(pool.submit(() -> {
+                    try (var session = client.initialize(endpoint(server), null)) {
+                        var seen = new ArrayList<Progress>();
+                        var result = client.toolsCall(session, "read", mapper.createObjectNode(), null, seen::add);
+                        assertThat(result.path("index").intValue()).isEqualTo(index);
+                        return seen;
+                    }
+                }));
+            }
+            assertThat(results.get(0).get(8, TimeUnit.SECONDS)).containsExactly(new Progress(0.5, null));
+            assertThat(results.get(1).get(8, TimeUnit.SECONDS)).containsExactly(new Progress(1.5, null));
+            assertThat(tokens.get(0)).isNotBlank().isNotEqualTo(tokens.get(1));
+        }
+    }
+
+    @Test
+    void reusedSessionRetiresPriorTokenEvenOnToolErrorAndIgnoresInvalidValues() throws Exception {
+        var old = new AtomicReference<String>();
+        var server = fixture((exchange, request) -> {
+            String token = request.at("/params/_meta/progressToken").asText();
+            String previous = old.getAndSet(token);
+            String events = (previous == null ? "" : tick(previous, 88))
+                + tick(token, "12") + tick(token, -1) + tick(token, 0) + tick(token, 0)
+                + tick(token, 0.75) + tick(token, 0.5)
+                + "data: " + response(request, mapper.createObjectNode().put("isError", previous == null)) + "\n\n"
+                + tick(token, 99);
+            write(exchange, 200, "text/event-stream", events);
+        });
+        var client = client(Duration.ofSeconds(2), 8192);
+        var first = new ArrayList<Progress>();
+        var second = new ArrayList<Progress>();
+        try (var session = client.initialize(endpoint(server), null)) {
+            assertThat(client.toolsCall(session, "read", null, null, first::add).path("isError").booleanValue()).isTrue();
+            String token = old.get();
+            assertThat(client.toolsCall(session, "read", null, null, second::add).path("isError").booleanValue()).isFalse();
+            assertThat(old.get()).isNotEqualTo(token);
+        }
+        assertThat(first).containsExactly(new Progress(0, null), new Progress(0.75, null));
+        assertThat(second).containsExactlyElementsOf(first);
+    }
+
+    private String tick(String token, Object value) {
+        return "event: message\ndata: " + mapper.valueToTree(Map.of("jsonrpc", "2.0", "method", "notifications/progress",
+            "params", Map.of("progressToken", token, "progress", value))) + "\n\n";
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void timeoutOrCancellationRetiresTheTokenWithoutAReplay(boolean cancel) throws Exception {
+        var calls = new AtomicInteger();
+        var old = new AtomicReference<String>();
+        var received = new CountDownLatch(1);
+        var finished = new CountDownLatch(1);
+        var server = fixture((exchange, request) -> {
+            String token = request.at("/params/_meta/progressToken").asText();
+            if (calls.incrementAndGet() == 1) {
+                old.set(token);
+                write(exchange, 200, "text/event-stream", tick(token, 1)
+                    + "data: " + response(request, mapper.createObjectNode()).put("id", "foreign") + "\n\n");
+            } else {
+                write(exchange, 200, "text/event-stream", tick(old.get(), 99) + tick(token, 2)
+                    + "data: " + response(request, mapper.createObjectNode()) + "\n\n");
+            }
+        });
+        var client = client(Duration.ofSeconds(cancel ? 5 : 1), 8192);
+        List<Progress> first = new java.util.concurrent.CopyOnWriteArrayList<>();
+        List<Progress> next = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (var session = client.initialize(endpoint(server), null);
+             var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var pending = pool.submit(() -> {
+                try {
+                    return client.toolsCall(session, "read", null, null, tick -> {
+                        first.add(tick);
+                        received.countDown();
+                    });
+                } finally {
+                    finished.countDown();
+                }
+            });
+            assertThat(received.await(3, TimeUnit.SECONDS)).isTrue();
+            if (cancel) assertThat(pending.cancel(true)).isTrue();
+            else assertThatThrownBy(() -> pending.get(3, TimeUnit.SECONDS)).hasCauseInstanceOf(ResponseStatusException.class);
+            assertThat(finished.await(2, TimeUnit.SECONDS)).isTrue();
+            client.toolsCall(session, "read", null, null, next::add);
+        }
+        assertThat(first).containsExactly(new Progress(1, null));
+        assertThat(next).containsExactly(new Progress(2, null));
+        assertThat(calls.get()).isEqualTo(2);
     }
 
     @Test

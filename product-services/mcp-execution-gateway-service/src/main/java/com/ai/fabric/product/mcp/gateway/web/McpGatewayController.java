@@ -2,7 +2,6 @@ package com.ai.fabric.product.mcp.gateway.web;
 
 import com.ai.fabric.product.mcp.gateway.config.McpGatewayProperties;
 import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.ActionExecuteRequest;
-import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.ActionExecuteResponse;
 import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.DiscoveryRequest;
 import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.DiscoveryResponse;
 import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.ServerRequest;
@@ -11,12 +10,18 @@ import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.ServerVerific
 import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.ToolsCallRequest;
 import com.ai.fabric.product.mcp.gateway.model.McpGatewayContracts.ToolsResultResponse;
 import com.ai.fabric.product.mcp.gateway.service.McpGatewayExecutionService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.io.IOException;
 import java.time.Instant;
 import java.util.Map;
 
@@ -27,10 +32,12 @@ public class McpGatewayController {
     private final McpGatewayExecutionService executionService;
     private final McpGatewayProperties properties;
     private final Instant serverStartedAt;
+    private final ObjectMapper mapper;
 
     public McpGatewayController(McpGatewayExecutionService executionService,
-                                McpGatewayProperties properties) {
+                                McpGatewayProperties properties, ObjectMapper mapper) {
         this.executionService = executionService;
+        this.mapper = mapper;
         this.properties = properties;
         this.serverStartedAt = Instant.now();
     }
@@ -62,8 +69,17 @@ public class McpGatewayController {
     }
 
     @PostMapping("/api/internal/mcp/actions/execute")
-    public ActionExecuteResponse execute(@RequestBody ActionExecuteRequest request) {
-        return executionService.executeAction(request);
+    public ResponseEntity<?> execute(@RequestBody ActionExecuteRequest request, HttpServletRequest http,
+                                     HttpServletResponse response) throws IOException {
+        if (!MediaType.APPLICATION_NDJSON_VALUE.equalsIgnoreCase(http.getHeader("Accept"))) {
+            return ResponseEntity.ok(executionService.executeAction(request));
+        }
+        if (!executionService.permitsProgress(request)) {
+            return ResponseEntity.status(403).contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("success", false, "errorCode", "MCP_ACCESS_DENIED"));
+        }
+        new McpProgressStream(mapper).write(response, progress -> executionService.executeAction(request, progress));
+        return null;
     }
 
     @PostMapping("/api/internal/mcp/servers/tools/list")

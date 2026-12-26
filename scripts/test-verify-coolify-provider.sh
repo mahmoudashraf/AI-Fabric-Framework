@@ -42,4 +42,7 @@ COOLIFY_VERIFY_PRODUCTION=false
 COOLIFY_STAGING_BASE_URL=http://192.0.2.2:8000
 if result=$(check 2>&1); then exit 1; fi
 [[ "$result" == *'trusted staging controller'* ]]
+unset COOLIFY_STAGING_BASE_URL
+if result=$(check 2>&1); then exit 1; fi
+[[ "$result" == *'trusted staging controller'* ]]
 echo 'PASS: staging isolation, explicit production check, private headers and public HTTP refusal.'
