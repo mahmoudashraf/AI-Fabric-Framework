@@ -51,6 +51,8 @@ public final class ReviewedProductionTransfer {
     private final ObjectMapper mapper;
     private final ExternalIntegrationStore store;
     private final ExternalIntegrationIntegrity integrity;
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.ai.fabric.platform.backend.deployment.service.FleetConnectionContinuity continuity;
 
     ReviewedProductionTransfer(@Value("${platform.recovery.connection-reviews}") String encoded,
                                ObjectMapper mapper, ExternalIntegrationStore store, ExternalIntegrationIntegrity integrity) {
@@ -138,6 +140,20 @@ public final class ReviewedProductionTransfer {
             && !CustomerHostedTargetOwnership.isCustomerHosted(worker)
             && pin.worker().equals(worker.getId())
             && pin.placement().equals(DeploymentTargetProfileIdentity.fingerprint(mapper,worker)));
+    }
+
+    // Only the runtime resolver may project a new publication onto a reviewed predecessor.
+    // Ownership, approval and binding operations still use the exact original version.
+    String executionVersion(String brain, String worker, String requested) {
+        check(applies(brain,worker));
+        var rows = snapshot(pins.get(brain)).projections();
+        String original = rows.getFirst().scope().versionId();
+        check(rows.stream().allMatch(row -> original.equals(row.scope().versionId())));
+        if (!original.equals(requested)) {
+            check(continuity != null);
+            continuity.requireEquivalent(brain,worker,original,requested);
+        }
+        return original;
     }
 
     List<Profile> destination(DeploymentEntity brain, DeploymentTargetProfileEntity worker,

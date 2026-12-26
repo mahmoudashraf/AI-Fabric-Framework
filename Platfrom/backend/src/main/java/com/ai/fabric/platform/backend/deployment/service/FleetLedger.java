@@ -115,6 +115,32 @@ public class FleetLedger {
 
     record Handover(Item item, Manifest manifest, boolean rollback) {}
 
+    // A version can inherit an existing connection only during its approved handover
+    // or after verification. A plan, a cancelled drain or a stale claim is not authority.
+    String connectionFramework(String deployment, String target, String sourceVersion, String desiredVersion) {
+        var rows = db.query("""
+            select i.run_id, i.id, i.state from platform_fleet_item i
+            join platform_fleet_run r on r.id=i.run_id
+            left join platform_fleet_gate g on g.slot=1 and g.active_run=r.id
+            left join platform_fleet_claim c on c.item_id=i.id and c.deployment_id=i.deployment_id
+            where i.deployment_id=? and i.target_id=? and i.source_version=? and i.desired_version=?
+              and i.changed_fields='' and i.rollback_release is null and r.environment='production'
+              and r.approved_at is not null and r.approved_by is not null
+              and ((g.slot=1 and r.state='RUNNING' and i.state='DRAINING' and i.new_release is null)
+                or (g.slot=1 and i.state in ('APPLYING','VERIFYING') and c.release_id=i.new_release)
+                or (i.state='VERIFIED' and i.new_release is not null))
+            """, (rs,n) -> new String[]{rs.getString(1),rs.getString(2),rs.getString(3)},
+            deployment,target,sourceVersion,desiredVersion);
+        require(rows.size()==1,"FLEET_CONNECTION_SCOPE");
+        var row = rows.getFirst();
+        boolean verified = "VERIFIED".equals(row[2]);
+        var report = read(row[0],!verified);
+        String phase = verified ? "VERIFY" : "DRAINING".equals(row[2]) ? "DRAIN" : "APPLY";
+        require("production".equals(report.manifest().environment()) && report.evidence().stream()
+            .anyMatch(e -> row[1].equals(e.itemId()) && phase.equals(e.phase())),"FLEET_CONNECTION_RECEIPT");
+        return report.manifest().framework();
+    }
+
     // A signed manifest is not sufficient to dispatch. Demand the current approved
     // campaign, its single claim and the matching immutable command receipt.
     Handover handover(String deployment, String target, String version, String artifact,

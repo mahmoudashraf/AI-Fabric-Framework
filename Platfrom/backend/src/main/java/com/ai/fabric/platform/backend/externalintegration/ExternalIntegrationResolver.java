@@ -192,7 +192,8 @@ public class ExternalIntegrationResolver {
         if (productionTransfer != null && productionTransfer.applies(deployment.getId(), targetId)) {
             if (migration != null && migration.deploymentId().equals(deploymentId) && migration.targetProfileId().equals(targetId))
                 throw conflict("CONFLICTING_CONNECTION_REVIEWS");
-            profiles = productionTransfer.destination(deployment, target, offer.getId(), versionId, profiles);
+            String approved = productionTransfer.executionVersion(deploymentId,targetId,versionId);
+            profiles = productionTransfer.destination(deployment, target, offer.getId(), approved, profiles);
         }
         return new Context(deployment, version, targetId, profiles, offer.getId(),
             DeploymentTargetProfileIdentity.fingerprint(mapper, target));
@@ -244,7 +245,11 @@ public class ExternalIntegrationResolver {
                 var target = targets.findById(context.targetId()).orElseThrow(() -> conflict("TARGET_REQUIRED"));
                 approvedProfiles = productionTransfer.destination(context.deployment(), target, context.offerId(),
                     approvedVersion.getId(), approvedProfiles);
-                productionTransfer.requireSettings(expected, profile, approval.config(), approval.accountScope());
+                String approved = productionTransfer.executionVersion(expected.deploymentId(),expected.targetProfileId(),
+                    expected.versionId());
+                Scope reviewed = new Scope(expected.offerId(),expected.customerId(),expected.tenantId(),expected.deploymentId(),
+                    approved,expected.targetProfileId(),expected.bindingSlotId(),expected.profileId());
+                productionTransfer.requireSettings(reviewed, profile, approval.config(), approval.accountScope());
             }
             if (!approvedProfiles.contains(approval.profile())) {
                 throw conflict("APPROVAL_STALE_OR_FOREIGN");

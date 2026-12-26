@@ -250,13 +250,19 @@ class FleetCoordinatorTest {
         when(deployments.isRecoveryDestination("worker")).thenReturn(true);
         var started=running();
         var item=started.items().getFirst().id();
+        assertThatThrownBy(() -> ledger.connectionFramework("brain","worker","v1","v2"))
+            .hasMessageContaining("CONNECTION_SCOPE");
         assertThatThrownBy(() -> ledger.handover("brain","worker","v2","dsa-new",item,null,false))
             .hasMessageContaining("NOT_READY");
         var drain=step(started,Op.DRAIN,proof(started,"PREPARE","old",0));
         var saved=mock(DeploymentReleaseSummary.class);when(saved.id()).thenReturn("new");
         when(deployments.applyRecoveredFleetVersion(any(),eq("dsa-new"),anyString())).thenReturn(saved);
         assertThat(ledger.handover("brain","worker","v2","dsa-new",item,null,false).item().id()).isEqualTo(item);
+        assertThat(ledger.connectionFramework("brain","worker","v1","v2")).isEqualTo("0.8.82");
+        assertThatThrownBy(() -> ledger.connectionFramework("brain","other","v1","v2")).hasMessageContaining("CONNECTION_SCOPE");
+        assertThatThrownBy(() -> ledger.connectionFramework("brain","worker","other","v2")).hasMessageContaining("CONNECTION_SCOPE");
         var sent=step(drain,Op.APPLY,proof(drain,"DRAINED","old",0));
+        assertThat(ledger.connectionFramework("brain","worker","v1","v2")).isEqualTo("0.8.82");
         verify(deployments,never()).applyVersion(any(),any(),any(),any(),any(),any());
         assertThat(ledger.handover("brain","worker","v2","dsa-new",null,"new",false).item().id()).isEqualTo(item);
         assertThatThrownBy(() -> ledger.handover("other","worker","v2","dsa-new",null,"new",false))
@@ -266,6 +272,7 @@ class FleetCoordinatorTest {
         assertThatThrownBy(() -> ledger.handover("brain","worker","v1","dsa-old",null,"new",true))
             .hasMessageContaining("DISPATCH_MISSING");
         var failed=step(sent,Op.FAIL,proof(sent,"FAILED","new",0));
+        assertThatThrownBy(() -> ledger.connectionFramework("brain","worker","v1","v2")).hasMessageContaining("CONNECTION_SCOPE");
         var original=mock(FleetRollback.Predecessor.class);
         when(rollback.predecessor(any())).thenReturn(original);
         var previous=mock(DeploymentSourceArtifactSummary.class); when(previous.id()).thenReturn("dsa-old");
