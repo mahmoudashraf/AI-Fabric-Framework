@@ -364,6 +364,12 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
         boolean deskEnabled = DeskTargetConfigurationResolver.usesDesk(readJson(version.getBehaviorConfigJson()));
         boolean ticketActions = com.ai.fabric.platform.backend.desk.DeskSupportTicketConfiguration.requested(
             readJson(version.getActionsConfigJson()), readJson(version.getRoutingConfigJson()));
+        boolean chatOnly = stagingTransfer != null && stagingTransfer.chatOnly(deployment, profile);
+        if (chatOnly) {
+            FleetReleaseTrust.require(!deskEnabled && !ticketActions, "FLEET_STAGING_SUPPORT_CHANGED");
+            StagingSupportChatOnly.requireDisabled(readJson(version.getActionsConfigJson()),
+                readJson(version.getRoutingConfigJson()), readJson(version.getBehaviorConfigJson()));
+        }
         if (deskEnabled || ticketActions) {
             if (deskBindingProvisioner == null) throw new IllegalStateException("Desk target provisioner is unavailable.");
             tracked(progressTracker, "prepare_desk_target_binding", "Prepare the selected target's Desk binding and credentials.", () -> {
@@ -677,9 +683,10 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
         String publicConnector = connectorApplication == null
             ? publicRuntime
             : normalizeRuntimeBaseUrl(connectorApplication.fqdn());
-        String deskOrigin = deskEnabled && stagingTransfer != null
+        // Staging Support retains the private runtime network even when Desk is retired.
+        String deskOrigin = (deskEnabled || chatOnly) && stagingTransfer != null
             ? stagingTransfer.privateDeskOrigin(deployment, profile, version.getId(),
-                !installation.selfHosted() && requiresDurableConnectorPersistence(version)
+                !installation.selfHosted() && (chatOnly || requiresDurableConnectorPersistence(version))
                     && (embedded || connectorApplication != null),
                 publicRuntime != null || publicConnector != null, placement)
             : null;
@@ -706,7 +713,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
             }
             connectorRuntimeBaseUrl = "http://127.0.0.1:" + internalServicePort(runtimePortsExposes, runtimeHealthCheckPort, DEFAULT_RUNTIME_PORT);
             runtimeConnectorBaseUrl = ConnectorPlacement.ORIGIN;
-        } else if (requiresDurableConnectorPersistence(version) && connectorApplication != null) {
+        } else if ((chatOnly || requiresDurableConnectorPersistence(version)) && connectorApplication != null) {
             String runtimeInternalName = integrationInternalName(deployment, profile, SERVICE_ROLE_RUNTIME);
             String connectorInternalName = integrationInternalName(deployment, profile, SERVICE_ROLE_CONNECTOR);
             CoolifyApplicationSummary finalConnectorApplication = connectorApplication;

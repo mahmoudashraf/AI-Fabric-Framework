@@ -388,6 +388,25 @@ class SupportRuntimeAccessServiceTest {
   }
 
   @Test
+  void chatOnlyKeepsTheSavedDeskSettingsButNeverAdvertisesOrSignsForDesk() {
+    var original = installation.getConfigurationJson();
+    when(supportSettings.chatOnly()).thenReturn(true);
+    version.setBehaviorConfigJson("""
+        {"conversationHandover":{"enabled":true},"specialistAssistance":{"enabled":true,
+         "compiled":{"invocations":[{"requiredScopes":["support:tickets:create","chat:handover:control","specialist:diagnostics"]}]}}}
+        """);
+    var result = service.bootstrap("sup-1");
+    assertThat(result.configuration().at("/capabilities/tickets").booleanValue()).isFalse();
+    assertThat(result.configuration().at("/capabilities/handover").booleanValue()).isFalse();
+    assertThat(result.configuration().path("support").has("ticketProviderBindingId")).isFalse();
+    assertThat(result.conversationHandover().path("enabled").asBoolean(true)).isFalse();
+    assertThat(installation.getConfigurationJson()).isEqualTo(original);
+    verify(authority).issueReviewedIntegrationSessionHeaders(any(), eq(version), eq(release), eq("private-case-principal"),
+        org.mockito.ArgumentMatchers.argThat(scopes -> scopes.containsAll(List.of("chat:query", "support:diagnostics:read", "specialist:diagnostics"))
+            && scopes.stream().noneMatch(s -> s.startsWith("chat:handover:") || s.startsWith("support:tickets:"))));
+  }
+
+  @Test
   void ordinaryAiChatBootstrapDoesNotDependOnDeskTicketProviderAvailability() {
     var owner =
         new com.ai.fabric.platform.backend.support.SupportContracts.Requester(

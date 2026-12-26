@@ -13,6 +13,8 @@ public class SupportSettings {
     private final Environment environment;
     private final DeploymentRepository deployments;
     private final DeploymentTargetProfileRepository targets;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.ai.fabric.platform.backend.externalintegration.ReviewedStagingTransfer stagingTransfer;
 
     public SupportSettings(Environment environment, DeploymentRepository deployments, DeploymentTargetProfileRepository targets) {
         this.environment = environment; this.deployments = deployments; this.targets = targets;
@@ -34,6 +36,14 @@ public class SupportSettings {
         return binding;
     }
 
+    public boolean chatOnly() {
+        if (stagingTransfer == null) return false;
+        var scoped = binding();
+        return stagingTransfer.chatOnly(
+            deployments.findById(scoped.deploymentId()).orElseThrow(SupportPolicy::unavailable),
+            targets.findById(scoped.targetProfileId()).orElseThrow(SupportPolicy::unavailable));
+    }
+
     public String diagnosticServiceKeySecretName() {
         requireEnabled();
         return config("diagnostics.service-key-secret-name");
@@ -42,7 +52,7 @@ public class SupportSettings {
     public String deskBindingId() { requireEnabled(); return config("desk.binding-id"); }
     public String deskContextSecretName() { requireEnabled(); return config("desk.context-service-key-secret-name"); }
     public boolean deskResolveEnabled() {
-        requireEnabled(); return environment.getProperty("platform.support.desk.resolve-enabled", Boolean.class, false);
+        requireEnabled(); return !chatOnly() && environment.getProperty("platform.support.desk.resolve-enabled", Boolean.class, false);
     }
 
     private String config(String key) {

@@ -1620,6 +1620,16 @@ public class DeploymentService {
 
     // Fleet releases compile a frozen publication, never the workspace's editable draft.
     DeploymentVersionEntity compileFleetVersion(DeploymentEntity deployment, DeploymentVersionEntity applied, String reservedVersion) {
+        return compileFleetVersion(deployment, applied, reservedVersion, false);
+    }
+
+    DeploymentVersionEntity compileChatOnlyFleetVersion(DeploymentEntity deployment, DeploymentVersionEntity applied, String reservedVersion) {
+        FleetReleaseTrust.require("staging".equals(deployment.getEnvironmentName()), "FLEET_STAGING_SUPPORT_CHANGED");
+        return compileFleetVersion(deployment, applied, reservedVersion, true);
+    }
+
+    private DeploymentVersionEntity compileFleetVersion(DeploymentEntity deployment, DeploymentVersionEntity applied,
+                                                        String reservedVersion, boolean chatOnly) {
         deploymentAccessService.requireDeploymentAdminAccess(deployment);
         assertDeletionNotPending(deployment, "upgrade");
         assertNotArchived(deployment, "upgrade");
@@ -1634,7 +1644,7 @@ public class DeploymentService {
             || versionRepository.existsById(reservedVersion))) {
             throw new ResponseStatusException(CONFLICT, "FLEET_VERSION_UNAVAILABLE");
         }
-        return compilePublication(deployment, source, reservedVersion);
+        return compilePublication(deployment, chatOnly ? StagingSupportChatOnly.draft(source, objectMapper) : source, reservedVersion);
     }
 
     private DeploymentVersionEntity compilePublication(DeploymentEntity deployment, DeploymentDraftEntity draft, String reservedVersion) {
