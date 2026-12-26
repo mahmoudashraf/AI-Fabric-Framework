@@ -21,7 +21,14 @@ import org.springframework.web.server.ResponseStatusException;
 import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
-class ExternalWorkerBindingTest {
+public class ExternalWorkerBindingTest {
+    public static void configurePublishedWorker(com.ai.fabric.platform.backend.deployment.entity.DeploymentVersionEntity version) {
+        var fixture = new ExternalWorkerBindingTest();
+        fixture.behavior.put("schemaVersion", "loomai-deployment-behavior-v1").put("contractVersion", 1);
+        version.setBehaviorConfigJson(fixture.compile().toString());
+        version.setActionsConfigJson(fixture.actions.toString());
+    }
+
     private final ObjectMapper mapper = new ObjectMapper();
     private final WorkflowAssistanceCompiler compiler = new WorkflowAssistanceCompiler(mapper);
     private final ObjectNode behavior = mapper.createObjectNode().put("type", "CONVERSATIONAL");

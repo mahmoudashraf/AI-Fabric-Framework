@@ -43,6 +43,39 @@ import static org.mockito.Mockito.when;
 class RailwayProvisioningPlanServiceTest {
 
     @Test
+    void workerCommandsReachTheRuntimeCeilingButNotTheManagerOrOrdinaryChat() throws Exception {
+        var version = version();
+        com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBindingTest.configurePublishedWorker(version);
+        var mapper = new ObjectMapper();
+        var behavior = mapper.readTree(version.getBehaviorConfigJson());
+        var compiled = behavior.at("/workflowAssistance/compiled");
+        assertThat(compiled.at("/profiles/0/allowedActions")).isEmpty();
+        assertThat(compiled.at("/profiles/1/allowedActions")).hasSize(5);
+        var pins = compiled.path("workerActionPins").properties().stream()
+            .map(Map.Entry::getKey).collect(Collectors.toSet());
+        assertThat(pins).hasSize(4);
+        var actions = (com.fasterxml.jackson.databind.node.ObjectNode) mapper.readTree(version.getActionsConfigJson());
+        actions.withArray("actions").addObject().put("name", "unrelated_business_action")
+            .put("accessMode", "WRITE_ONLY").put("enabled", true);
+        version.setActionsConfigJson(actions.toString());
+
+        var service = executorOverridePlanService();
+        var env = envMap(service.buildPlan(deployment(), version, null, "stage", "a".repeat(64)).services().runtime().env());
+        var expected = new java.util.HashSet<>(pins);
+        expected.add("worker_record_proposal");
+        assertThat(env.get("AI_EXECUTION_CAPABILITIES_ALLOWED_ACTIONS").split(","))
+            .containsExactlyInAnyOrderElementsOf(expected);
+        for (String command : pins) {
+            assertThat(env.getOrDefault("LOOMAI_RUNTIME_READ_ACTION_RESOLUTION_ALLOWED_ACTIONS", ""))
+                .doesNotContain(command);
+        }
+        ((com.fasterxml.jackson.databind.node.ObjectNode) behavior.path("workflowAssistance")).put("enabled", false);
+        version.setBehaviorConfigJson(behavior.toString());
+        assertThat(envMap(service.buildPlan(deployment(), version, null, "stage", "a".repeat(64)).services().runtime().env()))
+            .doesNotContainKey("AI_EXECUTION_CAPABILITIES_ALLOWED_ACTIONS");
+    }
+
+    @Test
     void tasksInjectPublishedResourcesWithoutChangingChatOrAddingStateInfrastructure() throws Exception {
         var artifacts = mock(DeploymentArtifactService.class);
         when(artifacts.toBundleSummary(org.mockito.ArgumentMatchers.any())).thenReturn(new DeploymentArtifactBundleSummary(
@@ -3188,6 +3221,8 @@ class RailwayProvisioningPlanServiceTest {
 
     private RailwayProvisioningPlanService executorOverridePlanService() {
         var artifactService = mock(DeploymentArtifactService.class);
+        when(artifactService.workflowAssistanceArtifactUrl(org.mockito.ArgumentMatchers.any()))
+            .thenReturn("https://platform.example/workflow.json");
         when(artifactService.toBundleSummary(org.mockito.ArgumentMatchers.any())).thenReturn(
             new DeploymentArtifactBundleSummary(
                 "dep-123", "ver-123", "v1", "hash-123",

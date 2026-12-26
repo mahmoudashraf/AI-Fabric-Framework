@@ -502,7 +502,12 @@ public class RailwayProvisioningPlanService {
                 profile.path("writeActions").forEach(value -> allowedActions.add(value.asText()));
             }
             runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_CAPABILITIES_REGISTERED_VECTOR_SPACES", String.join(",", spaces)));
-            if (worker) allowedActions.add(com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.PROPOSAL);
+            if (worker) {
+                // External commands are pinned during compilation, not declared as manual READ/WRITE actions.
+                // This deployment ceiling does not grant them to the manager or ordinary chat.
+                behaviorConfig.at("/workflowAssistance/compiled/workerActionPins").fieldNames().forEachRemaining(allowedActions::add);
+                allowedActions.add(com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.PROPOSAL);
+            }
             runtimeEnv.add(new RailwayEnvVarSummary("AI_EXECUTION_CAPABILITIES_ALLOWED_ACTIONS", String.join(",", allowedActions)));
         }
         boolean deploymentKnowledgeSpecialistEnabled = !"SMART_BRAIN".equals(deploymentBehaviorType);
