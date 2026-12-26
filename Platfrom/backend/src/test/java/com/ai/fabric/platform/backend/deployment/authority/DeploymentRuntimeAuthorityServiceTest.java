@@ -572,6 +572,34 @@ class DeploymentRuntimeAuthorityServiceTest {
             .hasMessageContaining("does not match");
     }
 
+    @Test void retiredDocumentSourceCanOnlyBeCheckedForIntegrityAndNeverUsedForAccess() {
+        var frozen = release("production", "retired-release");
+        var release = releases.findById(frozen.releaseId()).orElseThrow();
+        release.setStatus("APPLIED_VERIFIED");
+        release.setVerificationStatus("PASSED");
+        release.setDocumentBindingFingerprint("b".repeat(64));
+        var target = targets.findById("production").orElseThrow();
+        Runnable inspect = () -> service.verifyRetiredRecoverySource(deployment, version, release, frozen.fingerprint());
+        principal(com.ai.fabric.platform.backend.security.PlatformRole.PLATFORM_ADMIN);
+        assertThatThrownBy(inspect::run).isInstanceOf(ResponseStatusException.class);
+        target.setActive(false);
+        clearInvocations(deployments, secrets);
+        inspect.run();
+        verify(deployments, never()).findByIdForUpdate(anyString());
+        verify(secrets, never()).save(any());
+        assertThatThrownBy(() -> service.requireReleaseUnchangedForRead(deployment, version, release))
+            .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> service.releaseEnvironmentPlanForProvisioning(deployment, version, release))
+            .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> service.verifyRetiredRecoverySource(deployment,version,release,"mismatch"))
+            .isInstanceOf(ResponseStatusException.class);
+        release.setVerificationStatus("SKIPPED");
+        assertThatThrownBy(inspect::run).isInstanceOf(ResponseStatusException.class);
+        release.setVerificationStatus("PASSED");
+        principal(com.ai.fabric.platform.backend.security.PlatformRole.CUSTOMER_ADMIN);
+        assertThatThrownBy(inspect::run).isInstanceOf(ResponseStatusException.class);
+    }
+
     @Test void readValidationSharesFrozenChecksWithoutTakingTheProvisioningFence() {
         var frozen = release("staging", "read-release");
         var release = releases.findById(frozen.releaseId()).orElseThrow();

@@ -280,8 +280,9 @@ public class ProductionRecoveryReview {
         check(!history.isEmpty() && p.release().equals(history.getFirst().getId()));
         retained(p);
         recoveryArtifact(brain.getId(),source);
-        authorities.requireReleaseUnchangedForRead(brain,version,source);
         if (retry) requireFailedAttempt(p,image);
+        if (retry && !from.isActive()) authorities.verifyRetiredRecoverySource(brain,version,source,p.authority());
+        else authorities.requireReleaseUnchangedForRead(brain,version,source);
     }
 
     // A retired source can supply a verified snapshot, never a dispatch destination.

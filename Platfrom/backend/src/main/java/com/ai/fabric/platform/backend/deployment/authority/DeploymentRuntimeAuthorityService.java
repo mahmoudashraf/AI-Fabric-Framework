@@ -32,6 +32,7 @@ import org.springframework.jdbc.core.BeanPropertyRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.util.StringUtils;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -260,13 +261,27 @@ public class DeploymentRuntimeAuthorityService {
         return requirePersistedReleaseUnchanged(deployment, version, release, ReleaseCheck.READ);
     }
 
-    private enum ReleaseCheck { READ, PROVISION, DRAIN }
+    /** Integrity check only. Never return a binding or issue credentials for an inactive source. */
+    @Transactional(readOnly = true)
+    public void verifyRetiredRecoverySource(DeploymentEntity deployment, DeploymentVersionEntity version,
+                                             DeploymentReleaseEntity release, String approvedFingerprint) {
+        var actor = PlatformSecurityContext.currentPrincipal();
+        if (actor == null || actor.role() != com.ai.fabric.platform.backend.security.PlatformRole.PLATFORM_ADMIN
+            || release == null || !StringUtils.hasText(approvedFingerprint)
+            || !approvedFingerprint.equals(release.getRuntimeAuthorityFingerprint())) {
+            throw conflict("An independently reviewed recovery source is required.");
+        }
+        access.requireDeploymentOperatorAccess(deployment);
+        requirePersistedReleaseUnchanged(deployment, version, release, ReleaseCheck.RETIRED_SOURCE);
+    }
+
+    private enum ReleaseCheck { READ, PROVISION, DRAIN, RETIRED_SOURCE }
 
     private Snapshot requirePersistedReleaseUnchanged(DeploymentEntity deployment,
                                                        DeploymentVersionEntity version,
                                                        DeploymentReleaseEntity release,
                                                        ReleaseCheck check) {
-        boolean forUpdate = check != ReleaseCheck.READ;
+        boolean forUpdate = check == ReleaseCheck.PROVISION || check == ReleaseCheck.DRAIN;
         if (deployment == null || version == null || release == null
             || deployment.getId() == null || version.getId() == null || release.getId() == null
             || !deployment.getId().equals(release.getDeploymentId())
@@ -290,9 +305,16 @@ public class DeploymentRuntimeAuthorityService {
         required(current.getTenantId());
         var target = rows != null ? rows.target() : workerRow(com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity.class,
             "select * from deployment_target_profiles where id=?", () -> targets.findById(release.getTargetProfileId()).orElseThrow(), release.getTargetProfileId());
-        if (!target.isActive() || current.getArchivedAt() != null || "ARCHIVED".equals(current.getStatus())) throw conflict("Target authority is unavailable for an inactive target or archived deployment.");
+        boolean retired = check == ReleaseCheck.RETIRED_SOURCE;
+        if (target.isActive() == retired || current.getArchivedAt() != null || "ARCHIVED".equals(current.getStatus()))
+            throw conflict("Target authority is unavailable for an inactive target or archived deployment.");
         var persistedRelease = rows != null ? rows.release() : workerRow(DeploymentReleaseEntity.class, "select * from platform_deployment_releases where id=?",
             () -> release(current, release.getTargetProfileId(), release.getId()), release.getId());
+        if (retired && (!"APPLIED_VERIFIED".equals(persistedRelease.getStatus())
+            || !"PASSED".equals(persistedRelease.getVerificationStatus())
+            || !StringUtils.hasText(persistedRelease.getDocumentBindingFingerprint()))) {
+            throw conflict("The retired source must be a verified document release.");
+        }
         var persistedVersion = rows != null ? rows.version() : workerRow(DeploymentVersionEntity.class, "select * from platform_deployment_versions where id=?",
             () -> version(current, version.getId()), version.getId());
         if (!Objects.equals(current.getCustomerId(), deployment.getCustomerId())
