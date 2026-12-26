@@ -42,6 +42,11 @@ final class RecoveryIndexProbe {
 
     static DeploymentProviderConnectivityProbeSummary read(ObjectMapper mapper, DeploymentEntity brain,
             DeploymentReleaseEntity release, ProductionRecoveryReview.DocumentImage image) {
+        return read(mapper,brain,release,image,false);
+    }
+
+    static DeploymentProviderConnectivityProbeSummary read(ObjectMapper mapper, DeploymentEntity brain,
+            DeploymentReleaseEntity release, ProductionRecoveryReview.DocumentImage image, boolean fleet) {
         try {
             // The API is unprivileged. A writable path would make the worker proof forgeable.
             for (var path : new Path[]{RECEIPT.getParent(), RECEIPT}) {
@@ -49,7 +54,9 @@ final class RecoveryIndexProbe {
                 require(Integer.valueOf(0).equals(attributes.get("uid")) && ((int)attributes.get("mode") & 0022)==0);
             }
             require(Files.isRegularFile(RECEIPT,LinkOption.NOFOLLOW_LINKS) && Files.size(RECEIPT)<=2048);
-            return verify(mapper,brain,release,image,mapper.readTree(Files.readAllBytes(RECEIPT)),Instant.now());
+            var receipt = mapper.readTree(Files.readAllBytes(RECEIPT));
+            return fleet ? verifyFleet(mapper,brain,release,image,receipt,Instant.now())
+                : verify(mapper,brain,release,image,receipt,Instant.now());
         } catch (IOException | RuntimeException error) {
             throw unavailable();
         }
@@ -57,15 +64,33 @@ final class RecoveryIndexProbe {
 
     static DeploymentProviderConnectivityProbeSummary verify(ObjectMapper mapper, DeploymentEntity brain,
             DeploymentReleaseEntity release, ProductionRecoveryReview.DocumentImage image, JsonNode receipt, Instant now) {
+        require(!receipt.has("phase") && release.getVerificationRunId()!=null
+            && release.getVerificationRunId().equals(receipt.path("blockedRun").textValue())
+            && release.getCreatedAt()!=null && receipt.path("checkedAt").asLong()>=release.getCreatedAt().getEpochSecond());
+        return verifyScope(mapper,brain,release,image,receipt,now);
+    }
+
+    static DeploymentProviderConnectivityProbeSummary verifyFleet(ObjectMapper mapper, DeploymentEntity brain,
+            DeploymentReleaseEntity release, ProductionRecoveryReview.DocumentImage image, JsonNode receipt, Instant now) {
+        // The operator can check the drained index before Apply because the operation ID is reserved.
+        require("FLEET_PRE_APPLY".equals(receipt.path("phase").textValue()) && !receipt.has("blockedRun")
+            && image.release().equals(receipt.path("predecessor").textValue())
+            && image.digest().equals(receipt.path("runtimeImage").textValue())
+            && image.inventory().equals(receipt.path("inventory").textValue())
+            && release.getCreatedAt()!=null && receipt.path("checkedAt").asLong()<=release.getCreatedAt().getEpochSecond()
+            && receipt.path("empty").isBoolean() && receipt.path("empty").booleanValue());
+        return verifyScope(mapper,brain,release,image,receipt,now);
+    }
+
+    private static DeploymentProviderConnectivityProbeSummary verifyScope(ObjectMapper mapper, DeploymentEntity brain,
+            DeploymentReleaseEntity release, ProductionRecoveryReview.DocumentImage image, JsonNode receipt, Instant now) {
         var scope = mapper.createObjectNode().put("customer",brain.getCustomerId()).put("tenant",brain.getTenantId())
             .put("deployment",brain.getId()).put("target",release.getTargetProfileId());
         var checked = receipt.path("checkedAt");
         require(checked.isIntegralNumber() && checked.canConvertToLong() && checked.asLong() <= now.getEpochSecond()
             && now.getEpochSecond()-300 < checked.asLong() && release.getUpdatedAt()!=null
-            && release.getCreatedAt()!=null && checked.asLong()>=release.getCreatedAt().getEpochSecond()
             && brain.getId().equals(release.getDeploymentId()) && image.artifact().equals(release.getSourceArtifactId())
-            && image.replacement().equals(release.getId()) && release.getVerificationRunId()!=null
-            && release.getVerificationRunId().equals(receipt.path("blockedRun").textValue())
+            && image.replacement().equals(release.getId())
             && release.getId().equals(receipt.path("release").textValue())
             && image.manifest().equals(receipt.path("manifest").textValue())
             && DeploymentEvidenceFingerprint.hash(mapper,scope).equals(receipt.path("scope").textValue())

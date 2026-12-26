@@ -269,6 +269,22 @@ class FleetCoordinatorTest {
         verifyNoInteractions(deployments);
     }
 
+    @Test void ordinaryProofCannotDrainOrReplaceARecoveredDocumentRuntime() throws Exception {
+        var run=running();
+        when(inspection.needsDocumentProof("brain","worker")).thenReturn(true);
+        assertThatThrownBy(() -> step(run,Op.DRAIN,proof(run,"PREPARE","old",0)))
+            .hasMessageContaining("FLEET_FRESH_PROOF_REQUIRED");
+        var extended=new java.util.HashSet<>(checks);
+        extended.addAll(Set.of("documentSelection","rollbackSelection","indexBackup"));
+        var prepare=sign("observation",new Proof(run.run().environment(),"brain","worker","old",run.run().scopeHash(),
+            "PREPARE",digest,digest,Instant.now().getEpochSecond(),1000,500,10,extended));
+        var drained=step(run,Op.DRAIN,prepare);
+        assertThatThrownBy(() -> step(drained,Op.APPLY,proof(drained,"DRAINED","old",0)))
+            .hasMessageContaining("FLEET_FRESH_PROOF_REQUIRED");
+        assertThat(step(drained,Op.RELEASE,proof(drained,"REOPENED","old",0)).run().state()).isEqualTo("CANCELLED");
+        verifyNoInteractions(deployments,versions);
+    }
+
     @Test void reservationStopsPlanningAndDrainButNotSignedReleaseOfOriginalWriter() throws Exception {
         when(inspection.recoveryReserved("brain","worker","old")).thenReturn(true);
         assertThatThrownBy(() -> service.preview(plan)).hasMessageContaining("RECOVERY_RESERVED");

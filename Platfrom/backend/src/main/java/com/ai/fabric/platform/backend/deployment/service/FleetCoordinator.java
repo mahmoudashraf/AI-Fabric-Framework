@@ -185,7 +185,8 @@ public class FleetCoordinator {
                             "FLEET_UNCERTAIN_OUTCOME");
                         proof = proof(report,current,request,"ROLLBACK",current.newRelease(),report.manifest().runtime().index());
                         var original = rollback.predecessor(current);
-                        compatible(current,current.sourceVersion(),current.sourceArtifact());
+                        if (!deployments.compatibleDocumentRollback(original))
+                            compatible(current,current.sourceVersion(),current.sourceArtifact());
                         ledger.clear(current,current.newRelease());
                         var release = deployments.restoreFleetVersion(original,request.operationKey());
                         ledger.claim(current,current.sourceVersion(),release.id(),true);
@@ -265,6 +266,13 @@ public class FleetCoordinator {
             default -> checks.addAll(List.of("permissions","isolation","readback","journey","clients","savedResult"));
         }
         if ("MANAGED_ASSISTANT".equals(item.mode())) checks.addAll(List.of("workflow","mount","budget"));
+        if (inspection.needsDocumentProof(item.deploymentId(),item.targetId())) {
+            switch (phase) {
+                case "PREPARE" -> checks.addAll(List.of("documentSelection","rollbackSelection","indexBackup"));
+                case "DRAINED","ROLLBACK" -> checks.addAll(List.of("documentSelection","privateIndex","emptyIndex"));
+                case "VERIFIED","RESTORED" -> checks.addAll(List.of("documentSelection","privateIndex","reindexed"));
+            }
+        }
         return trust.proof(request.observation(),report.run().scopeHash(),phase,report.run().environment(),
             item.deploymentId(),item.targetId(),release,image,checks);
     }

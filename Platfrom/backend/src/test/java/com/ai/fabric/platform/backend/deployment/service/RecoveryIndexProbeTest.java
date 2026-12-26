@@ -82,6 +82,30 @@ class RecoveryIndexProbeTest {
         verifyNoInteractions(http);
     }
 
+    @Test void fleetPreflightCannotBeUsedAsALegacyRecheckOrForAnotherIndex() {
+        assertThatThrownBy(() -> RecoveryIndexProbe.verifyFleet(mapper,brain,release,image,receipt,now))
+            .isInstanceOf(IllegalStateException.class);
+        var fleet = receipt.deepCopy();
+        fleet.remove("blockedRun");
+        fleet.put("phase","FLEET_PRE_APPLY").put("predecessor","old").put("runtimeImage","image")
+            .put("inventory","inventory").put("empty",true).put("checkedAt",999);
+        release.setCreatedAt(now);
+        assertThat(RecoveryIndexProbe.verifyFleet(mapper,brain,release,image,fleet,now).status()).isEqualTo("READY");
+        rejected(fleet);
+        fleet.fieldNames().forEachRemaining(key -> {
+            var invalid = fleet.deepCopy();
+            invalid.remove(key);
+            assertThatThrownBy(() -> RecoveryIndexProbe.verifyFleet(mapper,brain,release,image,invalid,now))
+                .isInstanceOf(IllegalStateException.class);
+        });
+        for (var invalid : List.of(fleet.deepCopy().put("checkedAt",700),fleet.deepCopy().put("empty",false),
+                fleet.deepCopy().put("blockedRun","attempt"),fleet.deepCopy().put("predecessor","wrong"),
+                fleet.deepCopy().put("runtimeImage","wrong"),fleet.deepCopy().put("inventory","wrong"))) {
+            assertThatThrownBy(() -> RecoveryIndexProbe.verifyFleet(mapper,brain,release,image,invalid,now))
+                .isInstanceOf(IllegalStateException.class);
+        }
+    }
+
     @Test void everyBoundaryIsRequired() {
         receipt.fieldNames().forEachRemaining(field->{
             var incomplete=receipt.deepCopy();

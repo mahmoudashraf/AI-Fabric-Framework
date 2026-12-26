@@ -5,7 +5,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Supplier;
 
-/** A document recovery may start only with the separately sealed, release-specific worker volume. */
+/** The worker volume must match the reviewed selection before the application starts. */
 final class RecoveryPublication {
     static final String MOUNT = "/run/loomai-review";
     private static final String S3 = "LOOMAI_DOCUMENTS_S3_";
@@ -18,7 +18,17 @@ final class RecoveryPublication {
 
     static boolean replaced(String key) { return REPLACED.contains(key); }
 
-    static void awaitMount(String app, String release, Supplier<List<CoolifyApplicationStorageSummary>> read) {
+    static String volumeKey(ProductionRecoveryReview.DocumentImage image, DocumentFleetTransition transition) {
+        if (transition==null) return image.replacement();
+        if (transition.forwardRelease().equals(image.replacement())) {
+            require(transition.brainManifest().equals(image.manifest()));
+            return transition.brainManifest();
+        }
+        require(transition.rollbackRelease().equals(image.replacement()) && transition.rollbackManifest().equals(image.manifest()));
+        return image.replacement();
+    }
+
+    static void awaitMount(String app, String key, Supplier<List<CoolifyApplicationStorageSummary>> read) {
         // The operator attaches the volume only after verifying the committed release and the local read-only bind.
         // Never ask Coolify to create a blank volume on a missing or wrong worker.
         long stop = System.nanoTime() + java.time.Duration.ofSeconds(90).toNanos();
@@ -27,7 +37,7 @@ final class RecoveryPublication {
             if (!mounts.isEmpty()) {
                 var volume = mounts.getFirst();
                 require(mounts.size()==1 && "persistent".equals(volume.type())
-                    && (app+"-approved-"+release).equals(volume.name()) && MOUNT.equals(volume.mountPath())
+                    && (app+"-approved-"+key).equals(volume.name()) && MOUNT.equals(volume.mountPath())
                     && (volume.hostPath()==null || volume.hostPath().isBlank()));
                 return;
             }

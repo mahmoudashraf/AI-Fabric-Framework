@@ -68,6 +68,10 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
     private ProductionRecoveryReview productionReview;
 
     private ProductionRecoveryReview.DocumentImage publication(CoolifyProvisioningSource source, DeploymentReleaseEntity release) {
+        if (productionReview!=null && productionReview.fleetDocuments(release.getDeploymentId(),release.getTargetProfileId())!=null) {
+            DocumentRetry.require(source!=null && source.sourceArtifact()!=null);
+            return productionReview.requirePublication(release,source.sourceArtifact());
+        }
         if (source==null || source.sourceArtifact()==null
             || !ProductionRecoveryReview.DOCUMENT_RUNTIME.equals(source.sourceArtifact().getServiceName())) return null;
         if (productionReview==null) throw new IllegalStateException("Document recovery is not enabled.");
@@ -324,10 +328,16 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
             )
             .filter(handle -> StringUtils.hasText(handle.getProviderResourceUuid()));
         boolean replacingRuntime = existingRuntime.isPresent();
-        var retryImage = productionReview==null ? null : productionReview.documentRetryForDispatch(release);
+        var transition = productionReview==null ? null : productionReview.fleetDocuments(deployment.getId(),profile.getId());
+        var retryImage = productionReview==null ? null : transition==null
+            ? productionReview.documentRetryForDispatch(release) : productionReview.fleetPublication(release);
         if (retryImage!=null) {
             DocumentRetry.require(!embedded && replacingRuntime && externalAiState==null && requiresDurableConnectorPersistence(version));
-            retryImage.retry().requireOwned(resourceHandleRepository,deployment,profile.getId(),retryImage.binding());
+            if (transition==null)
+                retryImage.retry().requireOwned(resourceHandleRepository,deployment,profile.getId(),retryImage.binding());
+            else
+                retryImage.retry().requireOwned(resourceHandleRepository,deployment,profile.getId(),retryImage.binding(),
+                    transition.resourceOwners(release.getId()));
         }
         existingRuntime.ifPresent(handle -> {
             if (placement != ConnectorPlacement.from(readJson(handle.getMetadataJson())))
@@ -518,8 +528,8 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
             DocumentRetry.require(retryImage.equals(publication) && retryImage.retry().application().equals(runtimeApplication.uuid()));
         }
         if (publication != null) {
-            tracked(progressTracker, "verify_document_publication", "Verify the release-specific document volume.", () -> {
-                RecoveryPublication.awaitMount(runtimeApplication.uuid(), release.getId(),
+            tracked(progressTracker, "verify_document_publication", "Verify the approved document volume.", () -> {
+                RecoveryPublication.awaitMount(runtimeApplication.uuid(), RecoveryPublication.volumeKey(publication,transition),
                     () -> coolifyApiClient.listApplicationStorages(connection, runtimeApplication.uuid()));
                 return null;
             });

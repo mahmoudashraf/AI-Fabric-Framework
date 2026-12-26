@@ -44,6 +44,7 @@ public class DeploymentProvisioningService {
                 && manifest.framework().equals(deploymentConfigCompiler.frameworkVersion()),"FLEET_RECOVERY_SCOPE_DRIFT");
             productionRecovery.requireFleet(deployment,targetProfile,approval.item().sourceRelease(),
                 manifest.runtimeArtifact(),manifest.runtime().index(),manifest.framework());
+            productionRecovery.requireFleetHandover(approval,version,release);
         }
         if ((!reviewed || handover) && fleetRollback != null
             && !java.util.Objects.equals(deploymentConfigCompiler.frameworkVersion(),version.getAiFabricFrameworkVersion()))

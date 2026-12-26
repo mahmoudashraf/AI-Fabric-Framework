@@ -48,6 +48,11 @@ record DocumentRetry(String failed, String manifest, String authority, String st
     }
 
     void requireOwned(DeploymentProviderResourceHandleRepository repo, DeploymentEntity brain, String target, String binding) {
+        requireOwned(repo,brain,target,binding,List.of(failed));
+    }
+
+    void requireOwned(DeploymentProviderResourceHandleRepository repo, DeploymentEntity brain, String target, String binding,
+                      List<String> allowedReleases) {
         var rows = repo.findByDeploymentIdAndTargetProfileIdOrderByUpdatedAtDesc(brain.getId(),target);
         require(rows.size()==4 && repo.ownershipRecordCount(brain.getId(),target)==3
             && repo.ownedDocumentRetryResources(brain.getId(),target,brain.getTenantId(),brain.getCustomerId())==3);
@@ -61,7 +66,8 @@ record DocumentRetry(String failed, String manifest, String authority, String st
             if ("EXTERNAL_DOCUMENT_STORAGE_BINDING".equals(kind)) {
                 require(id.equals(row.getId()) && row.getReleaseId()==null && "CONFIGURED".equals(row.getStatus()));
             } else {
-                require(failed.equals(row.getReleaseId()) && id.equals(row.getProviderResourceUuid()));
+                require(row.getReleaseId()!=null && allowedReleases.contains(row.getReleaseId())
+                    && id.equals(row.getProviderResourceUuid()));
             }
         }
     }

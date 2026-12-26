@@ -383,6 +383,19 @@ public class DeploymentService {
     }
 
     public List<DeploymentSourceArtifactSummary> listCompatibleSourceArtifacts(String deploymentId, String versionId) {
+        return compatibleSourceArtifacts(deploymentId,versionId,null);
+    }
+
+    boolean compatibleDocumentRollback(FleetRollback.Predecessor original) {
+        var docs = fleetDocuments(original.deployment(),original.target());
+        return docs!=null && docs.previous().artifact().equals(original.artifact())
+            && compatibleSourceArtifacts(original.deployment(),original.version(),original.artifact()).stream()
+                .anyMatch(a -> original.artifact().equals(a.id()) && docs.previous().digest().equals(a.imageDigest())
+                    && ProductionRecoveryReview.DOCUMENT_RUNTIME.equals(a.serviceName()));
+    }
+
+    private List<DeploymentSourceArtifactSummary> compatibleSourceArtifacts(String deploymentId, String versionId,
+                                                                          String retainedArtifact) {
         DeploymentEntity deployment = getDeployment(deploymentId);
         deploymentAccessService.requireDeploymentOperatorAccess(deployment);
         DeploymentVersionEntity version = versionRepository.findById(versionId)
@@ -402,7 +415,8 @@ public class DeploymentService {
             deploymentBehaviorCatalogService.releaseRequirements(behaviorConfig);
         return deploymentSourceArtifactService.list(null).stream()
             .filter(artifact -> artifact.promotedAt() != null)
-            .filter(artifact -> !ProductionRecoveryReview.DOCUMENT_RUNTIME.equals(artifact.serviceName()))
+            .filter(artifact -> !ProductionRecoveryReview.DOCUMENT_RUNTIME.equals(artifact.serviceName())
+                || retainedArtifact!=null && retainedArtifact.equals(artifact.id()))
             .filter(artifact -> DeploymentSourceArtifactRole.RUNTIME.name().equals(artifact.artifactRole()))
             .filter(artifact -> sourceArtifactSupports(artifact, version, requirements))
             .toList();
@@ -1611,6 +1625,10 @@ public class DeploymentService {
         return productionRecovery != null && productionRecovery.fleetCandidate(id,release);
     }
 
+    DocumentFleetTransition fleetDocuments(String id, String target) {
+        return productionRecovery == null ? null : productionRecovery.fleetDocuments(id,target);
+    }
+
     void requireRecoveredCandidate(DeploymentEntity brain, DeploymentTargetProfileEntity target, String release,
                                    FleetReleaseTrust.Manifest manifest) {
         FleetInventory.actor();
@@ -1958,6 +1976,7 @@ public class DeploymentService {
         }
         DeploymentTargetProfileEntity targetProfile = deploymentProvisioningService.selectedTargetProfile(targetProfileId);
         ProductionRecoveryReview.RetainedImage retained = null;
+        DocumentFleetTransition transition = null;
         if (recoverySource != null) {
             if (productionRecovery == null) throw new ResponseStatusException(CONFLICT, "Recovery is disabled.");
             retained = productionRecovery.requireApply(deployment, recoverySource, version, targetProfile);
@@ -1967,6 +1986,8 @@ public class DeploymentService {
             var handover = fleetLedger.handover(deploymentId,targetProfile.getId(),versionId,sourceArtifactId,
                 fleetItem,null,original!=null);
             requireRecoveredCandidate(deployment,targetProfile,handover.item().sourceRelease(),handover.manifest());
+            transition = fleetDocuments(deploymentId,targetProfile.getId());
+            if (transition!=null) transition.requireHandover(objectMapper,handover,version);
         }
         if (CustomerHostedTargetOwnership.isCustomerHosted(targetProfile)) {
             throw new ResponseStatusException(CONFLICT,
@@ -1986,7 +2007,8 @@ public class DeploymentService {
         }
         if (recoverySource == null && StringUtils.hasText(sourceArtifactId)
                 && ProductionRecoveryReview.DOCUMENT_RUNTIME.equals(
-                    deploymentSourceArtifactService.require(sourceArtifactId.trim()).getServiceName())) {
+                    deploymentSourceArtifactService.require(sourceArtifactId.trim()).getServiceName())
+                && (original==null || transition==null || !transition.previous().artifact().equals(sourceArtifactId))) {
             throw new ResponseStatusException(CONFLICT, "This image is restricted to reviewed document recovery.");
         }
         releaseRepository.findTopByDeploymentIdOrderByCreatedAtDesc(deploymentId)
@@ -2045,7 +2067,12 @@ public class DeploymentService {
         if (publication != null && releaseRepository.existsById(publication.replacement())) {
             throw new ResponseStatusException(CONFLICT, "The reserved recovery release already exists.");
         }
-        release.setId(publication == null ? generateId("rel") : publication.replacement());
+        if (transition!=null) {
+            release.setId(original==null ? transition.forwardRelease() : transition.rollbackRelease());
+            FleetReleaseTrust.require(!releaseRepository.existsById(release.getId()),"FLEET_RELEASE_ALREADY_USED");
+        } else {
+            release.setId(publication == null ? generateId("rel") : publication.replacement());
+        }
         release.setDeploymentId(deploymentId);
         release.setDeploymentVersionId(versionId);
         release.setStatus("APPLY_REQUESTED");
@@ -2084,6 +2111,7 @@ public class DeploymentService {
             targetProfile
         );
         if (publication != null) productionRecovery.insertReserved(release, publication);
+        if (transition!=null) productionRecovery.insertFleetDocumentRelease(release);
         if (authorityCandidate != null) {
             releaseRepository.saveAndFlush(release);
             RuntimeAuthorityBinding.Snapshot authorityRelease = runtimeAuthorityService.freezeReleaseForAuthorizedApply(

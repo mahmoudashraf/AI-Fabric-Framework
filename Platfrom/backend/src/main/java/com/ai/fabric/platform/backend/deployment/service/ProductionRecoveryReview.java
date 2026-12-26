@@ -37,7 +37,13 @@ public class ProductionRecoveryReview {
             this(release,artifact,digest,inventory,binding,replacement,manifest,null);
         }
     }
-    record FleetWindow(String source, String recovered, String authority, String artifact, String image, String framework) {}
+    record FleetWindow(String source, String recovered, String authority, String artifact, String image, String framework,
+                       @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                       DocumentFleetTransition documents) {
+        FleetWindow(String source, String recovered, String authority, String artifact, String image, String framework) {
+            this(source,recovered,authority,artifact,image,framework,null);
+        }
+    }
     record Review(String destination, String placementHash, long until, String armed, List<Pin> pins,
                   DocumentImage documentImage, FleetWindow fleet) {
         Review(String destination, String placementHash, long until, String armed, List<Pin> pins, DocumentImage image) {
@@ -107,10 +113,16 @@ public class ProductionRecoveryReview {
             check(r.armed()==null && replacement==null && fleet.recovered().matches("rel-[0-9a-f]{8}")
                 && fleet.authority().matches("[a-f0-9]{64}") && fleet.artifact().matches("dsa-[a-z0-9-]{1,64}")
                 && fleet.image().matches("sha256:[a-f0-9]{64}") && StringUtils.hasText(fleet.framework())
-                && r.pins().stream().noneMatch(p -> p.release().equals(fleet.recovered()))
-                && r.pins().stream().anyMatch(p -> "runtime".equals(p.kind()) && p.release().equals(fleet.source())
-                    && !p.artifact().equals(fleet.artifact()) && !p.image().equals(fleet.image())
-                    && !p.framework().equals(fleet.framework())));
+                && r.pins().stream().noneMatch(p -> p.release().equals(fleet.recovered())));
+            var source = r.pins().stream().filter(p -> p.release().equals(fleet.source())).findFirst()
+                .orElseThrow(ProductionRecoveryReview::blocked);
+            check(!source.artifact().equals(fleet.artifact()) && !source.image().equals(fleet.image())
+                && !source.framework().equals(fleet.framework()));
+            if (fleet.documents()==null) check("runtime".equals(source.kind()));
+            else {
+                check(r.pins().size()==1);
+                fleet.documents().validate(source,fleet);
+            }
         }
         if (replacement != null) {
             if (replacement.retry()!=null) {
@@ -149,6 +161,36 @@ public class ProductionRecoveryReview {
         return review.fleet()!=null && fleetCandidate(brain,review.fleet().recovered());
     }
 
+    // Inspection must still recognize a drained predecessor after the window expires.
+    // Neither applying nor dispatching a publication is authorized by this lookup.
+    DocumentFleetTransition fleetDocuments(String brain, String target) {
+        var w = review.fleet();
+        if (w==null || w.documents()==null || !destination().equals(target)
+                || !review.pins().getFirst().brain().equals(brain)) return null;
+        return w.documents();
+    }
+
+    DocumentImage fleetPublication(DeploymentReleaseEntity release) {
+        var docs = fleetDocuments(release.getDeploymentId(),release.getTargetProfileId());
+        if (docs==null) return null;
+        check(fleetCandidateForDispatch(release.getDeploymentId()));
+        var prior = releases.findById(review.fleet().recovered()).orElseThrow(ProductionRecoveryReview::blocked);
+        return docs.publication(mapper,prior,release,review.fleet());
+    }
+
+    void insertFleetDocumentRelease(DeploymentReleaseEntity release) {
+        check(fleetPublication(release)!=null);
+        entityManager.persist(release);
+        entityManager.flush();
+    }
+
+    void requireFleetHandover(FleetLedger.Handover approval, DeploymentVersionEntity version, DeploymentReleaseEntity release) {
+        var docs = fleetDocuments(release.getDeploymentId(),release.getTargetProfileId());
+        if (docs==null) return;
+        docs.requireHandover(mapper,approval,version);
+        check(fleetPublication(release)!=null);
+    }
+
     // The recovery receipt and the independently pinned replacement limit Fleet to
     // an existing installation. Neither a target reservation nor an offer suffices.
     void requireFleet(DeploymentEntity brain, DeploymentTargetProfileEntity target, String recovered,
@@ -165,8 +207,16 @@ public class ProductionRecoveryReview {
         var prior = releases.findById(recovered).orElseThrow(ProductionRecoveryReview::blocked);
         for (var r : List.of(source,prior)) {
             check(BrainRebuildService.verified(r) && r.getAppliedAt()!=null
-                && p.brain().equals(r.getDeploymentId()) && p.version().equals(r.getDeploymentVersionId())
-                && p.artifact().equals(r.getSourceArtifactId()) && !StringUtils.hasText(r.getDocumentBindingFingerprint()));
+                && p.brain().equals(r.getDeploymentId()) && p.version().equals(r.getDeploymentVersionId()));
+        }
+        check(p.artifact().equals(source.getSourceArtifactId()));
+        if (w.documents()==null) {
+            check(p.artifact().equals(prior.getSourceArtifactId()) && !StringUtils.hasText(source.getDocumentBindingFingerprint())
+                && !StringUtils.hasText(prior.getDocumentBindingFingerprint()));
+        } else {
+            var recovery = w.documents().previous();
+            requireDocumentArtifact(p,recovery);
+            requireFailedAttempt(p,recovery);
         }
         check(p.source().equals(source.getTargetProfileId()) && p.authority().equals(source.getRuntimeAuthorityFingerprint())
             && review.destination().equals(prior.getTargetProfileId()) && w.authority().equals(prior.getRuntimeAuthorityFingerprint()));
@@ -180,6 +230,7 @@ public class ProductionRecoveryReview {
             check(p.brain().equals(receipt.path("deploymentId").asText())
                 && p.release().equals(receipt.path("sourceRelease").asText())
                 && review.destination().equals(receipt.path("target").asText()));
+            if (w.documents()!=null) w.documents().requirePredecessor(mapper,prior,receipt);
         } catch (java.io.IOException | IllegalArgumentException invalid) { throw blocked(); }
         retained(p);
         var next = artifacts.require(artifact);
@@ -211,6 +262,14 @@ public class ProductionRecoveryReview {
     }
 
     DocumentImage requirePublication(DeploymentReleaseEntity release, DeploymentSourceArtifactEntity artifact) {
+        var fleet = fleetPublication(release);
+        if (fleet!=null) {
+            var service = review.fleet().documents().rollbackRelease().equals(release.getId())
+                ? DOCUMENT_RUNTIME : "ai-fabric-runtime";
+            check(fleet.artifact().equals(artifact.getId()) && fleet.digest().equals(artifact.getImageDigest())
+                && service.equals(artifact.getServiceName()));
+            return fleet;
+        }
         var image = documentImage(release.getDeploymentId(),review.armed());
         check(image!=null && image.replacement().equals(release.getId())
             && review.destination().equals(release.getTargetProfileId())
@@ -225,6 +284,11 @@ public class ProductionRecoveryReview {
         check(p != null && p.artifact().equals(source.getSourceArtifactId()));
         var patch = documentImage(id, source.getId());
         if (patch == null) return p.artifact();
+        requireDocumentArtifact(p,patch);
+        return patch.artifact();
+    }
+
+    private void requireDocumentArtifact(Pin p, DocumentImage patch) {
         var original = artifacts.require(p.artifact());
         var updated = artifacts.require(patch.artifact());
         check("documents".equals(p.kind()) && DOCUMENT_RUNTIME.equals(updated.getServiceName())
@@ -235,7 +299,6 @@ public class ProductionRecoveryReview {
             && original.getCapabilityManifestHash().equals(updated.getCapabilityManifestHash())
             && StringUtils.hasText(original.getCapabilityManifestJson())
             && original.getCapabilityManifestJson().equals(updated.getCapabilityManifestJson()));
-        return patch.artifact();
     }
 
     static String placementHash(ObjectMapper mapper, DeploymentTargetProfileEntity target) {

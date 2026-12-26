@@ -40,6 +40,10 @@ class FleetInspection {
         return publisher.isRecoveryDestination(targetId) && !publisher.isRecoveredCandidate(id,release);
     }
 
+    boolean needsDocumentProof(String id, String targetId) {
+        return publisher.fleetDocuments(id,targetId)!=null;
+    }
+
     void requireWindow(Snapshot snapshot, Manifest manifest) {
         String target = snapshot.current().getTargetProfileId();
         if (publisher.isRecoveryDestination(target))
@@ -55,13 +59,13 @@ class FleetInspection {
         return DeploymentEvidenceFingerprint.hash(mapper, mapper.valueToTree(value));
     }
 
-    private JsonNode read(String value) {
+    private static JsonNode read(ObjectMapper mapper,String value) {
         try { return mapper.readTree(value); }
         catch (Exception invalid) { throw denied("FLEET_INVALID_PUBLICATION"); }
     }
 
-    private ObjectNode configuration(DeploymentVersionEntity version) {
-        var manifest = read(version.getManifestJson());
+    static ObjectNode configuration(ObjectMapper mapper,DeploymentVersionEntity version) {
+        var manifest = read(mapper,version.getManifestJson());
         require(manifest instanceof ObjectNode && version.getDeploymentId().equals(manifest.path("deploymentId").textValue())
             && version.getId().equals(manifest.path("versionId").textValue())
             && version.getAiFabricFrameworkVersion().equals(manifest.path("aiFabricFrameworkVersion").textValue()),
@@ -122,13 +126,15 @@ class FleetInspection {
         DeploymentEnvironmentPolicyGuard.requireAllowed(brain, profile);
         authority.requireReleaseUnchangedForRead(brain, before, r);
         var old = artifacts.require(r.getSourceArtifactId());
-        require(m.service().equals(old.getServiceName()) && old.getPromotedAt()!=null
+        var documents = publisher.fleetDocuments(id,target);
+        boolean recovered = documents!=null && documents.retained(r,old,m);
+        require((m.service().equals(old.getServiceName()) || recovered) && old.getPromotedAt()!=null
             && m.environment().equals(old.getPromotionChannel()) && "RUNTIME".equals(old.getArtifactRole())
             && old.getImageDigest()!=null && old.getImageDigest().matches("sha256:[a-f0-9]{64}")
-            && before.getAiFabricFrameworkVersion().equals(read(old.getCapabilityManifestJson()).path("aiFabricVersion").asText()),
+            && before.getAiFabricFrameworkVersion().equals(read(mapper,old.getCapabilityManifestJson()).path("aiFabricVersion").asText()),
             "FLEET_ROLLBACK_ARTIFACT_MISSING");
         var mode = "loomai-configuration-assistant".equals(old.getServiceName()) ? "MANAGED_ASSISTANT"
-            : ConnectorPlacement.from(read(before.getProviderConfigJson())).name();
+            : ConnectorPlacement.from(read(mapper,before.getProviderConfigJson())).name();
         require(m.modes().contains(mode) && (m.framework().equals(before.getAiFabricFrameworkVersion())
             || m.predecessors().contains(before.getAiFabricFrameworkVersion())), "FLEET_INCOMPATIBLE");
         var observed = observe(profile, r, old, mode);
@@ -138,12 +144,14 @@ class FleetInspection {
             compiler.requireRuntimeArtifactCompatible(next);
             require(next == before || !next.isReindexRequired(), "FLEET_REINDEX_REVIEW_REQUIRED");
         }
-        var config = configuration(next);
+        var config = configuration(mapper,next);
+        var approvedConfig = documents==null ? hash(config) : documents.configHash(mapper,config);
         var fingerprint = hash(Arrays.asList(id,brain.getCustomerId(),brain.getTenantId(),target,r.getId(),before.getId(),
             before.getConfigHash(),old.getId(),old.getImageDigest(),old.getCapabilityManifestHash(),
             r.getRuntimeAuthorityFingerprint(), r.getAiStateStorageFingerprint(), r.getDocumentBindingFingerprint(),
             profile.getResourceDefaultsJson(),observed));
-        return new Snapshot(brain,r,before,next,fingerprint,hash(config),old.getImageDigest(),mode,diff(configuration(before),config));
+        return new Snapshot(brain,r,before,next,fingerprint,approvedConfig,old.getImageDigest(),mode,
+            diff(configuration(mapper,before),config));
     }
 
     private Map<String,Object> observe(DeploymentTargetProfileEntity profile, DeploymentReleaseEntity r,

@@ -2516,12 +2516,13 @@ public class DeploymentReleaseVerificationService {
                                             JsonNode providerConfig) {
         var name = "Published version " + version.getVersionLabel();
         var entities = readJson(version.getEntityConfigJson());
-        var image = recoveryReview == null ? null : recoveryReview.documentRetryForDispatch(release);
+        var fleetImage = recoveryReview == null ? null : recoveryReview.fleetPublication(release);
+        var image = fleetImage != null ? fleetImage : recoveryReview == null ? null : recoveryReview.documentRetryForDispatch(release);
         // The sealed publication replaces Weaviate. Never probe the obsolete origin with a deployment key.
         DeploymentProviderConnectivityProbeSummary index = null;
         if (image != null) {
             try {
-                index = RecoveryIndexProbe.read(objectMapper,deployment,release,image);
+                index = RecoveryIndexProbe.read(objectMapper,deployment,release,image,fleetImage!=null);
             } catch (IllegalStateException unavailable) {
                 index = new DeploymentProviderConnectivityProbeSummary("weaviate_ready_api","Weaviate readiness API",
                     "FAILED","","Check the sealed private index on the recovery worker.");
