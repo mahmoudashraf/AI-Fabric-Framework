@@ -14,6 +14,8 @@ public class DeploymentProvisioningService {
     private final DeploymentConfigCompiler deploymentConfigCompiler;
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     private ProductionRecoveryReview productionRecovery;
+    @org.springframework.beans.factory.annotation.Autowired
+    private FleetRollback fleetRollback;
 
     public DeploymentProvisioningService(DeploymentTargetProfileService targetProfileService,
                                          DeploymentProviderRegistry providerRegistry,
@@ -28,7 +30,10 @@ public class DeploymentProvisioningService {
                                         DeploymentReleaseEntity release,
                                         ProvisioningProgressTracker progressTracker) {
         boolean reviewed = productionRecovery != null && productionRecovery.destination().equals(release.getTargetProfileId());
-        if (!reviewed) deploymentConfigCompiler.requireRuntimeArtifactCompatible(version);
+        if (!reviewed && fleetRollback != null
+            && !java.util.Objects.equals(deploymentConfigCompiler.frameworkVersion(),version.getAiFabricFrameworkVersion()))
+            deploymentConfigCompiler.requireFleetRollbackDispatch(deployment,version,release,fleetRollback);
+        else if (!reviewed) deploymentConfigCompiler.requireRuntimeArtifactCompatible(version);
         DeploymentTargetProfileEntity targetProfile = targetProfileService.resolveForRelease(release);
         if (reviewed) deploymentConfigCompiler.requireRetainedArtifactCompatible(version,
             productionRecovery.requireDispatch(deployment, version, release, targetProfile));

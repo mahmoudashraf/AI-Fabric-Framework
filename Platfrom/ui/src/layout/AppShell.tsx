@@ -79,6 +79,7 @@ const navItems = [
   { label: 'Inference Services', path: '/inference-services', icon: <MemoryRoundedIcon />, platformAdminOnly: true },
   { label: 'Product Services', path: '/product-services', icon: <PrecisionManufacturingRoundedIcon />, platformAdminOnly: true },
   { label: 'Servers & Resources', path: '/infrastructure/monitoring', icon: <InsightsRoundedIcon />, monitoringAdminOnly: true },
+  { label: 'Brain fleet', path: '/infrastructure/brain-upgrades', icon: <HubRoundedIcon />, monitoringAdminOnly: true },
   { label: 'System updates', path: '/system/updates', icon: <SystemUpdateAltRoundedIcon />, monitoringAdminOnly: true },
   { label: 'Partner Privileges', path: '/partner-privileges', icon: <ManageAccountsRoundedIcon />, platformAdminOnly: true },
   { label: 'Shopify Profiles', path: '/shopify-package-profiles', icon: <TuneRoundedIcon />, platformAdminOnly: true },

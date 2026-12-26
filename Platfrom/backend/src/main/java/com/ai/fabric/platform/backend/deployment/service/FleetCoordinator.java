@@ -1,0 +1,257 @@
+package com.ai.fabric.platform.backend.deployment.service;
+
+import com.ai.fabric.platform.backend.deployment.lifecycle.DeploymentTargetMutationService;
+import com.ai.fabric.platform.backend.deployment.repository.DeploymentVersionRepository;
+import java.util.*;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import static com.ai.fabric.platform.backend.deployment.service.FleetLedger.*;
+import static com.ai.fabric.platform.backend.deployment.service.FleetReleaseTrust.*;
+
+@Service
+@RequiredArgsConstructor
+@Transactional
+public class FleetCoordinator {
+    public record Selection(String deploymentId,String targetId,String releaseId) {}
+    public record Plan(String operationKey,Signed release,List<Selection> targets) {}
+    public record Command(String operationKey,long revision,String scopeHash,Signed observation) {}
+    public enum Op { APPROVE, START, PAUSE, RESUME, CANCEL, DRAIN, RELEASE, APPLY, VERIFY, FAIL, ROLLBACK }
+    private final FleetLedger ledger;
+    private final FleetInspection inspection;
+    private final FleetReleaseTrust trust;
+    private final FleetRollback rollback;
+    private final DeploymentService deployments;
+    private final DeploymentVersionRepository versions;
+    private final DeploymentTargetMutationService mutation;
+
+    public List<Campaign> list() {
+        FleetInventory.actor();
+        return ledger.list(null);
+    }
+
+    public Report status(String id) {
+        FleetInventory.actor();
+        return ledger.read(id,false);
+    }
+
+    public Report preview(Plan request) {
+        long started = System.nanoTime();
+        String actor = FleetInventory.actor();
+        require(request != null && request.targets()!=null && !request.targets().isEmpty()
+            && request.targets().size()<=20,"FLEET_CHOOSE_TARGETS");
+        ledger.lock();
+        String command = inspection.hash(request);
+        String replay = ledger.replay(request.operationKey(),command,actor);
+        if (replay!=null) return status(replay);
+        var m = trust.release(request.release());
+        inspection.checkRelease(m);
+        var ids = new HashSet<String>();
+        var snapshots = new ArrayList<FleetInspection.Snapshot>();
+        var fingerprints = new ArrayList<Object>();
+        for (var target:request.targets()) {
+            require(target!=null && target.deploymentId()!=null && target.targetId()!=null && target.releaseId()!=null
+                && ids.add(target.deploymentId()),"FLEET_DISTINCT_BRAINS_REQUIRED");
+            mutation.requireAvailableForMutation(target.deploymentId(),target.targetId());
+            var s = inspection.inspect(target.deploymentId(),target.targetId(),target.releaseId(),m,true);
+            snapshots.add(s);
+            fingerprints.add(List.of(target,s.observed(),s.config(),s.mode(),s.changes()));
+        }
+        String run = id("fleet");
+        String digest = inspection.hash(request.release().payload());
+        String scope = inspection.hash(List.of(run,digest,fingerprints));
+        ledger.release(digest,request.release(),actor);
+        ledger.create(run,digest,scope,m.environment(),actor);
+        int index = 0;
+        for (var s:snapshots)
+            ledger.add(run,index++,s,m.runtimeArtifact().equals(s.current().getSourceArtifactId()));
+        String state = snapshots.stream().anyMatch(s -> !s.changes().isEmpty())?"NEEDS_REVIEW":"PREFLIGHT";
+        ledger.event(run,0,null,request.operationKey(),command,actor,"PLAN",state,scope,null,started);
+        return status(run);
+    }
+
+    public Report move(String id,String itemId,Op op,Command request) {
+        long started = System.nanoTime();
+        String actor = FleetInventory.actor();
+        require(request!=null && op!=null,"FLEET_COMMAND_REQUIRED");
+        String active = ledger.lock();
+        String hash = inspection.hash(Arrays.asList(id,itemId,op,request));
+        String replay = ledger.replay(request.operationKey(),hash,actor);
+        if (replay!=null) return status(replay);
+        boolean control = Set.of(Op.PAUSE,Op.CANCEL,Op.VERIFY,Op.ROLLBACK,Op.RELEASE,Op.FAIL).contains(op);
+        var report = ledger.read(id,!control);
+        var run = report.run();
+        require(run.revision()==request.revision() && run.scopeHash().equals(request.scopeHash()),"FLEET_STALE_REVIEW");
+        if (!control) inspection.checkRelease(report.manifest());
+        var current = report.items().stream().filter(i -> !"VERIFIED".equals(i.state())).findFirst()
+            .orElseThrow(() -> denied("FLEET_ALREADY_COMPLETE"));
+        boolean action = Set.of(Op.DRAIN,Op.APPLY,Op.VERIFY,Op.ROLLBACK,Op.RELEASE,Op.FAIL).contains(op);
+        require(action ? current.id().equals(itemId) : itemId==null,"FLEET_CANARY_ORDER");
+        require(!Set.of("CANCELLED","VERIFIED","ROLLED_BACK").contains(run.state()),"FLEET_CLOSED");
+        boolean pending = current.newRelease()!=null;
+        Proof proof = null;
+        String state;
+        switch (op) {
+            case APPROVE -> {
+                require("PREFLIGHT".equals(run.state()),"FLEET_REVIEW_REQUIRED");
+                for (var item : report.items()) preflight(item,report.manifest());
+                state="APPROVED";
+            }
+            case START -> {
+                require("APPROVED".equals(run.state()) && active==null,"FLEET_BUSY_OR_UNAPPROVED");
+                preflight(current,report.manifest());
+                ledger.active(id);
+                state="RUNNING";
+            }
+            case PAUSE -> {
+                require(id.equals(active) && !"PAUSED".equals(run.state()),"FLEET_NOT_RUNNING");
+                state="PAUSED";
+            }
+            case RESUME -> {
+                require(id.equals(active) && "PAUSED".equals(run.state()),"FLEET_NOT_PAUSED");
+                state=pending ? "VERIFYING" : "RUNNING";
+            }
+            case CANCEL -> {
+                // Do not abandon a committed apply, drain, or unknown provider outcome.
+                require(!pending && !"DRAINING".equals(current.state()),"FLEET_RECONCILE_FIRST");
+                if (id.equals(active)) ledger.active(null);
+                state="CANCELLED";
+            }
+            default -> {
+                require(id.equals(active) && run.approvedBy()!=null,"FLEET_NOT_ACTIVE");
+                switch (op) {
+                    case DRAIN -> {
+                        require("RUNNING".equals(run.state()) && "PREFLIGHT".equals(current.state()),"FLEET_NOT_READY");
+                        preflight(current,report.manifest());
+                        proof = proof(report,current,request,"PREPARE",current.sourceRelease(),current.sourceImage());
+                        ledger.state(itemId,"DRAINING",null);
+                        state="RUNNING";
+                    }
+                    case RELEASE -> {
+                        require(!pending && "DRAINING".equals(current.state()),"FLEET_RECONCILE_FIRST");
+                        preflight(current,report.manifest());
+                        proof = proof(report,current,request,"REOPENED",current.sourceRelease(),current.sourceImage());
+                        ledger.state(itemId,"CANCELLED","ORIGINAL_RESTORED");
+                        ledger.active(null);
+                        state="CANCELLED";
+                    }
+                    case APPLY -> {
+                        require("RUNNING".equals(run.state()) && "DRAINING".equals(current.state())
+                            && !pending,"FLEET_DRAIN_REQUIRED");
+                        var s = preflight(current,report.manifest());
+                        proof = proof(report,current,request,"DRAINED",current.sourceRelease(),current.sourceImage());
+                        var desired = s.desired();
+                        if (desired != s.version()) versions.saveAndFlush(desired);
+                        String artifact = report.manifest().runtimeArtifact();
+                        compatible(current,desired.getId(),artifact);
+                        var release = deployments.applyVersion(current.deploymentId(),desired.getId(),null,
+                            current.targetId(),artifact,request.operationKey());
+                        ledger.claim(current,desired.getId(),release.id(),false);
+                        state="APPLYING";
+                    }
+                    case VERIFY -> {
+                        require(pending || ("CHECK_CURRENT".equals(current.state()) && "RUNNING".equals(run.state())),
+                            "FLEET_NOT_APPLIED");
+                        var outcome = reconcile(report,current,request);
+                        state = outcome.state();
+                        proof = outcome.proof();
+                        if ("VERIFIED".equals(state) || "ROLLED_BACK".equals(state)) ledger.active(null);
+                        else if ("PAUSED".equals(run.state())) state="PAUSED";
+                    }
+                    case FAIL -> {
+                        require(pending && current.rollbackRelease()==null,"FLEET_NOT_APPLIED");
+                        var last = inspection.latest(current.deploymentId(),current.targetId());
+                        require(last.getId().equals(current.newRelease()) && "APPLIED_VERIFIED".equals(last.getStatus())
+                            && current.desiredVersion().equals(last.getDeploymentVersionId())
+                            && report.manifest().runtimeArtifact().equals(last.getSourceArtifactId()),"FLEET_UNCERTAIN_OUTCOME");
+                        proof = proof(report,current,request,"FAILED",current.newRelease(),report.manifest().runtime().index());
+                        ledger.state(itemId,"FAILED","JOURNEY_FAILED");
+                        state="FAILED";
+                    }
+                    case ROLLBACK -> {
+                        require(pending && current.rollbackRelease()==null && "FAILED".equals(current.state()),
+                            "FLEET_ROLLBACK_REQUIRES_CONFIRMED_FAILURE");
+                        var latest = inspection.latest(current.deploymentId(),current.targetId());
+                        require(latest.getId().equals(current.newRelease())
+                            && current.desiredVersion().equals(latest.getDeploymentVersionId())
+                            && report.manifest().runtimeArtifact().equals(latest.getSourceArtifactId())
+                            && Set.of("APPLIED_VERIFIED","FAILED","APPLIED_VERIFICATION_FAILED","PRE_APPLY_BLOCKED").contains(latest.getStatus()),
+                            "FLEET_UNCERTAIN_OUTCOME");
+                        proof = proof(report,current,request,"ROLLBACK",current.newRelease(),report.manifest().runtime().index());
+                        var original = rollback.predecessor(current);
+                        compatible(current,current.sourceVersion(),current.sourceArtifact());
+                        ledger.clear(current,current.newRelease());
+                        var release = deployments.restoreFleetVersion(original,request.operationKey());
+                        ledger.claim(current,current.sourceVersion(),release.id(),true);
+                        state="ROLLING_BACK";
+                    }
+                    default -> throw denied("FLEET_COMMAND_REQUIRED");
+                }
+            }
+        }
+        ledger.event(id,run.revision(),itemId,request.operationKey(),hash,actor,op.name(),state,
+            proof==null ? hash : proof.checkDigest().substring(7),proof,started);
+        return status(id);
+    }
+
+    private void compatible(Item i,String version,String artifact) {
+        require(deployments.listCompatibleSourceArtifacts(i.deploymentId(),version).stream()
+            .anyMatch(a -> artifact.equals(a.id())),"FLEET_ARTIFACT_INCOMPATIBLE");
+    }
+
+    private FleetInspection.Snapshot preflight(Item i,Manifest m) {
+        mutation.requireAvailableForMutation(i.deploymentId(),i.targetId());
+        var s = inspection.inspect(i.deploymentId(),i.targetId(),i.sourceRelease(),m,true);
+        require(i.fingerprint().equals(s.observed()) && i.desiredConfig().equals(s.config()) && s.changes().isEmpty(),
+            "FLEET_PLAN_DRIFT");
+        return s;
+    }
+
+    private record Outcome(String state,Proof proof) {}
+
+    private Outcome reconcile(Report report,Item i,Command command) {
+        var m = report.manifest();
+        boolean rollback = i.rollbackRelease()!=null;
+        boolean unchanged = i.newRelease()==null;
+        String expected = rollback ? i.rollbackRelease() : unchanged ? i.sourceRelease() : i.newRelease();
+        var r = inspection.latest(i.deploymentId(),i.targetId());
+        require(expected.equals(r.getId()) && (rollback || unchanged ? i.sourceVersion() : i.desiredVersion())
+            .equals(r.getDeploymentVersionId()) && (rollback ? i.sourceArtifact() : m.runtimeArtifact()).equals(r.getSourceArtifactId()),
+            "FLEET_RELEASE_DRIFT");
+        if (DeploymentTargetMutationService.ACTIVE_RELEASE_STATUSES.contains(r.getStatus())) {
+            ledger.state(i.id(),rollback?"ROLLING_BACK":"VERIFYING","AWAITING_RELEASE");
+            return new Outcome("VERIFYING",null);
+        }
+        if (!"APPLIED_VERIFIED".equals(r.getStatus()) || !"PASSED".equals(r.getVerificationStatus())) {
+            ledger.state(i.id(),"FAILED","RELEASE_NOT_VERIFIED");
+            return new Outcome("FAILED",null);
+        }
+        var s = inspection.inspect(i.deploymentId(),i.targetId(),expected,m,false);
+        require(i.desiredConfig().equals(s.config()) && i.mode().equals(s.mode()) &&
+            (rollback ? i.sourceImage() : m.runtime().index()).equals(s.image()),"FLEET_POST_APPLY_DRIFT");
+        var proof = proof(report,i,command,rollback?"RESTORED":"VERIFIED",expected,s.image());
+        if (!inspection.verified(s)) {
+            ledger.state(i.id(),"FAILED","LIVE_VERIFICATION_FAILED");
+            return new Outcome("FAILED",proof);
+        }
+        if (!unchanged) ledger.clear(i,expected);
+        ledger.state(i.id(),rollback?"ROLLED_BACK":"VERIFIED",null);
+        boolean more = !report.items().getLast().id().equals(i.id());
+        return new Outcome(rollback?"ROLLED_BACK":more?"RUNNING":"VERIFIED",proof);
+    }
+
+    private Proof proof(Report report,Item item,Command request,String phase,String release,String image) {
+        var checks = new HashSet<>(Set.of("placement","image","entrypoint","framework","authority","connector","storage","peers"));
+        switch (phase) {
+            case "FAILED" -> checks.addAll(List.of("journeyFailure","isolated","idle"));
+            case "REOPENED" -> checks.addAll(List.of("originalWriter","clients","readback","isolation"));
+            case "PREPARE" -> checks.addAll(List.of("registry","backup","restore","compatibility","clients","owner"));
+            case "DRAINED","ROLLBACK" -> checks.addAll(List.of("drained","idle","exclusive","backup","clients","compatibleSchema"));
+            default -> checks.addAll(List.of("permissions","isolation","readback","journey","clients","savedResult"));
+        }
+        if ("MANAGED_ASSISTANT".equals(item.mode())) checks.addAll(List.of("workflow","mount","budget"));
+        return trust.proof(request.observation(),report.run().scopeHash(),phase,report.run().environment(),
+            item.deploymentId(),item.targetId(),release,image,checks);
+    }
+}

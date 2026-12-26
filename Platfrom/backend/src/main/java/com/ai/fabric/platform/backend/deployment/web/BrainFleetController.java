@@ -1,0 +1,66 @@
+package com.ai.fabric.platform.backend.deployment.web;
+
+import com.ai.fabric.platform.backend.deployment.service.*;
+import java.util.List;
+import java.util.Locale;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+@RestController
+@RequestMapping("/api/platform/brain-upgrades")
+@PreAuthorize("hasRole('PLATFORM_ADMIN')")
+@RequiredArgsConstructor
+public class BrainFleetController {
+    private final FleetInventory inventory;
+    private final FleetCoordinator coordinator;
+    private final FleetReleaseTrust trust;
+
+    public record Inventory(List<FleetInventory.Row> targets,List<FleetLedger.Campaign> runs,boolean signingConfigured) {}
+
+    @GetMapping("/inventory")
+    public Inventory inventory() {
+        return new Inventory(inventory.list(),coordinator.list(),trust.configured());
+    }
+
+    @GetMapping("/brains/{deploymentId}")
+    @PreAuthorize("hasAnyRole('CUSTOMER_ADMIN','PLATFORM_ADMIN','PLATFORM_OPERATOR')")
+    public FleetInventory.CustomerView customer(@PathVariable String deploymentId) {
+        return inventory.customer(deploymentId);
+    }
+
+    @PostMapping("/plans")
+    public FleetLedger.Report preview(@RequestBody FleetCoordinator.Plan plan) {
+        return coordinator.preview(plan);
+    }
+
+    @GetMapping({"/plans/{id}", "/runs/{id}"})
+    public FleetLedger.Report get(@PathVariable String id) {
+        return coordinator.status(id);
+    }
+
+    @PostMapping("/plans/{id}/approve")
+    public FleetLedger.Report approve(@PathVariable String id,@RequestBody FleetCoordinator.Command command) {
+        return coordinator.move(id,null,FleetCoordinator.Op.APPROVE,command);
+    }
+
+    @PostMapping("/runs/{id}/{action:start|pause|resume|cancel}")
+    public FleetLedger.Report control(@PathVariable String id,@PathVariable String action,
+                                       @RequestBody FleetCoordinator.Command command) {
+        return coordinator.move(id,null,FleetCoordinator.Op.valueOf(action.toUpperCase(Locale.ROOT)),command);
+    }
+
+    @PostMapping("/runs/{id}/items/{item}/{action:drain|release|apply|verify|fail|rollback}")
+    public FleetLedger.Report item(@PathVariable String id,@PathVariable String item,@PathVariable String action,
+                                    @RequestBody FleetCoordinator.Command command) {
+        return coordinator.move(id,item,FleetCoordinator.Op.valueOf(action.toUpperCase(Locale.ROOT)),command);
+    }
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public org.springframework.http.ResponseEntity<java.util.Map<String,String>> refused(ResponseStatusException error) {
+        String reason = error.getReason();
+        return org.springframework.http.ResponseEntity.status(error.getStatusCode()).body(java.util.Map.of("message",
+            reason!=null && reason.matches("FLEET_[A-Z_]{1,88}") ? reason : "FLEET_CHECK_REFUSED"));
+    }
+}

@@ -1,0 +1,129 @@
+package com.ai.fabric.platform.backend.deployment.service;
+
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+
+import static com.ai.fabric.platform.backend.deployment.service.FleetReleaseTrust.*;
+
+/** All mutations run under the coordinator transaction and installation gate. */
+@Component
+@RequiredArgsConstructor
+public class FleetLedger {
+    private final JdbcTemplate db;
+
+    public record Campaign(String id,String digest,String scopeHash,String environment,String state,long revision,
+                           String createdBy,String approvedBy,Instant updatedAt) {}
+    public record Item(String id,String deploymentId,String targetId,String sourceRelease,String sourceVersion,
+                       String sourceArtifact,String sourceImage,String sourceFramework,String fingerprint,
+                       String desiredConfig,String desiredVersion,String newRelease,String rollbackRelease,
+                       String mode,String changedFields,String state,String reason) {}
+    public record Evidence(long revision,String itemId,String actor,String phase,String outcome,String digest,
+                           Instant at,long durationMs,Long freeMiB,Long requiredMiB,Long outageSeconds) {}
+    public record Report(Campaign run, Manifest manifest, List<Item> items,List<Evidence> evidence) {}
+    private final FleetReleaseTrust trust;
+
+    static String id(String prefix) { return prefix+"-"+UUID.randomUUID(); }
+
+    String lock() {
+        return db.queryForObject("select active_run from platform_fleet_gate where slot=1 for update",String.class);
+    }
+
+    void active(String id) {
+        db.update("update platform_fleet_gate set active_run=? where slot=1",id);
+    }
+
+    String replay(String key, String hash, String actor) {
+        require(key!=null && key.matches("[a-zA-Z0-9_-]{12,100}"),"FLEET_OPERATION_KEY_REQUIRED");
+        return db.query("select run_id,command_digest,actor from platform_fleet_evidence where operation_key=?", rs -> {
+            if (!rs.next()) return null;
+            require(hash.equals(rs.getString(2)) && actor.equals(rs.getString(3)),"FLEET_OPERATION_KEY_REUSED");
+            return rs.getString(1);
+        },key);
+    }
+
+    void release(String digest,Signed s,String actor) {
+        if (db.queryForObject("select count(*) from platform_fleet_release where digest=?",Integer.class,digest)==0)
+            db.update("insert into platform_fleet_release values(?,?,?,?,current_timestamp)",digest,s.payload(),s.signature(),actor);
+    }
+
+    void create(String id,String digest,String scope,String environment,String actor) {
+        db.update("""
+            insert into platform_fleet_run(id,manifest_digest,scope_hash,environment,state,revision,created_by,created_at,updated_at)
+            values (?,?,?,?,'PREFLIGHT',0,?,current_timestamp,current_timestamp)
+            """,id,digest,scope,environment,actor);
+    }
+
+    void add(String runId,int index,FleetInspection.Snapshot s,boolean unchanged) {
+        db.update("""
+            insert into platform_fleet_item(id,run_id,position_index,deployment_id,target_id,source_release,source_version,
+                source_artifact,source_fingerprint,desired_config,source_image,source_framework,mode,changed_fields,state,updated_at)
+            values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,current_timestamp)
+            """,id("item"),runId,index,s.brain().getId(),s.current().getTargetProfileId(),s.current().getId(),
+            s.version().getId(),s.current().getSourceArtifactId(),s.observed(),s.config(),s.image(),
+            s.version().getAiFabricFrameworkVersion(),s.mode(),String.join(",",s.changes()),
+            !s.changes().isEmpty() ? "NEEDS_REVIEW" : unchanged ? "CHECK_CURRENT" : "PREFLIGHT");
+    }
+
+    List<Campaign> list(String id) {
+        return db.query("select * from platform_fleet_run " + (id==null ? "order by updated_at desc limit 100" : "where id=?"),
+            (r,n) -> new Campaign(r.getString("id"),r.getString("manifest_digest"),r.getString("scope_hash"),
+            r.getString("environment"),r.getString("state"),r.getLong("revision"),r.getString("created_by"),
+            r.getString("approved_by"),r.getTimestamp("updated_at").toInstant()), id==null ? new Object[0] : new Object[]{id});
+    }
+
+    Report read(String id, boolean fresh) {
+        require(id!=null,"FLEET_RUN_REQUIRED");
+        var c = list(id).stream().findFirst().orElseThrow(() -> denied("FLEET_UNKNOWN_RUN"));
+        var signature = db.queryForObject("select manifest,signature from platform_fleet_release where digest=?",
+            (r,n) -> new Signed(r.getString(1),r.getString(2)),c.digest());
+        var manifest = fresh ? trust.release(signature) : trust.history(signature);
+        var items = db.query("select * from platform_fleet_item where run_id=? order by position_index", (r,n) ->
+            new Item(r.getString("id"),r.getString("deployment_id"),r.getString("target_id"),r.getString("source_release"),
+                r.getString("source_version"),r.getString("source_artifact"),r.getString("source_image"),
+                r.getString("source_framework"),r.getString("source_fingerprint"),r.getString("desired_config"),
+                r.getString("desired_version"),r.getString("new_release"),r.getString("rollback_release"),
+                r.getString("mode"),r.getString("changed_fields"),r.getString("state"),r.getString("reason")),id);
+        var evidence = db.query("select * from platform_fleet_evidence where run_id=? order by revision",(r,n) ->
+            new Evidence(r.getLong("revision"),r.getString("item_id"),r.getString("actor"),r.getString("phase"),
+                r.getString("outcome"),r.getString("evidence_digest"),r.getTimestamp("recorded_at").toInstant(),
+                r.getLong("elapsed_ms"),r.getObject("free_mib",Long.class),r.getObject("required_mib",Long.class),
+                r.getObject("outage_seconds",Long.class)),id);
+        return new Report(c,manifest,items,evidence);
+    }
+
+    void state(String item,String state,String reason) {
+        db.update("update platform_fleet_item set state=?, reason=?,updated_at=current_timestamp where id=?",state,reason,item);
+    }
+
+    void claim(Item i,String version,String release,boolean rollback) {
+        db.update("insert into platform_fleet_claim values(?,?,?,?)",i.deploymentId(),i.id(),release,
+            Timestamp.from(Instant.now().plusSeconds(1800)));
+        if (rollback) db.update("update platform_fleet_item set rollback_release=? where id=?",release,i.id());
+        else db.update("update platform_fleet_item set desired_version=?,new_release=? where id=?",version,release,i.id());
+        state(i.id(),rollback?"ROLLING_BACK":"APPLYING",null);
+    }
+
+    void clear(Item i,String release) {
+        require(db.update("delete from platform_fleet_claim where deployment_id=? and item_id=? and release_id=?",
+            i.deploymentId(),i.id(),release)==1,"FLEET_CLAIM_DRIFT");
+    }
+
+    void event(String run,long revision,String item,String key,String cmdHash,String actor,String phase,String state,
+               String evidence,Proof proof,long started) {
+        if ("APPROVE".equals(phase))
+            db.update("update platform_fleet_run set approved_by=?, approved_at=current_timestamp where id=?",actor,run);
+        require(db.update("update platform_fleet_run set state=?,revision=revision+1,updated_at=current_timestamp where id=? and revision=?",
+            state,run,revision)==1,"FLEET_STALE_REVISION");
+        db.update("""
+            insert into platform_fleet_evidence(id,run_id,item_id,revision,operation_key,command_digest,evidence_digest,
+                actor,phase,outcome,elapsed_ms,free_mib,required_mib,outage_seconds,recorded_at)
+            values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,current_timestamp)
+            """,id("audit"),run,item,revision+1,key,cmdHash,evidence,actor,phase,state,(System.nanoTime()-started)/1000000,
+                proof==null?null:proof.freeMiB(),proof==null?null:proof.requiredMiB(),proof==null?null:proof.expectedOutageSeconds());
+    }
+}

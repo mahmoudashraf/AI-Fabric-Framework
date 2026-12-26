@@ -1552,6 +1552,72 @@ public class DeploymentService {
         assertNotArchived(deployment, "publish draft");
         assertActiveEditableDraft(deployment, draft, "be published");
         workspaceSecurityProjection.synchronizeBeforePublication(deploymentId);
+        DeploymentVersionEntity version = compilePublication(deployment, draft);
+        versionRepository.save(version);
+        Instant now = version.getPublishedAt();
+        String versionLabel = version.getVersionLabel();
+        boolean reindexRequired = version.isReindexRequired();
+
+        draft.setStatus("PUBLISHED");
+        draft.setUpdatedAt(now);
+        draftRepository.save(draft);
+
+        DeploymentDraftEntity nextDraft = new DeploymentDraftEntity();
+        nextDraft.setId(generateId("drf"));
+        nextDraft.setDeploymentId(deployment.getId());
+        nextDraft.setRevisionNumber(draft.getRevisionNumber() + 1);
+        nextDraft.setStatus("DRAFT");
+        nextDraft.setActionsConfigJson(draft.getActionsConfigJson());
+        nextDraft.setEntityConfigJson(draft.getEntityConfigJson());
+        nextDraft.setEntityConfigContractVersion(draft.getEntityConfigContractVersion());
+        nextDraft.setRoutingConfigJson(draft.getRoutingConfigJson());
+        nextDraft.setProviderConfigJson(draft.getProviderConfigJson());
+        nextDraft.setSecurityConfigJson(draft.getSecurityConfigJson());
+        nextDraft.setPromptConfigJson(draft.getPromptConfigJson());
+        nextDraft.setKnowledgeSourceConfigJson(draft.getKnowledgeSourceConfigJson());
+        nextDraft.setShellConfigJson(draft.getShellConfigJson());
+        nextDraft.setMarketplaceDatasetConfigJson(draft.getMarketplaceDatasetConfigJson());
+        nextDraft.setBehaviorConfigJson(draft.getBehaviorConfigJson());
+        nextDraft.setCreatedAt(now);
+        nextDraft.setUpdatedAt(now);
+        draftRepository.save(nextDraft);
+
+        deployment.setActiveDraftId(nextDraft.getId());
+        deployment.setStatus("VERSION_PUBLISHED");
+        deployment.setUpdatedAt(now);
+        deploymentRepository.save(deployment);
+        platformAuditService.record(
+            "DRAFT_PUBLISHED",
+            "DEPLOYMENT_VERSION",
+            version.getId(),
+            java.util.Map.of(
+                "deploymentId", deployment.getId(),
+                "draftId", draft.getId(),
+                "versionLabel", versionLabel,
+                "reindexRequired", reindexRequired
+            )
+        );
+
+        return toVersionSummary(version);
+    }
+
+    // Fleet releases compile a frozen publication, never the workspace's editable draft.
+    DeploymentVersionEntity compileFleetVersion(DeploymentEntity deployment, DeploymentVersionEntity applied) {
+        deploymentAccessService.requireDeploymentAdminAccess(deployment);
+        assertDeletionNotPending(deployment, "upgrade");
+        assertNotArchived(deployment, "upgrade");
+        if (!deployment.getId().equals(applied.getDeploymentId())
+            || !applied.getId().equals(deployment.getActiveVersionId())) {
+            throw new ResponseStatusException(CONFLICT, "FLEET_ACTIVE_VERSION_CHANGED");
+        }
+        var source = draftRepository.findById(applied.getSourceDraftId())
+            .filter(d -> deployment.getId().equals(d.getDeploymentId()) && "PUBLISHED".equals(d.getStatus()))
+            .orElseThrow(() -> new ResponseStatusException(CONFLICT, "FLEET_PUBLICATION_MISSING"));
+        return compilePublication(deployment, source);
+    }
+
+    private DeploymentVersionEntity compilePublication(DeploymentEntity deployment, DeploymentDraftEntity draft) {
+        String deploymentId = deployment.getId();
         if (!EntityConfigContractService.CONTRACT_VERSION_V04.equals(
             draft.getEntityConfigContractVersion()
         )) {
@@ -1622,49 +1688,7 @@ public class DeploymentService {
         version.setRoutingArtifactYaml(compiled.routingArtifactYaml());
         version.setManifestJson(compiled.manifestJson());
         version.setPublishedAt(now);
-        versionRepository.save(version);
-
-        draft.setStatus("PUBLISHED");
-        draft.setUpdatedAt(now);
-        draftRepository.save(draft);
-
-        DeploymentDraftEntity nextDraft = new DeploymentDraftEntity();
-        nextDraft.setId(generateId("drf"));
-        nextDraft.setDeploymentId(deployment.getId());
-        nextDraft.setRevisionNumber(draft.getRevisionNumber() + 1);
-        nextDraft.setStatus("DRAFT");
-        nextDraft.setActionsConfigJson(draft.getActionsConfigJson());
-        nextDraft.setEntityConfigJson(draft.getEntityConfigJson());
-        nextDraft.setEntityConfigContractVersion(draft.getEntityConfigContractVersion());
-        nextDraft.setRoutingConfigJson(draft.getRoutingConfigJson());
-        nextDraft.setProviderConfigJson(draft.getProviderConfigJson());
-        nextDraft.setSecurityConfigJson(draft.getSecurityConfigJson());
-        nextDraft.setPromptConfigJson(draft.getPromptConfigJson());
-        nextDraft.setKnowledgeSourceConfigJson(draft.getKnowledgeSourceConfigJson());
-        nextDraft.setShellConfigJson(draft.getShellConfigJson());
-        nextDraft.setMarketplaceDatasetConfigJson(draft.getMarketplaceDatasetConfigJson());
-        nextDraft.setBehaviorConfigJson(draft.getBehaviorConfigJson());
-        nextDraft.setCreatedAt(now);
-        nextDraft.setUpdatedAt(now);
-        draftRepository.save(nextDraft);
-
-        deployment.setActiveDraftId(nextDraft.getId());
-        deployment.setStatus("VERSION_PUBLISHED");
-        deployment.setUpdatedAt(now);
-        deploymentRepository.save(deployment);
-        platformAuditService.record(
-            "DRAFT_PUBLISHED",
-            "DEPLOYMENT_VERSION",
-            version.getId(),
-            java.util.Map.of(
-                "deploymentId", deployment.getId(),
-                "draftId", draft.getId(),
-                "versionLabel", versionLabel,
-                "reindexRequired", reindexRequired
-            )
-        );
-
-        return toVersionSummary(version);
+        return version;
     }
 
     public List<DeploymentVersionSummary> listVersions(String deploymentId) {
@@ -1857,6 +1881,22 @@ public class DeploymentService {
                                                           boolean skipAccessCheck, String targetProfileId,
                                                           String sourceArtifactId, String operationKey,
                                                           DeploymentReleaseEntity recoverySource) {
+        return applyVersionInternal(deploymentId, versionId, approvalId, skipAccessCheck, targetProfileId, sourceArtifactId,
+            operationKey, recoverySource, null);
+    }
+
+    @Transactional
+    DeploymentReleaseSummary restoreFleetVersion(FleetRollback.Predecessor original, String key) {
+        FleetInventory.actor();
+        return applyVersionInternal(original.deployment(), original.version(), null, false, original.target(),
+            original.artifact(), key, null, original);
+    }
+
+    private DeploymentReleaseSummary applyVersionInternal(String deploymentId, String versionId, String approvalId,
+                                                          boolean skipAccessCheck, String targetProfileId,
+                                                          String sourceArtifactId, String operationKey,
+                                                          DeploymentReleaseEntity recoverySource,
+                                                          FleetRollback.Predecessor original) {
         DeploymentEntity deployment = deploymentRepository.findByIdForUpdate(deploymentId)
             .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "Deployment not found: " + deploymentId));
         if (!skipAccessCheck) {
@@ -1906,7 +1946,8 @@ public class DeploymentService {
                 );
             });
         environmentQuota.requireAvailable(deployment, targetProfile.getId());
-        if (retained == null) deploymentConfigCompiler.requireRuntimeArtifactCompatible(version);
+        if (original != null) deploymentConfigCompiler.requireFleetPredecessor(version, original);
+        else if (retained == null) deploymentConfigCompiler.requireRuntimeArtifactCompatible(version);
         else deploymentConfigCompiler.requireRetainedArtifactCompatible(version, retained);
         requireExternalWorkerDrain(deployment, targetProfile.getId());
         JsonNode workerBehavior = readJson(version.getBehaviorConfigJson());

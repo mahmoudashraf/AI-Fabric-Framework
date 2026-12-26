@@ -693,6 +693,15 @@ public class DeploymentConfigCompiler {
         requireCompatible(version, image.framework());
     }
 
+    void requireFleetPredecessor(DeploymentVersionEntity version, FleetRollback.Predecessor original) {
+        requireCompatible(version, original.framework());
+    }
+
+    void requireFleetRollbackDispatch(DeploymentEntity brain, DeploymentVersionEntity version,
+        com.ai.fabric.platform.backend.deployment.entity.DeploymentReleaseEntity release, FleetRollback rollback) {
+        requireCompatible(version, rollback.dispatch(brain, version, release));
+    }
+
     private void requireCompatible(DeploymentVersionEntity version, String runtimeFramework) {
         List<String> issues = new ArrayList<>();
         if (version == null) {

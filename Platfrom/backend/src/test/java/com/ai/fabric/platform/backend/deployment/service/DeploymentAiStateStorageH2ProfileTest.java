@@ -23,6 +23,18 @@ class DeploymentAiStateStorageH2ProfileTest {
     @Autowired private Flyway flyway;
     @Autowired private Environment environment;
     @Autowired private DeploymentAiStateStorageBindingService binding;
+    @Autowired private FleetInventory fleet;
+
+    @Test void operatorCanInventoryReleasesWithoutTheSigningKeyOrAProviderWrite() {
+        var actor = new com.ai.fabric.platform.backend.security.PlatformPrincipal("operator",
+            com.ai.fabric.platform.backend.security.PlatformRole.PLATFORM_ADMIN, "operator","session");
+        org.springframework.security.core.context.SecurityContextHolder.getContext().setAuthentication(
+            new org.springframework.security.authentication.UsernamePasswordAuthenticationToken(actor,null,java.util.List.of()));
+        try {
+            assertThat(fleet.list()).isNotNull();
+            assertThat(jdbc.queryForObject("select count(*) from platform_fleet_claim", Integer.class)).isZero();
+        } finally { org.springframework.security.core.context.SecurityContextHolder.clearContext(); }
+    }
 
     @Test void configuredProfileAppliesTheGenerationMirrorAndValidatesTheFullEntitySchema() {
         var target = MigrationVersion.fromVersion(environment.getRequiredProperty("spring.flyway.target"));

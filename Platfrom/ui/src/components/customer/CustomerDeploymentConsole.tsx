@@ -1,4 +1,5 @@
 import { deploymentTerm } from '../../deploymentTerminology'
+import { platformRequest } from '../../api/platformApi'
 import { brainPath } from '../../brain/brainNavigation'
 import { useBrainEditor } from '../../brain/BrainWorkspaceContext'
 import AddRoundedIcon from '@mui/icons-material/AddRounded'
@@ -309,6 +310,13 @@ export function CustomerDeploymentConsole({ session, guided: guidedInput = false
   const consumers = consumersQuery.data ?? []
   const selectedDeployment = deployments.find((deployment) => deployment.deploymentId === requestedDeploymentId) ?? null
   const selectedDeploymentId = selectedDeployment?.deploymentId ?? ''
+  const fleet = useQuery({
+    queryKey: ['customer-brain-upgrade', customerId, session.actorId, selectedDeploymentId],
+    enabled: !!customerId && !!selectedDeploymentId && !!releaseWorkspace && selectedDeploymentId === releaseWorkspace.brainId,
+    gcTime: 0, retry: false,
+    queryFn: ({ signal }) => platformRequest<{ deploymentId: string; currentFramework: string | null; proposedFramework: string | null; state: string | null }>(
+      '/api/platform/brain-upgrades/brains/' + encodeURIComponent(selectedDeploymentId), { signal }),
+  })
   const targetProfilesQuery = useQuery({
     queryKey: ['deployment-target-profiles', selectedDeploymentId, customerId, session.actorId, session.authenticationMode],
     queryFn: () => fetchDeploymentTargetOptions(selectedDeploymentId),
@@ -1035,6 +1043,14 @@ export function CustomerDeploymentConsole({ session, guided: guidedInput = false
       {notice ? <Alert severity={notice.severity} onClose={() => setNotice(null)}>{notice.message}</Alert> : null}
       {activeError ? <Alert severity="error">{errorText(activeError)}</Alert> : null}
       {releaseWorkspace && !operationsReady && <Alert severity="warning">Release operations checks are unavailable. <Button onClick={() => void operationsStatusQuery.refetch()}>Refresh checks</Button></Alert>}
+      {releaseWorkspace && fleet.data?.deploymentId === releaseWorkspace.brainId && !fleet.isPlaceholderData &&
+        (fleet.data.currentFramework || fleet.data.proposedFramework) &&
+        <Stack direction="row" gap={1} flexWrap="wrap">
+          {fleet.data.currentFramework && <Chip variant="outlined" label={'Framework ' + fleet.data.currentFramework} />}
+          {fleet.data.proposedFramework && fleet.data.state && <Chip label={
+            (fleet.data.state === 'ROLLED_BACK' ? 'Restored' : 'Upgrade ' + fleet.data.proposedFramework) +
+            ' · ' + fleet.data.state.toLowerCase().replace(/_/g, ' ')} />}
+        </Stack>}
       {preferencesQuery.error || saveSelection.error ? (
         <Alert severity="warning" action={saveSelection.isError ? (
           <Button color="inherit" disabled={!selectedDeploymentId || saveSelection.isPending}

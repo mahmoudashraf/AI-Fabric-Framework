@@ -45,7 +45,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @SpringBootTest(properties = {
-    "spring.flyway.target=120.36.2",
+    "spring.flyway.target=120.36.3",
     "platform.installation.mode=SELF_HOSTED",
     "platform.installation.bootstrap-token=local-catalogue-test-setup-token-at-least-32-characters",
     "platform.installation.secret-encryption-key=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",

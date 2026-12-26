@@ -1,0 +1,228 @@
+package com.ai.fabric.platform.backend.deployment.service;
+
+import com.ai.fabric.platform.backend.deployment.entity.*;
+import com.ai.fabric.platform.backend.deployment.lifecycle.DeploymentTargetMutationService;
+import com.ai.fabric.platform.backend.deployment.model.DeploymentReleaseSummary;
+import com.ai.fabric.platform.backend.deployment.model.DeploymentSourceArtifactSummary;
+import com.ai.fabric.platform.backend.deployment.repository.DeploymentVersionRepository;
+import com.ai.fabric.platform.backend.security.PlatformPrincipal;
+import com.ai.fabric.platform.backend.security.PlatformRole;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
+import java.security.*;
+import java.time.Instant;
+import java.util.*;
+import org.junit.jupiter.api.*;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.server.ResponseStatusException;
+
+import static com.ai.fabric.platform.backend.deployment.service.FleetCoordinator.*;
+import static com.ai.fabric.platform.backend.deployment.service.FleetLedger.*;
+import static com.ai.fabric.platform.backend.deployment.service.FleetReleaseTrust.*;
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class FleetCoordinatorTest {
+    private final ObjectMapper mapper = new ObjectMapper();
+    private final KeyPair keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+    private final FleetInspection inspection = mock(FleetInspection.class);
+    private final DeploymentService deployments = mock(DeploymentService.class);
+    private final DeploymentVersionRepository versions = mock(DeploymentVersionRepository.class);
+    private final DeploymentTargetMutationService locks = mock(DeploymentTargetMutationService.class);
+    private final FleetRollback rollback = mock(FleetRollback.class);
+    private final String hex = "1".repeat(64);
+    private final String digest = "sha256:"+hex;
+    private final Image image = new Image(digest,digest,digest);
+    private final String revision = "b".repeat(40);
+    private final Selection selection = new Selection("brain","worker","old");
+    private final JdbcTemplate jdbc;
+    private final FleetCoordinator service;
+    private final FleetReleaseTrust trust;
+    private final FleetLedger ledger;
+    private Plan plan;
+    private final DeploymentReleaseEntity rel = new DeploymentReleaseEntity();
+    private FleetInspection.Snapshot source;
+    private final Set<String> checks = Set.of("registry","backup","restore","compatibility","clients","owner",
+        "placement","image","entrypoint","framework","authority","connector","storage","peers",
+        "drained","idle","exclusive","compatibleSchema","permissions","isolation","readback","journey","savedResult",
+        "journeyFailure","isolated","originalWriter");
+
+    FleetCoordinatorTest() throws Exception {
+        var db = new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
+        new ResourceDatabasePopulator(new ClassPathResource("db/migration/V253__brain_fleet_upgrades.sql")).execute(db);
+        jdbc = new JdbcTemplate(db);
+        trust = new FleetReleaseTrust(mapper, Base64.getEncoder().encodeToString(keys.getPublic().getEncoded()));
+        ledger = new FleetLedger(jdbc,trust);
+        service = new FleetCoordinator(ledger,inspection,trust,rollback,deployments,versions,locks);
+    }
+
+    private void login(PlatformRole role) {
+        SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
+            new PlatformPrincipal("tester",role,"staff","session"),null,List.of()));
+    }
+
+    @AfterEach void clear() { SecurityContextHolder.clearContext(); }
+
+    private Signed sign(String purpose,Object value) throws Exception {
+        String payload=mapper.writeValueAsString(value);
+        Signature signer = Signature.getInstance("Ed25519");
+        signer.initSign(keys.getPrivate());
+        signer.update(("loomai.fleet.v1:"+purpose+"\n"+payload).getBytes(StandardCharsets.UTF_8));
+        return new Signed(payload,Base64.getEncoder().encodeToString(signer.sign()));
+    }
+
+    @BeforeEach void start() throws Exception {
+        login(PlatformRole.PLATFORM_ADMIN);
+        var manifest = new Manifest(1,"staging","0.8.82",digest,revision,revision,"linux/amd64",
+            "ai-fabric-runtime","dsa-new",digest,image,image,image,image,List.of("0.8.81"),List.of("EMBEDDED"),
+            List.of(),digest,Instant.now().getEpochSecond()+600);
+        plan=new Plan(id("op"),sign("release",manifest),List.of(selection));
+        var brain=new DeploymentEntity(); brain.setId("brain");
+        var before=new DeploymentVersionEntity(); before.setId("v1"); before.setAiFabricFrameworkVersion("0.8.81");
+        var after=new DeploymentVersionEntity(); after.setId("v2"); after.setAiFabricFrameworkVersion("0.8.82");
+        var old=new DeploymentReleaseEntity(); old.setId("old");old.setTargetProfileId("worker");old.setSourceArtifactId("dsa-old");
+        source = new FleetInspection.Snapshot(brain,old,before,after,hex,hex,digest,"EMBEDDED",List.of());
+        when(inspection.hash(any())).thenAnswer(call -> DeploymentEvidenceFingerprint.hash(mapper, mapper.valueToTree((Object)call.getArgument(0))));
+        when(inspection.inspect(eq("brain"),eq("worker"),eq("old"),any(),eq(true))).thenReturn(source);
+        var candidate=mock(DeploymentSourceArtifactSummary.class); when(candidate.id()).thenReturn("dsa-new");
+        when(deployments.listCompatibleSourceArtifacts("brain","v2")).thenReturn(List.of(candidate));
+        var saved=mock(DeploymentReleaseSummary.class);when(saved.id()).thenReturn("new");
+        when(deployments.applyVersion(eq("brain"),eq("v2"),isNull(),eq("worker"),eq("dsa-new"),anyString())).thenReturn(saved);
+        rel.setId("new");rel.setSourceArtifactId("dsa-new");rel.setDeploymentVersionId("v2");
+        rel.setStatus("APPLIED_VERIFIED");rel.setVerificationStatus("PASSED");
+        when(inspection.latest("brain","worker")).thenReturn(rel);
+        when(inspection.inspect(eq("brain"),eq("worker"),eq("new"),any(),eq(false))).thenReturn(
+            new FleetInspection.Snapshot(brain,rel,after,after,hex,hex,digest,"EMBEDDED",List.of()));
+        when(inspection.verified(any())).thenReturn(true);
+    }
+
+    private Signed proof(Report r,String phase,String release,long offset) throws Exception {
+        return sign("observation",new Proof("staging","brain","worker",release,r.run().scopeHash(),phase,
+            digest,digest,Instant.now().getEpochSecond()+offset,1000,500,10,checks));
+    }
+
+    private Command command(Report r,Signed s) {
+        return new Command(id("op"),r.run().revision(),r.run().scopeHash(),s);
+    }
+
+    private Report step(Report r,Op op,Signed signed) {
+        String item=Set.of(Op.DRAIN,Op.RELEASE,Op.APPLY,Op.VERIFY,Op.FAIL,Op.ROLLBACK).contains(op)?r.items().getFirst().id():null;
+        return service.move(r.run().id(),item,op,command(r,signed));
+    }
+
+    private Report running() {
+        return step(step(service.preview(plan),Op.APPROVE,null),Op.START,null);
+    }
+
+    @Test void acceptsOnlySignedInAdministratorsAndUntamperedManifest() {
+        for (var role:PlatformRole.values()) {
+            if (role==PlatformRole.PLATFORM_ADMIN) continue;
+            login(role);
+            assertThatThrownBy(() -> service.preview(plan)).isInstanceOf(ResponseStatusException.class);
+        }
+        login(PlatformRole.PLATFORM_ADMIN);
+        assertThatThrownBy(() -> trust.release(new Signed(plan.release().payload()+" ",plan.release().signature())))
+            .hasMessageContaining("UNTRUSTED");
+        assertThatThrownBy(() -> service.preview(new Plan(id("op"),plan.release(),List.of(selection,selection))))
+            .hasMessageContaining("DISTINCT");
+        verifyNoInteractions(deployments);
+    }
+
+    @Test void previewCannotWriteOrConsumeAStaleDecision() {
+        var r=service.preview(plan);
+        assertThat(service.preview(plan).run()).isEqualTo(r.run());
+        assertThatThrownBy(() -> service.preview(new Plan(plan.operationKey(),plan.release(),List.of(new Selection("x","y","z")))))
+            .hasMessageContaining("OPERATION_KEY_REUSED");
+        step(r,Op.APPROVE,null);
+        assertThatThrownBy(() -> step(r,Op.APPROVE,null)).hasMessageContaining("STALE_REVIEW");
+        verifyNoInteractions(deployments,versions);
+    }
+
+    @Test void staleOrCrossPurposeEvidenceCannotDispatch() throws Exception {
+        var r=running();
+        assertThatThrownBy(() -> step(r,Op.DRAIN,proof(r,"PREPARE","old",-301))).hasMessageContaining("FRESH_PROOF");
+        assertThatThrownBy(() -> step(r,Op.DRAIN,proof(r,"PREPARE","another",0))).hasMessageContaining("FRESH_PROOF");
+        assertThatThrownBy(() -> step(r,Op.DRAIN,proof(r,"DRAINED","old",0))).hasMessageContaining("FRESH_PROOF");
+        assertThatThrownBy(() -> step(r,Op.APPLY,null)).hasMessageContaining("DRAIN_REQUIRED");
+        var paused=step(r,Op.PAUSE,null);
+        assertThatThrownBy(() -> step(paused,Op.DRAIN,proof(r,"PREPARE","old",0))).hasMessageContaining("NOT_READY");
+        assertThat(step(paused,Op.CANCEL,null).run().state()).isEqualTo("CANCELLED");
+        verifyNoInteractions(deployments);
+    }
+
+    @Test void lostReplyRestartAndBusyCanaryDoNotDuplicateAWrite() throws Exception {
+        var r=running();
+        var drain=step(r,Op.DRAIN,proof(r,"PREPARE","old",0));
+        var send=command(drain,proof(r,"DRAINED","old",0));
+        var item=r.items().getFirst().id();
+        service.move(r.run().id(),item,Op.APPLY,send);
+        var restarted=new FleetCoordinator(ledger,inspection,trust,rollback,deployments,versions,locks);
+        var queued=restarted.move(r.run().id(),item,Op.APPLY,send);
+        assertThat(queued.run().state()).isEqualTo("APPLYING");
+        assertThatThrownBy(() -> step(queued,Op.CANCEL,null)).hasMessageContaining("RECONCILE");
+        rel.setStatus("PROVISIONING");
+        var pending=step(queued,Op.VERIFY,null);
+        assertThat(pending.run().state()).isEqualTo("VERIFYING");
+        rel.setStatus("APPLIED_VERIFIED");
+        assertThatThrownBy(() -> step(pending,Op.VERIFY,null)).hasMessageContaining("SIGNATURE_REQUIRED");
+        var complete=step(pending,Op.VERIFY,proof(pending,"VERIFIED","new",0));
+        assertThat(complete.run().state()).isEqualTo("VERIFIED");
+        assertThat(complete.evidence()).hasSize(7);
+        assertThat(jdbc.queryForObject("select count(*) from platform_fleet_claim",Integer.class)).isZero();
+        verify(deployments,times(1)).applyVersion(eq("brain"),eq("v2"),isNull(),eq("worker"),eq("dsa-new"),anyString());
+    }
+
+    @Test void noAutomaticNextWaveOrRollbackOnCanaryFailure() throws Exception {
+        var r=running();
+        var d=step(r,Op.DRAIN,proof(r,"PREPARE","old",0));
+        var applied=step(d,Op.APPLY,proof(r,"DRAINED","old",0));
+        rel.setStatus("FAILED");
+        var failure=step(applied,Op.VERIFY,null);
+        assertThat(failure.run().state()).isEqualTo("FAILED");
+        assertThatThrownBy(() -> step(failure,Op.ROLLBACK,proof(failure,"VERIFIED","new",0))).hasMessageContaining("FRESH_PROOF");
+        assertThat(jdbc.queryForObject("select count(*) from platform_fleet_claim",Integer.class)).isOne();
+        verifyNoInteractions(rollback);
+    }
+
+    @Test void semanticDiffDoesNotIgnoreRemovedOrNewCapabilities() {
+        var a=mapper.createObjectNode().put("actionsConfig","read").put("securityConfig","restricted");
+        var b=mapper.createObjectNode().put("actionsConfig","write").put("providerConfig","new");
+        assertThat(FleetInspection.diff(a,b)).containsExactly("actionsConfig","providerConfig","securityConfig");
+    }
+
+    @Test void cancelledDrainNeedsFreshOriginalWriterEvidence() throws Exception {
+        var r=running();
+        var drain=step(r,Op.DRAIN,proof(r,"PREPARE","old",0));
+        assertThatThrownBy(() -> step(drain,Op.CANCEL,null)).hasMessageContaining("RECONCILE");
+        var cancelled=step(drain,Op.RELEASE,proof(r,"REOPENED","old",0));
+        assertThat(cancelled.run().state()).isEqualTo("CANCELLED");
+        assertThat(ledger.lock()).isNull();
+        verifyNoInteractions(deployments);
+    }
+
+    @Test void failedJourneyRestoresOnlyVerifiedPredecessorAndRequiresIndependentReadback() throws Exception {
+        var r=running();
+        var drain=step(r,Op.DRAIN,proof(r,"PREPARE","old",0));
+        var sent=step(drain,Op.APPLY,proof(r,"DRAINED","old",0));
+        var failed=step(sent,Op.FAIL,proof(r,"FAILED","new",0));
+        var original=mock(FleetRollback.Predecessor.class);
+        when(rollback.predecessor(any())).thenReturn(original);
+        var previous=mock(DeploymentSourceArtifactSummary.class); when(previous.id()).thenReturn("dsa-old");
+        when(deployments.listCompatibleSourceArtifacts("brain","v1")).thenReturn(List.of(previous));
+        var saved=mock(DeploymentReleaseSummary.class); when(saved.id()).thenReturn("replacement");
+        when(deployments.restoreFleetVersion(eq(original),anyString())).thenReturn(saved);
+        var restore=step(failed,Op.ROLLBACK,proof(r,"ROLLBACK","new",0));
+        assertThat(restore.run().state()).isEqualTo("ROLLING_BACK");
+        rel.setId("replacement");rel.setSourceArtifactId("dsa-old");rel.setDeploymentVersionId("v1");
+        when(inspection.inspect(eq("brain"),eq("worker"),eq("replacement"),any(),eq(false))).thenReturn(source);
+        assertThatThrownBy(() -> step(restore,Op.VERIFY,proof(r,"RESTORED","old",0))).hasMessageContaining("FRESH_PROOF");
+        var complete=step(restore,Op.VERIFY,proof(r,"RESTORED","replacement",0));
+        assertThat(complete.run().state()).isEqualTo("ROLLED_BACK");
+        verify(deployments).restoreFleetVersion(eq(original),anyString());
+    }
+}

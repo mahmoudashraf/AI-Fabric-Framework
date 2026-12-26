@@ -16,6 +16,8 @@ import static org.springframework.http.HttpStatus.NOT_FOUND;
 public class DeploymentTargetMutationService {
     @org.springframework.beans.factory.annotation.Autowired
     private com.ai.fabric.platform.backend.deployment.operations.lifecycle.LifecycleClaimGuard lifecycleClaims;
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.jdbc.core.JdbcTemplate jdbc;
     public static final Set<String> ACTIVE_RELEASE_STATUSES = Set.of(
         "APPLY_REQUESTED", "PRE_APPLY_VERIFYING", "PROVISIONING", "VERIFYING");
     private final DeploymentRepository deployments;
@@ -44,6 +46,9 @@ public class DeploymentTargetMutationService {
             com.ai.fabric.platform.backend.deployment.service.DeploymentEnvironmentPolicyGuard.requireAllowed(deployment,
                 profiles.findById(targetProfileId).orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "Target profile not found.")));
         if (lifecycleClaims != null) lifecycleClaims.requireAvailable(deploymentId, targetProfileId);
+        if (jdbc != null && Boolean.TRUE.equals(jdbc.queryForObject(
+            "select exists(select 1 from platform_fleet_claim where deployment_id=?)", Boolean.class, deploymentId)))
+            throw new ResponseStatusException(CONFLICT, "FLEET_RELEASE_PENDING_RECONCILIATION");
         if (releases.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc(deploymentId, targetProfileId).stream()
             .anyMatch(release -> ACTIVE_RELEASE_STATUSES.contains(release.getStatus())))
             throw new ResponseStatusException(CONFLICT, "RELEASE_APPLY_IN_PROGRESS");
