@@ -155,7 +155,8 @@ class DeskReleaseVerificationTransactionTest {
         @Bean LocalContainerEntityManagerFactoryBean entityManagerFactory(DataSource dataSource) {
             var factory = new LocalContainerEntityManagerFactoryBean(); factory.setDataSource(dataSource);
             factory.setManagedTypes(PersistenceManagedTypes.of(DeskBindingEntity.class.getName(), DeploymentEntity.class.getName(),
-                DeploymentReleaseEntity.class.getName(), DeploymentVerificationRunEntity.class.getName(), DeploymentTargetProfileEntity.class.getName()));
+                DeploymentReleaseEntity.class.getName(), DeploymentVersionEntity.class.getName(),
+                DeploymentVerificationRunEntity.class.getName(), DeploymentTargetProfileEntity.class.getName()));
             factory.setJpaVendorAdapter(new HibernateJpaVendorAdapter());
             factory.setJpaPropertyMap(Map.of("hibernate.hbm2ddl.auto", "create-drop")); return factory;
         }
