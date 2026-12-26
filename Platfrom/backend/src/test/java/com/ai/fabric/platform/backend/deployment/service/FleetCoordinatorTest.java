@@ -12,13 +12,16 @@ import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.*;
 import org.junit.jupiter.api.*;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import static com.ai.fabric.platform.backend.deployment.service.FleetCoordinator.*;
@@ -29,7 +32,7 @@ import static org.mockito.Mockito.*;
 
 class FleetCoordinatorTest {
     private final ObjectMapper mapper = new ObjectMapper();
-    private final KeyPair keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+    private KeyPair keys;
     private final FleetInspection inspection = mock(FleetInspection.class);
     private final DeploymentService deployments = mock(DeploymentService.class);
     private final DeploymentVersionRepository versions = mock(DeploymentVersionRepository.class);
@@ -40,10 +43,10 @@ class FleetCoordinatorTest {
     private final Image image = new Image(digest,digest,digest);
     private final String revision = "b".repeat(40);
     private final Selection selection = new Selection("brain","worker","old");
-    private final JdbcTemplate jdbc;
-    private final FleetCoordinator service;
-    private final FleetReleaseTrust trust;
-    private final FleetLedger ledger;
+    private JdbcTemplate jdbc;
+    private FleetCoordinator service;
+    private FleetReleaseTrust trust;
+    private FleetLedger ledger;
     private Plan plan;
     private final DeploymentReleaseEntity rel = new DeploymentReleaseEntity();
     private FleetInspection.Snapshot source;
@@ -52,8 +55,12 @@ class FleetCoordinatorTest {
         "drained","idle","exclusive","compatibleSchema","permissions","isolation","readback","journey","savedResult",
         "journeyFailure","isolated","originalWriter");
 
-    FleetCoordinatorTest() throws Exception {
-        var db = new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
+    DriverManagerDataSource database() {
+        return new DriverManagerDataSource("jdbc:h2:mem:"+UUID.randomUUID()+";MODE=PostgreSQL;DB_CLOSE_DELAY=-1");
+    }
+
+    private void initializeLedger() {
+        var db = database();
         new ResourceDatabasePopulator(new ClassPathResource("db/migration/V253__brain_fleet_upgrades.sql")).execute(db);
         jdbc = new JdbcTemplate(db);
         trust = new FleetReleaseTrust(mapper, Base64.getEncoder().encodeToString(keys.getPublic().getEncoded()));
@@ -62,8 +69,12 @@ class FleetCoordinatorTest {
     }
 
     private void login(PlatformRole role) {
+        login("tester",role);
+    }
+
+    private void login(String actor, PlatformRole role) {
         SecurityContextHolder.getContext().setAuthentication(new UsernamePasswordAuthenticationToken(
-            new PlatformPrincipal("tester",role,"staff","session"),null,List.of()));
+            new PlatformPrincipal(actor,role,"staff","session"),null,List.of()));
     }
 
     @AfterEach void clear() { SecurityContextHolder.clearContext(); }
@@ -77,6 +88,8 @@ class FleetCoordinatorTest {
     }
 
     @BeforeEach void start() throws Exception {
+        keys = KeyPairGenerator.getInstance("Ed25519").generateKeyPair();
+        initializeLedger();
         login(PlatformRole.PLATFORM_ADMIN);
         var manifest = new Manifest(1,"staging","0.8.82",digest,revision,revision,"linux/amd64",
             "ai-fabric-runtime","dsa-new",digest,image,image,image,image,List.of("0.8.81"),List.of("EMBEDDED"),
@@ -179,6 +192,59 @@ class FleetCoordinatorTest {
         verify(deployments,times(1)).applyVersion(eq("brain"),eq("v2"),isNull(),eq("worker"),eq("dsa-new"),anyString());
     }
 
+    @Test void simultaneousOperatorsCannotBothDispatchTheSameCanary() throws Exception {
+        var initial=running();
+        var drain=step(initial,Op.DRAIN,proof(initial,"PREPARE","old",0));
+        var evidence=proof(drain,"DRAINED","old",0);
+        var tx=new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        var barrier=new CyclicBarrier(2);
+        var outcomes=new ArrayList<String>();
+        try (var pool=Executors.newFixedThreadPool(2)) {
+            var results=new ArrayList<Future<String>>();
+            for (String actor : List.of("first","second")) {
+                results.add(pool.submit(() -> {
+                    login(actor,PlatformRole.PLATFORM_ADMIN);
+                    try {
+                        barrier.await(10,TimeUnit.SECONDS);
+                        return tx.execute(ignored -> step(drain,Op.APPLY,evidence).run().state());
+                    } catch (ResponseStatusException refused) {
+                        return refused.getReason();
+                    } finally {
+                        clear();
+                    }
+                }));
+            }
+            for (var result:results) outcomes.add(result.get(20,TimeUnit.SECONDS));
+        }
+        assertThat(outcomes).containsExactlyInAnyOrder("APPLYING","FLEET_STALE_REVIEW");
+        assertThat(jdbc.queryForObject("select count(*) from platform_fleet_claim",Integer.class)).isOne();
+        assertThat(jdbc.queryForObject("select count(*) from platform_fleet_evidence where phase='APPLY'",Integer.class)).isOne();
+        verify(deployments).applyVersion(eq("brain"),eq("v2"),isNull(),eq("worker"),eq("dsa-new"),anyString());
+    }
+
+    @Test void secondBrainCannotBeDrainedBeforeOrAfterAFailedCanary() throws Exception {
+        var other = new DeploymentEntity();
+        other.setId("second");
+        var second = new FleetInspection.Snapshot(other,source.current(),source.version(),source.desired(),
+            hex,hex,digest,"EMBEDDED",List.of());
+        when(inspection.inspect(eq("second"),eq("worker"),eq("old"),any(),eq(true),nullable(String.class)))
+            .thenReturn(second);
+        plan = new Plan(id("op"),plan.release(),List.of(selection,new Selection("second","worker","old")));
+        var first = running();
+        var secondId = first.items().getLast().id();
+        assertThatThrownBy(() -> service.move(first.run().id(),secondId,Op.DRAIN,command(first,null)))
+            .hasMessageContaining("CANARY_ORDER");
+        var drain = step(first,Op.DRAIN,proof(first,"PREPARE","old",0));
+        var sent = step(drain,Op.APPLY,proof(first,"DRAINED","old",0));
+        rel.setStatus("FAILED");
+        var failed = step(sent,Op.VERIFY,null);
+        assertThatThrownBy(() -> service.move(failed.run().id(),secondId,Op.DRAIN,command(failed,null)))
+            .hasMessageContaining("CANARY_ORDER");
+        assertThat(failed.items()).extracting(Item::state).containsExactly("FAILED","PREFLIGHT");
+        assertThat(failed.items().getLast().newRelease()).isNull();
+        verify(deployments,never()).applyVersion(eq("second"),any(),any(),any(),any(),any());
+    }
+
     @Test void noAutomaticNextWaveOrRollbackOnCanaryFailure() throws Exception {
         var r=running();
         var d=step(r,Op.DRAIN,proof(r,"PREPARE","old",0));
@@ -240,6 +306,29 @@ class FleetCoordinatorTest {
         assertThat(cancelled.run().state()).isEqualTo("CANCELLED");
         assertThat(ledger.lock()).isNull();
         verifyNoInteractions(deployments);
+    }
+
+    @Test void failedRollbackPreservesEvenAnExpiredClaimUntilReconciliation() throws Exception {
+        var initial=running();
+        var drain=step(initial,Op.DRAIN,proof(initial,"PREPARE","old",0));
+        var sent=step(drain,Op.APPLY,proof(initial,"DRAINED","old",0));
+        var failed=step(sent,Op.FAIL,proof(initial,"FAILED","new",0));
+        jdbc.update("update platform_fleet_claim set lease_until=? where deployment_id='brain'",
+            java.sql.Timestamp.from(Instant.now().minusSeconds(60)));
+        var original=mock(FleetRollback.Predecessor.class);
+        when(rollback.predecessor(any())).thenReturn(original);
+        var previous=mock(DeploymentSourceArtifactSummary.class); when(previous.id()).thenReturn("dsa-old");
+        when(deployments.listCompatibleSourceArtifacts("brain","v1")).thenReturn(List.of(previous));
+        when(deployments.restoreFleetVersion(eq(original),anyString())).thenThrow(new IllegalStateException("provider offline"));
+        var evidence=proof(failed,"ROLLBACK","new",0);
+        var tx=new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        assertThatThrownBy(() -> tx.execute(ignore -> step(failed,Op.ROLLBACK,evidence)))
+            .isInstanceOf(IllegalStateException.class).hasMessage("provider offline");
+        assertThat(jdbc.queryForObject("select release_id from platform_fleet_claim where deployment_id='brain'",
+            String.class)).isEqualTo("new");
+        assertThat(ledger.lock()).isEqualTo(failed.run().id());
+        assertThat(service.status(failed.run().id()).run()).isEqualTo(failed.run());
+        assertThatThrownBy(() -> step(failed,Op.CANCEL,null)).hasMessageContaining("RECONCILE");
     }
 
     @Test void failedJourneyRestoresOnlyVerifiedPredecessorAndRequiresIndependentReadback() throws Exception {
