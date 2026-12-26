@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd -- "${SCRIPT_DIR}/../../.." && pwd)"
 ENV_FILE="${ENV_FILE:-${SCRIPT_DIR}/prod-local.env}"
-JAR_PATH="${REPO_ROOT}/Platfrom/backend/target/ai-enablement-platform-backend-0.1.0-SNAPSHOT.jar"
+JAR_PATH="${REPO_ROOT}/Platfrom/backend/target/ai-enablement-platform-backend-release.jar"
 TUNNEL_PID=""
 TUNNEL_LOG_FILE=""
 

@@ -14,7 +14,7 @@
 
     <groupId>com.ai.fabric</groupId>
     <artifactId>ai-enablement-platform-backend</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>1.0.0</version>
     <name>AI Enablement Platform Backend</name>
     <description>Control-plane backend for configurable AI enablement deployments</description>
 
@@ -187,6 +187,7 @@
     </dependencies>
 
     <build>
+        <finalName>ai-enablement-platform-backend-release</finalName>
         <plugins>
             <plugin>
                 <groupId>org.springframework.boot</groupId>

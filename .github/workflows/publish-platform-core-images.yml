@@ -32,6 +32,7 @@ jobs:
     name: Resolve affected images
     runs-on: ubuntu-latest
     outputs:
+      version: ${{ steps.version.outputs.value }}
       backend: ${{ steps.scope.outputs.backend }}
       ui: ${{ steps.scope.outputs.ui }}
     steps:
@@ -39,6 +40,24 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Verify Platform version
+        id: version
+        shell: python
+        run: |
+          import json, os, re
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          version = ET.parse("Platfrom/backend/pom.xml").findtext("{*}version")
+          ui = Path("Platfrom/ui")
+          lock = json.loads((ui / "package-lock.json").read_text())
+          if not re.fullmatch(r"(0|[1-9]\d*)(\.(0|[1-9]\d*)){2}", version or "") or not (
+              version == json.loads((ui / "package.json").read_text())["version"]
+              == lock["version"] == lock["packages"][""]["version"]
+          ):
+              raise SystemExit("API and Console must use the same Platform release version")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print("value=" + version, file=output)
 
       - name: Resolve build scope
         id: scope
@@ -116,6 +135,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.changes.outputs.version }}
             org.opencontainers.image.created=${{ steps.build.outputs.time }}
           cache-from: type=gha,scope=loomai-platform-backend
           cache-to: type=gha,mode=max,scope=loomai-platform-backend,ignore-error=true
@@ -168,6 +188,7 @@ jobs:
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ needs.changes.outputs.version }}
             org.opencontainers.image.created=${{ steps.build.outputs.time }}
           cache-from: type=gha,scope=loomai-platform-ui
           cache-to: type=gha,mode=max,scope=loomai-platform-ui,ignore-error=true
