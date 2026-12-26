@@ -55,7 +55,7 @@ const dependencies = {
   '../developer/deploymentPolicy': deploymentPolicy,
   '../api/platformApi': api,
   '../aiBehaviourProfiles': profiles,
-  '../auth/PlatformAuthProvider': { usePlatformAuth: () => ({ session: { role: 'CUSTOMER_ADMIN' } }) },
+  '../auth/PlatformAuthProvider': { usePlatformAuth: () => ({ session: { role: 'CUSTOMER_ADMIN', actorId: 'actor', customerId: 'customer' } }) },
   '../pages/RevisionsPage': { RevisionsPage: () => null },
   '../workspace/DeploymentWorkspaceContext': { useDeploymentWorkspace: () => ({ selectedDeploymentId: 'brain-1', selectedDeploymentSummary, workspace: {
     access: { canEdit, canOperate, canAdmin }, lifecycle: { savedDraftMatchesLatestPublished: false }, draft, deployment: { name: 'Test Brain' },
@@ -186,6 +186,25 @@ test('page mounts read-only queries, registers one shared footer and does not pr
   assert.equal(registered.dirty, false)
   assert.equal(registered.canSave, true)
   assert.equal(typeof registered.save, 'function')
+})
+
+test('framework status needs a matching Brain and selected target, without requiring the setup form', () => {
+  const html = () => renderToStaticMarkup(React.createElement(exports.BrainUpdatesPage))
+  const key = 'customer-brain-upgrade'
+  try {
+    queryData[key] = null
+    assert.doesNotMatch(html(), /Last verified framework/)
+    queryData[key] = { deploymentId: 'someone-else', currentFramework: '0.8.74', proposedFramework: '0.8.82', state: 'APPROVED' }
+    assert.doesNotMatch(html(), /Last verified framework|Upgrade 0\.8\.82/)
+    queryData[key].deploymentId = 'brain-1'
+    assert.match(html(), /Last verified framework 0\.8\.74/)
+    assert.match(html(), /Upgrade 0\.8\.82/)
+    selectedTargetAvailable = false
+    assert.doesNotMatch(html(), /Last verified framework|Upgrade 0\.8\.82/)
+  } finally {
+    selectedTargetAvailable = true
+    delete queryData[key]
+  }
 })
 
 test('viewer has no publication or update command registered', () => {

@@ -246,15 +246,17 @@ function UpdatesWorkspace() {
   const canAdmin = access?.canAdmin === true
   const auth = usePlatformAuth()
   const customer = auth.session?.role === 'CUSTOMER_ADMIN'
+  const canReadUpgrade = customer && !!auth.session?.customerId && !!auth.session?.actorId &&
+    !!brainId && selectedDeploymentId === brainId && !!targetProfileId
   const fleet = useQuery({
     queryKey: ['customer-brain-upgrade', brainId, targetProfileId, auth.session?.customerId, auth.session?.actorId],
-    enabled: customer && !!auth.session?.customerId && !!brainId && selectedDeploymentId === brainId && !!targetProfileId,
+    enabled: canReadUpgrade,
     gcTime: 0, retry: false,
     queryFn: ({ signal }) => platformRequest<{ deploymentId: string; currentFramework: string | null; proposedFramework: string | null; state: string | null }>(
       '/api/platform/brain-upgrades/brains/' + encodeURIComponent(brainId) + '?targetProfileId=' + encodeURIComponent(targetProfileId ?? ''), { signal }),
   })
-  const upgrade = customer && selectedDeploymentId === brainId && fleet.isSuccess && !fleet.isPlaceholderData &&
-    fleet.data.deploymentId === brainId ? fleet.data : undefined
+  const upgrade = canReadUpgrade && fleet.isSuccess && !fleet.isPlaceholderData &&
+    fleet.data?.deploymentId === brainId ? fleet.data : undefined
   const navigate = useNavigate()
   const location = useLocation()
   const client = useQueryClient()

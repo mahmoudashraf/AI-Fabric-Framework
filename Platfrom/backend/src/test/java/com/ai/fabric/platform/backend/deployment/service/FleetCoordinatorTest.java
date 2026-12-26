@@ -223,6 +223,10 @@ class FleetCoordinatorTest {
             .isEqualTo(new FleetInventory.CustomerView("brain","0.8.75",null,null));
         assertThat(inventory.customer("brain","foreign"))
             .isEqualTo(new FleetInventory.CustomerView("brain",null,null,null));
+        jdbc.update("insert into platform_deployment_releases values ('brain','elsewhere','tie','v1','APPLIED_VERIFIED','PASSED',1)");
+        assertThat(inventory.customer("brain","elsewhere"))
+            .isEqualTo(new FleetInventory.CustomerView("brain",null,null,null));
+        assertThatThrownBy(() -> inventory.customer("brain"," ")).hasMessageContaining("TARGET_REQUIRED");
         jdbc.update("insert into platform_deployment_releases values ('brain','worker','later','v1','FAILED','FAILED',2)");
         assertThat(inventory.customer("brain","worker"))
             .isEqualTo(new FleetInventory.CustomerView("brain",null,null,null));
