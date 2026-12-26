@@ -267,7 +267,9 @@ public class FleetPlacement {
             api.replaceReviewedEnvironment(c,b.runtime(),settings);
             if (!embed) api.reconcileEmbeddedConnectorKeys(c,b.runtime(),Set.of());
             api.resizeFleetRuntime(c,b.runtime(),embed);
-            var limits = mapper.createObjectNode().put("replacementStopTimeoutSeconds",45).put("replacementStopPollSeconds",2);
+            // Keep the provider's full stop window: a controller can report one stale
+            // heartbeat after Docker has already released the previous writer.
+            var limits = mapper.createObjectNode().put("replacementStopPollSeconds",2);
             provider.stopBeforeColdReplacement(c,runtime,connector,null,limits,ProvisioningProgressTracker.noop());
             api.start(c,b.runtime(),true,true);
             if (!embed) api.start(c,b.connector(),true,true);
