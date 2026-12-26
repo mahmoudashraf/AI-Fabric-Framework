@@ -50,7 +50,7 @@ export function BrainFleetPage() {
   const retry = useRef({ body: '', key: '' })
   const inventory = useQuery({ queryKey: ['fleet', session?.actorId], gcTime: 0, retry: false,
     queryFn: ({ signal }) => platformRequest<Inventory>(root + '/inventory', { signal }) })
-  const report = useQuery({ queryKey: ['fleet-report', session?.actorId, runId], gcTime: 0, retry: false, enabled: !!runId,
+  const report = useQuery<Report>({ queryKey: ['fleet-report', session?.actorId, runId], gcTime: 0, retry: false, enabled: !!runId,
     refetchInterval: query => ['AWAITING_HOST','AWAITING_CHECKS','RESTORING'].includes(query.state.data?.run.state ?? '') ? 5000 : false,
     queryFn: ({ signal }) => platformRequest<Report>(root + '/runs/' + encodeURIComponent(runId), { signal }) })
   const refresh = () => { void inventory.refetch(); if (runId) void report.refetch() }

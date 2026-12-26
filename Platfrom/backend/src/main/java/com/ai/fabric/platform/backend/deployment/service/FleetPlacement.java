@@ -211,6 +211,12 @@ public class FleetPlacement {
         return ledger.read(id,false);
     }
 
+    static CoolifyApplicationRuntimeSettings limits(boolean embedded) {
+        String max = embedded ? "1280m" : "1024m";
+        return new CoolifyApplicationRuntimeSettings(null,null,null,null,max,max,
+            embedded ? "640m" : "512m","1",null);
+    }
+
     private String dispatch(Prepared p,boolean embed) {
         var b = p.binding();
         var c = p.connection();
@@ -218,6 +224,11 @@ public class FleetPlacement {
         var connector = api.getApplication(c,b.connector()).orElseThrow();
         if (embed) require("running:healthy".equals(runtime.status()) && "running:healthy".equals(connector.status()),
             "FLEET_PLACEMENT_DRIFT");
+        if (embed) {
+            CoolifyApplicationCapacity.requireReadback(runtime,limits(false),"FLEET_CUSTOM_PROFILE");
+            CoolifyApplicationCapacity.requireReadback(connector,new CoolifyApplicationRuntimeSettings(
+                null,null,null,null,"768m","768m","384m","0.25",null),"FLEET_CUSTOM_PROFILE");
+        }
         var env = new ArrayList<CoolifyEnvVar>();
         var role = new ArrayList<CoolifyEnvVar>();
         for (boolean preview : List.of(false,true)) {
@@ -248,6 +259,7 @@ public class FleetPlacement {
         var connector = api.getApplication(p.connection(),b.connector()).orElseThrow();
         require("running:healthy".equals(runtime.status()) && (embed ? provider.applicationStopped(connector)
             : "running:healthy".equals(connector.status())), "FLEET_RECONCILE_FIRST");
+        CoolifyApplicationCapacity.requireReadback(runtime,limits(embed),"FLEET_CAPACITY_DRIFT");
         if (embed) {
             var r = p.snapshot().current();
             var details = (ObjectNode)endpoints.details(r);
