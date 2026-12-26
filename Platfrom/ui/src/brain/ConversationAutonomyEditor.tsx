@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react'
 import { fetchDeploymentDraft, updateDeploymentDraft } from '../api/platformApi'
 import { useBrainEditor, useBrainWorkspace } from './BrainWorkspaceContext'
 import { useDeploymentWorkspace } from '../workspace/DeploymentWorkspaceContext'
+import { CustomerWorkflowAssistance } from '../components/customer/CustomerWorkflowAssistance'
 import { brainPaneSx } from './BrainPageLayout'
 import { autonomyLimitFields, autonomyRecord, conversationalAutonomyError, mergeConversationalAutonomy, readConversationalAutonomy } from './conversationalAutonomy'
 
@@ -80,6 +81,8 @@ export function ConversationAutonomyEditor() {
           </Stack>
         </AccordionDetails>
       </Accordion>
+      {draft.data && <CustomerWorkflowAssistance key={brainId} draft={draft.data} canEdit={canEdit && !dirty && !save.isPending}
+        canAdmin={Boolean(workspace?.access.canAdmin)} backgroundOnly />}
     </Stack>
   </Box>
 }
