@@ -1926,6 +1926,25 @@ public class DeploymentService {
                                                           String sourceArtifactId, String operationKey,
                                                           DeploymentReleaseEntity recoverySource,
                                                           FleetRollback.Predecessor original, String fleetItem) {
+        return applyVersionInternal(deploymentId, versionId, approvalId, skipAccessCheck, targetProfileId,
+            sourceArtifactId, operationKey, recoverySource, original, fleetItem, null);
+    }
+
+    @Transactional
+    void recheckRecoveryIndex(DeploymentEntity brain, DeploymentVersionEntity version, DeploymentReleaseEntity source,
+                              DeploymentTargetProfileEntity target, String operationKey, String blockedRelease) {
+        if (productionRecovery == null || !StringUtils.hasText(blockedRelease))
+            throw new ResponseStatusException(CONFLICT, "A reviewed recovery is required.");
+        applyVersionInternal(brain.getId(),version.getId(),null,false,target.getId(),
+            productionRecovery.recoveryArtifact(brain.getId(),source),operationKey,source,null,null,blockedRelease);
+    }
+
+    private DeploymentReleaseSummary applyVersionInternal(String deploymentId, String versionId, String approvalId,
+                                                          boolean skipAccessCheck, String targetProfileId,
+                                                          String sourceArtifactId, String operationKey,
+                                                          DeploymentReleaseEntity recoverySource,
+                                                          FleetRollback.Predecessor original, String fleetItem,
+                                                          String indexRecheck) {
         DeploymentEntity deployment = deploymentRepository.findByIdForUpdate(deploymentId)
             .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "Deployment not found: " + deploymentId));
         if (!skipAccessCheck) {
@@ -2016,6 +2035,13 @@ public class DeploymentService {
 
         DeploymentReleaseEntity release = new DeploymentReleaseEntity();
         var publication = recoverySource == null ? null : productionRecovery.documentImage(deploymentId, recoverySource.getId());
+        if (indexRecheck != null) {
+            if (publication == null || publication.retry() == null || !publication.replacement().equals(indexRecheck)
+                || !sourceArtifactId.equals(publication.artifact()) || !ManagedDeploymentProfileCatalog.VECTOR_STRATEGY_WEAVIATE
+                    .equals(ManagedDeploymentProfileCatalog.resolveVectorStrategy(reviewedProviderConfig)))
+                throw new ResponseStatusException(CONFLICT,"The private index review has changed.");
+            return requeueIndexPreflight(deployment,version,targetProfile,publication,operationKey);
+        }
         if (publication != null && releaseRepository.existsById(publication.replacement())) {
             throw new ResponseStatusException(CONFLICT, "The reserved recovery release already exists.");
         }
@@ -2101,6 +2127,47 @@ public class DeploymentService {
         );
 
         scheduleApplyAfterCommit(deploymentId, versionId, release.getId());
+        return toReleaseSummary(release);
+    }
+
+    // Re-enter the normal queue only before any provider effects. Preserve the original
+    // operation, frozen authority, failed verification and authorization instead of issuing new ones.
+    private DeploymentReleaseSummary requeueIndexPreflight(DeploymentEntity deployment, DeploymentVersionEntity version,
+            DeploymentTargetProfileEntity target, ProductionRecoveryReview.DocumentImage image, String operationKey) {
+        var release = releaseRepository.findByIdForUpdate(image.replacement()).orElseThrow();
+        var latest = releaseRepository.findTopByDeploymentIdOrderByCreatedAtDesc(deployment.getId()).orElseThrow();
+        if (!latest.getId().equals(release.getId()) || release.getVerificationRunId()==null
+            || release.getProviderResourceHandleId()!=null || deploymentReleaseExecutionService.isApplyExecuting(release.getId()))
+            throw new ResponseStatusException(CONFLICT,"Review the current recovery before retrying.");
+        var run = verificationRunRepository.findById(release.getVerificationRunId()).orElseThrow();
+        RecoveryIndexProbe.requireBlocked(release,run,readJson(run.getChecksJson()));
+        productionRecovery.requireDispatch(deployment,version,release,target);
+        productionRecovery.requirePublication(release,deploymentSourceArtifactService.require(image.artifact()));
+        var auth = deploymentOperations.require(deployment,version,release);
+        if (!operationKey.equals(auth.operationKey()) || !PlatformSecurityContext.actorIdOrSystem().equals(auth.actorId()))
+            throw new ResponseStatusException(CONFLICT,"Recovery authorization changed.");
+        runtimeAuthorityService.requireReleaseUnchangedForProvisioning(deployment,version,release);
+        documentBindingResolver.requireUnchanged(deployment,version,release);
+        var proof = RecoveryIndexProbe.read(objectMapper,deployment,release,image);
+        var details = (ObjectNode)readJson(release.getProvisioningDetailsJson());
+        if (details.has("indexRecheck") || details.has("postProvisionResume"))
+            throw new ResponseStatusException(CONFLICT,"Review the previous index recheck.");
+        details.put("indexRecheck",run.getId());
+        release.setProvisioningDetailsJson(details.toString());
+        release.setStatus("APPLY_REQUESTED");
+        release.setProvisioningStatus("QUEUED");
+        release.setVerificationStatus("PENDING");
+        release.setCurrentStepKey("queue_release");
+        release.setCurrentStepDescription("Private index recheck queued.");
+        release.setErrorMessage(null);
+        release.setUpdatedAt(Instant.now());
+        deployment.setStatus("APPLY_REQUESTED");
+        deployment.setUpdatedAt(release.getUpdatedAt());
+        deploymentRepository.save(deployment);
+        releaseRepository.saveAndFlush(release);
+        platformAuditService.record("REBUILD_INDEX_RECHECK_REQUESTED","DEPLOYMENT_RELEASE",release.getId(),
+            java.util.Map.of("deploymentId",deployment.getId(),"previousVerification",run.getId(),"probe",proof.message()));
+        scheduleApplyAfterCommit(deployment.getId(),version.getId(),release.getId());
         return toReleaseSummary(release);
     }
 

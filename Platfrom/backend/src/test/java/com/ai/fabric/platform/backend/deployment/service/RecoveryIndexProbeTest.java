@@ -1,0 +1,107 @@
+package com.ai.fabric.platform.backend.deployment.service;
+
+import com.ai.fabric.platform.backend.deployment.entity.*;
+import com.ai.fabric.platform.backend.secret.service.PlatformSecretService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import org.junit.jupiter.api.Test;
+import java.net.http.HttpClient;
+import java.time.Instant;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
+
+class RecoveryIndexProbeTest {
+    private final ObjectMapper mapper=new ObjectMapper();
+    private final DeploymentEntity brain=new DeploymentEntity();
+    private final DeploymentReleaseEntity release=new DeploymentReleaseEntity();
+    private final ProductionRecoveryReview.DocumentImage image=new ProductionRecoveryReview.DocumentImage(
+        "old","artifact","image","inventory","binding","replacement","manifest");
+    private final Instant now=Instant.ofEpochSecond(1000);
+    private final ObjectNode receipt;
+
+    RecoveryIndexProbeTest() {
+        brain.setId("brain");
+        brain.setCustomerId("customer");
+        brain.setTenantId("tenant");
+        release.setId("replacement");
+        release.setDeploymentId("brain");
+        release.setTargetProfileId("worker");
+        release.setDeploymentVersionId("version");
+        release.setSourceArtifactId("artifact");
+        release.setVerificationRunId("attempt");
+        release.setCreatedAt(now.minusSeconds(600));
+        release.setUpdatedAt(now.minusSeconds(30));
+        String scope=DeploymentEvidenceFingerprint.hash(mapper,mapper.createObjectNode().put("customer","customer")
+            .put("tenant","tenant").put("deployment","brain").put("target","worker"));
+        receipt=mapper.createObjectNode().put("blockedRun","attempt").put("release","replacement")
+            .put("manifest","manifest").put("scope",scope).put("checkedAt",990).put("ready",200)
+            .put("anonymous",401).put("singleTenant",true).put("restrictedFilteredRead",true).put("unassignedDenied",true);
+    }
+
+    @Test void privateIndexDoesNotProbeObsoleteOrigin() throws Exception {
+        var http=mock(HttpClient.class);
+        var service=new DeploymentProviderConnectivityService(mock(PlatformSecretService.class),mapper,http);
+        var proof=RecoveryIndexProbe.verify(mapper,brain,release,image,receipt,now);
+        var summary=service.probe("brain","version",mapper.createObjectNode().put("llmProvider","openai")
+            .put("embeddingProvider","openai").put("vectorStrategy","weaviate")
+            .put("weaviateHost","retired.invalid"),mapper.createObjectNode(),proof);
+        assertThat(summary.probes()).containsExactly(proof);
+        assertThat(proof.status()).isEqualTo("READY");
+        verifyNoInteractions(http);
+    }
+
+    @Test void everyBoundaryIsRequired() {
+        receipt.fieldNames().forEachRemaining(field->{
+            var incomplete=receipt.deepCopy();
+            incomplete.remove(field);
+            rejected(incomplete);
+        });
+        for (var field:List.of("singleTenant","restrictedFilteredRead","unassignedDenied"))
+            rejected(receipt.deepCopy().put(field,false));
+        rejected(receipt.deepCopy().put("anonymous",200));
+        rejected(receipt.deepCopy().put("checkedAt",700));
+        rejected(receipt.deepCopy().put("checkedAt",1001));
+        rejected(receipt.deepCopy().put("blockedRun","changed"));
+        rejected(receipt.deepCopy().put("manifest","other"));
+        rejected(receipt.deepCopy().put("release","other"));
+        brain.setTenantId("foreign");
+        rejected(receipt);
+        brain.setTenantId("tenant");
+        release.setTargetProfileId("other");
+        rejected(receipt);
+    }
+
+    private void rejected(ObjectNode node) {
+        assertThatThrownBy(()->RecoveryIndexProbe.verify(mapper,brain,release,image,node,now))
+            .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test void requeueIsLimitedToTheExactFailedPreflight() {
+        release.setStatus("PRE_APPLY_BLOCKED");
+        release.setProvisioningStatus("BLOCKED");
+        release.setCurrentStepKey("preflight_verification");
+        release.setVerificationStatus("FAILED");
+        var run=new DeploymentVerificationRunEntity();
+        run.setId("attempt");
+        run.setDeploymentId("brain");
+        run.setDeploymentVersionId("version");
+        run.setReleaseId("replacement");
+        run.setStatus("FAILED");
+        run.setVerificationType("PRE_APPLY");
+        run.setCompletedAt(now);
+        var checks=mapper.createArrayNode();
+        checks.addObject().put("status","FAILED").put("name","provider_connectivity_summary");
+        checks.addObject().put("status","FAILED").put("name","provider_connectivity_weaviate_ready_api");
+        RecoveryIndexProbe.requireBlocked(release,run,checks);
+        var extra=checks.deepCopy();
+        extra.addObject().put("status","FAILED").put("name","something_else");
+        assertThatThrownBy(()->RecoveryIndexProbe.requireBlocked(release,run,extra)).isInstanceOf(IllegalStateException.class);
+        run.setReleaseId("other");
+        assertThatThrownBy(()->RecoveryIndexProbe.requireBlocked(release,run,checks)).isInstanceOf(IllegalStateException.class);
+        run.setReleaseId("replacement");
+        release.setStatus("PROVISIONING");
+        assertThatThrownBy(()->RecoveryIndexProbe.requireBlocked(release,run,checks)).isInstanceOf(IllegalStateException.class);
+    }
+}

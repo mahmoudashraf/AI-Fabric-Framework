@@ -73,6 +73,8 @@ public class DeploymentReleaseVerificationService {
     private ReleaseArtifactResolver effectiveRuntimeArtifacts;
     @Autowired(required = false)
     private DeploymentExistingVectorBindingService existingVectorBindings;
+    @Autowired(required = false)
+    private ProductionRecoveryReview recoveryReview;
     private static final int JSON_PROBE_MAX_ATTEMPTS = 3;
 
     private final ObjectMapper objectMapper;
@@ -465,7 +467,7 @@ public class DeploymentReleaseVerificationService {
         );
         verifyVectorizationRunnerRegistration(checks, deployment, readJson(version.getEntityConfigJson()), false);
         verifyManagedVectorProvisioning(checks, providerConfig, version.getEntityConfigJson());
-        verifyProviderConnectivity(checks, version, providerConfig);
+        verifyProviderConnectivity(checks, deployment, version, release, providerConfig);
         verifyProvisioningProviderPreflight(checks, release, providerType);
     }
 
@@ -2508,14 +2510,26 @@ public class DeploymentReleaseVerificationService {
     }
 
     private void verifyProviderConnectivity(ArrayNode checks,
+                                            DeploymentEntity deployment,
                                             DeploymentVersionEntity version,
+                                            DeploymentReleaseEntity release,
                                             JsonNode providerConfig) {
-        DeploymentProviderConnectivitySummary summary = deploymentProviderConnectivityService.probe(
-            version.getDeploymentId(),
-            "Published version " + version.getVersionLabel(),
-            providerConfig,
-            readJson(version.getEntityConfigJson())
-        );
+        var name = "Published version " + version.getVersionLabel();
+        var entities = readJson(version.getEntityConfigJson());
+        var image = recoveryReview == null ? null : recoveryReview.documentRetryForDispatch(release);
+        // The sealed publication replaces Weaviate. Never probe the obsolete origin with a deployment key.
+        DeploymentProviderConnectivityProbeSummary index = null;
+        if (image != null) {
+            try {
+                index = RecoveryIndexProbe.read(objectMapper,deployment,release,image);
+            } catch (IllegalStateException unavailable) {
+                index = new DeploymentProviderConnectivityProbeSummary("weaviate_ready_api","Weaviate readiness API",
+                    "FAILED","","Check the sealed private index on the recovery worker.");
+            }
+        }
+        var summary = image == null
+            ? deploymentProviderConnectivityService.probe(version.getDeploymentId(),name,providerConfig,entities)
+            : deploymentProviderConnectivityService.probe(version.getDeploymentId(),name,providerConfig,entities,index);
 
         ObjectNode summaryDetails = objectMapper.createObjectNode();
         summaryDetails.put("llmProvider", summary.llmProvider());

@@ -149,6 +149,11 @@ public class DeploymentProviderConnectivityService {
                                                 String deploymentName,
                                                 JsonNode providerConfig,
                                                 JsonNode entityConfig) {
+        return probe(deploymentId, deploymentName, providerConfig, entityConfig, null);
+    }
+
+    DeploymentProviderConnectivitySummary probe(String deploymentId, String deploymentName, JsonNode providerConfig,
+            JsonNode entityConfig, DeploymentProviderConnectivityProbeSummary recoveryIndex) {
         List<DeploymentProviderConnectivityProbeSummary> probes = new ArrayList<>();
         List<DeploymentSecretResolutionSummary> effectiveSecretResolutions =
             effectiveSecretResolutions(deploymentId, providerConfig);
@@ -160,7 +165,8 @@ public class DeploymentProviderConnectivityService {
                     ? probeQdrantCloud(providerConfig)
                     : probeQdrant(deploymentId, providerConfig)
             );
-            case ManagedDeploymentProfileCatalog.VECTOR_STRATEGY_WEAVIATE -> probes.add(probeWeaviate(deploymentId, providerConfig));
+            case ManagedDeploymentProfileCatalog.VECTOR_STRATEGY_WEAVIATE -> probes.add(recoveryIndex == null
+                ? probeWeaviate(deploymentId, providerConfig) : recoveryIndex);
             case ManagedDeploymentProfileCatalog.VECTOR_STRATEGY_MILVUS -> probes.add(
                 ManagedDeploymentProfileCatalog.milvusPlatformManaged(providerConfig)
                     ? probeZillizCloud(providerConfig)

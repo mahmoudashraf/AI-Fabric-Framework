@@ -158,6 +158,18 @@ public class BrainRebuildService {
         });
     }
 
+    public Job recheckIndex(String id, String sourceId, Confirmation confirmation) {
+        return transactions.execute(tx -> {
+            var ctx = locked(id,sourceId,confirmation);
+            check(retry(ctx)!=null && productionPlacement(id,sourceId), "No reviewed private index.");
+            var current = current(ctx);
+            check(current != null && "PRE_APPLY_BLOCKED".equals(current.getStatus()), "No blocked index preflight.");
+            clean(ctx);
+            deployments.recheckRecoveryIndex(ctx.brain(),ctx.version(),ctx.source(),ctx.to(),ctx.key(),current.getId());
+            return new Job(ctx.key(),current.getId(),"queued",0);
+        });
+    }
+
     // This is an explicit POST. Re-entry reconciles the existing per-document command IDs.
     public Job advance(String id, String sourceId, String operationId) {
         var ctx = context(id,sourceId);

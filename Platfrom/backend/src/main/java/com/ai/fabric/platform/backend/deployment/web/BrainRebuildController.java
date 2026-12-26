@@ -34,6 +34,12 @@ public class BrainRebuildController {
         return service.start(id,source,confirmation);
     }
 
+    @PostMapping("/recheck-index")
+    public BrainRebuildService.Job recheckIndex(@PathVariable String id, @PathVariable String source,
+                                                @RequestBody BrainRebuildService.Confirmation confirmation) {
+        return service.recheckIndex(id,source,confirmation);
+    }
+
     @PostMapping("/advance")
     public BrainRebuildService.Job advance(@PathVariable String id, @PathVariable String source,
                                            @RequestHeader("Idempotency-Key") String operationId) {

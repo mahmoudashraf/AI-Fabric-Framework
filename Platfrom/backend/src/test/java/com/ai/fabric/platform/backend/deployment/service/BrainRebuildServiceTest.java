@@ -105,6 +105,8 @@ class BrainRebuildServiceTest {
     @Test void deniesStaleReviewMissingPermissionsAndReusedDestination() {
         var result=service.preview("brain","rel");
         var confirmation=new BrainRebuildService.Confirmation(result.operationId(),result.expires(),result.reviewId());
+        assertThatThrownBy(()->service.recheckIndex("brain","rel",confirmation)).hasMessageContaining("private index");
+        verifyNoInteractions(apply);
         assertThatThrownBy(()->service.start("brain","rel",new BrainRebuildService.Confirmation(result.operationId(),1,result.reviewId())))
             .hasMessageContaining("expired");
         assertThatThrownBy(()->service.start("brain","rel",new BrainRebuildService.Confirmation(result.operationId(),result.expires(),"invalid")))
