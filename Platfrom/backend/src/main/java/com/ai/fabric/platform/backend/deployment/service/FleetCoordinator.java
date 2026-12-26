@@ -17,7 +17,7 @@ public class FleetCoordinator {
     public record Selection(String deploymentId,String targetId,String releaseId) {}
     public record Plan(String operationKey,Signed release,List<Selection> targets) {}
     public record Command(String operationKey,long revision,String scopeHash,Signed observation) {}
-    public enum Op { APPROVE, START, PAUSE, RESUME, CANCEL, DRAIN, RELEASE, APPLY, VERIFY, FAIL, ROLLBACK }
+    public enum Op { APPROVE, START, PAUSE, RESUME, CANCEL, DRAIN, RELEASE, APPLY, REINDEX, VERIFY, FAIL, ROLLBACK }
     private final FleetLedger ledger;
     private final FleetInspection inspection;
     private final FleetReleaseTrust trust;
@@ -88,7 +88,7 @@ public class FleetCoordinator {
         if (!control) inspection.checkRelease(report.manifest());
         var current = report.items().stream().filter(i -> !"VERIFIED".equals(i.state())).findFirst()
             .orElseThrow(() -> denied("FLEET_ALREADY_COMPLETE"));
-        boolean action = Set.of(Op.DRAIN,Op.APPLY,Op.VERIFY,Op.ROLLBACK,Op.RELEASE,Op.FAIL).contains(op);
+        boolean action = Set.of(Op.DRAIN,Op.APPLY,Op.REINDEX,Op.VERIFY,Op.ROLLBACK,Op.RELEASE,Op.FAIL).contains(op);
         require(action ? current.id().equals(itemId) : itemId==null,"FLEET_CANARY_ORDER");
         require(!Set.of("CANCELLED","VERIFIED","ROLLED_BACK").contains(run.state()),"FLEET_CLOSED");
         boolean pending = current.newRelease()!=null;
@@ -155,6 +155,25 @@ public class FleetCoordinator {
                         ledger.claim(current,desired.getId(),release.id(),false);
                         state="APPLYING";
                     }
+                    case REINDEX -> {
+                        boolean restore = current.rollbackRelease()!=null;
+                        String release = restore ? current.rollbackRelease() : current.newRelease();
+                        require(pending && Set.of("APPLYING","VERIFYING","ROLLING_BACK").contains(run.state())
+                            && (restore ? "ROLLING_BACK" : "VERIFYING").equals(current.state())
+                            && current.reason()!=null && current.reason().startsWith("REINDEX_")
+                            && inspection.needsDocumentProof(current.deploymentId(),current.targetId()),
+                            "FLEET_REINDEX_NOT_REQUESTED");
+                        var latest = inspection.latest(current.deploymentId(),current.targetId());
+                        require(release.equals(latest.getId()),"FLEET_RELEASE_DRIFT");
+                        var handover=ledger.handover(current.deploymentId(),current.targetId(),latest.getDeploymentVersionId(),
+                            latest.getSourceArtifactId(),null,release,restore);
+                        require(handover.item().id().equals(itemId),"FLEET_CLAIM_DRIFT");
+                        proof=proof(report,current,request,"REINDEX",release,
+                            restore ? current.sourceImage() : report.manifest().runtime().index());
+                        String reason=inspection.reindex(handover,latest);
+                        state=current.state();
+                        ledger.state(current.id(),state,reason);
+                    }
                     case VERIFY -> {
                         require(pending || ("CHECK_CURRENT".equals(current.state()) && "RUNNING".equals(run.state())),
                             "FLEET_NOT_APPLIED");
@@ -167,7 +186,10 @@ public class FleetCoordinator {
                     case FAIL -> {
                         require(pending && current.rollbackRelease()==null,"FLEET_NOT_APPLIED");
                         var last = inspection.latest(current.deploymentId(),current.targetId());
-                        require(last.getId().equals(current.newRelease()) && "APPLIED_VERIFIED".equals(last.getStatus())
+                        require(last.getId().equals(current.newRelease()) && ("APPLIED_VERIFIED".equals(last.getStatus())
+                            || (current.reason()!=null && current.reason().startsWith("REINDEX_")
+                                && inspection.needsDocumentProof(current.deploymentId(),current.targetId())
+                                && inspection.missingIndexOnly(last)))
                             && current.desiredVersion().equals(last.getDeploymentVersionId())
                             && report.manifest().runtimeArtifact().equals(last.getSourceArtifactId()),"FLEET_UNCERTAIN_OUTCOME");
                         proof = proof(report,current,request,"FAILED",current.newRelease(),report.manifest().runtime().index());
@@ -238,6 +260,13 @@ public class FleetCoordinator {
             ledger.state(i.id(),rollback?"ROLLING_BACK":"VERIFYING","AWAITING_RELEASE");
             return new Outcome("VERIFYING",null);
         }
+        if (!unchanged && !"FAILED".equals(i.state()) && !"DOCUMENTS_INDEXED".equals(i.reason())
+                && inspection.needsDocumentProof(i.deploymentId(),i.targetId())
+                && (BrainRebuildService.verified(r) || inspection.missingIndexOnly(r))) {
+            String phase=rollback ? "ROLLING_BACK" : "VERIFYING";
+            ledger.state(i.id(),phase,i.reason()!=null && i.reason().startsWith("REINDEX_") ? i.reason() : "REINDEX_REQUIRED");
+            return new Outcome(phase,null);
+        }
         if (!"APPLIED_VERIFIED".equals(r.getStatus()) || !"PASSED".equals(r.getVerificationStatus())) {
             ledger.state(i.id(),"FAILED","RELEASE_NOT_VERIFIED");
             return new Outcome("FAILED",null);
@@ -270,6 +299,7 @@ public class FleetCoordinator {
             switch (phase) {
                 case "PREPARE" -> checks.addAll(List.of("documentSelection","rollbackSelection","indexBackup"));
                 case "DRAINED","ROLLBACK" -> checks.addAll(List.of("documentSelection","privateIndex","emptyIndex"));
+                case "REINDEX" -> checks.addAll(List.of("documentSelection","privateIndex","isolated","readOnlyReader"));
                 case "VERIFIED","RESTORED" -> checks.addAll(List.of("documentSelection","privateIndex","reindexed"));
             }
         }

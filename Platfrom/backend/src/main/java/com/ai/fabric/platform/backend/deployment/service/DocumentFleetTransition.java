@@ -21,7 +21,7 @@ import java.util.List;
  * selection belongs to the Brain. Only the legacy reader on rollback needs
  * a new release-specific seal. Release IDs identify operations, not file grants.
  */
-record DocumentFleetTransition(DocumentImage previous, int count, String brainManifest,
+record DocumentFleetTransition(DocumentImage previous, int count, String selections, String brainManifest,
                                String forwardRelease, String rollbackRelease, String rollbackManifest) {
     void validate(Pin pin, FleetWindow window) {
         require("documents".equals(pin.kind()) && previous != null && previous.retry() != null
@@ -29,7 +29,8 @@ record DocumentFleetTransition(DocumentImage previous, int count, String brainMa
             && previous.artifact().matches("dsa-[a-z0-9-]{1,64}") && previous.binding()!=null && !previous.binding().isBlank()
             && previous.digest().matches("sha256:[a-f0-9]{64}") && previous.inventory().matches("[a-f0-9]{64}")
             && !previous.artifact().equals(pin.artifact()) && !previous.artifact().equals(window.artifact())
-            && !previous.digest().equals(pin.image()) && !previous.digest().equals(window.image()) && count>0);
+            && !previous.digest().equals(pin.image()) && !previous.digest().equals(window.image()) && count>0
+            && selections!=null && selections.matches("[0-9a-f]{64}"));
         previous.retry().validate(previous);
         var seals = List.of(previous.retry().manifest(),previous.manifest(),brainManifest,rollbackManifest);
         var releases = List.of(pin.release(),previous.retry().failed(),window.recovered(),forwardRelease,rollbackRelease);
@@ -56,6 +57,14 @@ record DocumentFleetTransition(DocumentImage previous, int count, String brainMa
 
     String configHash(ObjectMapper mapper, ObjectNode normalized) {
         return DeploymentEvidenceFingerprint.hash(mapper,mapper.valueToTree(List.of(normalized,this)));
+    }
+
+    void requireSelections(ObjectMapper mapper, BrainRecoveryDocuments.Library library) {
+        var documents = library.documents();
+        require(documents.size()==count && documents.stream().map(BrainRecoveryDocuments.Document::id).distinct().count()==count);
+        var rows = documents.stream().sorted(java.util.Comparator.comparing(BrainRecoveryDocuments.Document::id))
+            .map(d -> List.of(d.id(),d.dataset(),d.publicApproved(),d.fingerprint())).toList();
+        require(selections.equals(DeploymentEvidenceFingerprint.hash(mapper,mapper.valueToTree(rows))));
     }
 
     void requireHandover(ObjectMapper mapper, FleetLedger.Handover approval, DeploymentVersionEntity version) {

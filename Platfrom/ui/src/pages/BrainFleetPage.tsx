@@ -20,8 +20,13 @@ const label = (s: string) => s.replace(/^FLEET_/, '').toLowerCase().replace(/_/g
 const date = (s: string) => new Date(s).toLocaleString()
 const line = { direction: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 1 } as const
 const control: Record<string,string> = { approve: 'Approve plan', start: 'Start canary', pause: 'Pause', cancel: 'Cancel plan',
-  fail: 'Record failed check', release: 'Confirm original restored',
+  fail: 'Record failed check', release: 'Confirm original restored', reindex: 'Reindex approved documents',
   resume: 'Resume', drain: 'Prepare drain', apply: 'Apply upgrade', verify: 'Check release', rollback: 'Restore previous release' }
+const itemActions = ['drain','apply','reindex','verify','rollback','release','fail']
+function reasonLabel(reason: string) {
+  const count = /^REINDEX_(\d+)_OF_(\d+)$/.exec(reason)
+  return count ? `${count[1]} of ${count[2]} documents indexed` : label(reason)
+}
 
 function download(report: Report) {
   const link = document.createElement('a')
@@ -60,6 +65,8 @@ export function BrainFleetPage() {
     if (running && next.state === 'PREFLIGHT') actions.push('drain')
     if (running && next.state === 'DRAINING') actions.push('apply')
     if (next.state === 'DRAINING') actions.push('release')
+    if (pending && ['VERIFYING','ROLLING_BACK'].includes(run.state) && next.reason?.startsWith('REINDEX_'))
+      actions.push('reindex')
     if (pending && !next.rollbackRelease && next.state !== 'FAILED') actions.push('fail')
     if ((running && next.state === 'CHECK_CURRENT') || pending) actions.push('verify')
     if (next.state === 'FAILED' && pending && !next.rollbackRelease) actions.push('rollback')
@@ -80,7 +87,7 @@ export function BrainFleetPage() {
   async function send(op: string) {
     if (busy) return
     setBusy(true); setError(''); setConfirm('')
-    const perItem = ['drain','apply','verify','rollback','release','fail'].includes(op)
+    const perItem = itemActions.includes(op)
     const path = op === 'preview' ? '/plans' : op === 'approve' ? '/plans/' + runId + '/approve'
       : '/runs/' + runId + (perItem ? '/items/' + next?.id : '') + '/' + op
     const command = op === 'preview'
@@ -131,17 +138,17 @@ export function BrainFleetPage() {
       <Typography variant="body2" color="text.secondary">Review {run.revision} · {run.scopeHash}</Typography>
       <Stack divider={<Divider />}>{plan.items.map((i, index) => <Stack key={i.id} spacing={0.5} py={1.5}>
         <Stack {...line}><Typography fontWeight={600}>{index === 0 ? 'Canary' : index + 1} · {i.deploymentId}</Typography>
-          <Chip size="small" label={label(i.state)} />{i.reason && <Typography>{label(i.reason)}</Typography>}</Stack>
+          <Chip size="small" label={label(i.state)} />{i.reason && <Typography>{reasonLabel(i.reason)}</Typography>}</Stack>
         <Typography variant="body2">{i.targetId} · {label(i.mode)} · {i.sourceFramework} → {plan.manifest.framework}</Typography>
         {i.desiredVersion && <Typography variant="body2">Target version: {i.desiredVersion}</Typography>}
         <Typography variant="body2">Previous: {i.sourceRelease} · New: {i.newRelease ?? 'Pending'} · Rollback: {i.rollbackRelease ?? 'Not requested'}</Typography>
         <Typography variant="body2" color={i.changedFields ? 'warning.main' : 'text.secondary'}>
           {i.changedFields ? 'Configuration changes: ' + i.changedFields : 'Published configuration unchanged'}</Typography>
       </Stack>)}</Stack>
-      <Stack {...line}>{actions.some(a => ['drain','apply','verify','rollback','release','fail'].includes(a)) && filePicker}
-        {actions.map(op => <Button key={op} disabled={busy || (!signed && ['apply','drain','rollback','release','fail'].includes(op))}
+      <Stack {...line}>{actions.some(a => itemActions.includes(a)) && filePicker}
+        {actions.map(op => <Button key={op} disabled={busy || (!signed && itemActions.includes(op) && op !== 'verify')}
           variant={['cancel','pause'].includes(op) ? 'outlined' : 'contained'}
-          onClick={() => ['apply','rollback','cancel','approve'].includes(op) ? setConfirm(op) : void send(op)}>{control[op]}</Button>)}</Stack>
+          onClick={() => ['apply','reindex','rollback','cancel','approve'].includes(op) ? setConfirm(op) : void send(op)}>{control[op]}</Button>)}</Stack>
       <Typography component="h2" variant="subtitle1" fontWeight={700}>Release history</Typography>
       {plan.evidence.slice().reverse().map(e => <Stack {...line} key={e.revision}>
         <Typography variant="body2">{date(e.at)} · {label(e.phase)} · {label(e.outcome)}</Typography>

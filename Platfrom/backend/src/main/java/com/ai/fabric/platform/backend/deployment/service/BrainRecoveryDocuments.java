@@ -14,6 +14,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -123,6 +125,54 @@ class BrainRecoveryDocuments {
                 && "ACTIVE".equals(row.getStatus()) && row.getLastError()==null
                 && org.springframework.util.StringUtils.hasText(row.getSourceId())));
         }
+    }
+
+    // Keep the Fleet gate in the caller's transaction. The existing ingestion
+    // service persists the source and operation IDs before making remote calls;
+    // rolling those writes back with a lost Fleet reply would duplicate work.
+    @Transactional(propagation=Propagation.NOT_SUPPORTED)
+    public int advanceIndex(DeploymentReleaseEntity release, Library library, String key) {
+        String id = release.getDeploymentId();
+        requireUnmodified(id,release);
+        var rows = selections.findByDeploymentIdAndTargetProfileIdAndReleaseIdOrderByUploadIdAsc(
+            id,release.getTargetProfileId(),release.getId());
+        var pending = new java.util.LinkedHashMap<String,Document>();
+        for (var doc : library.documents()) check(pending.put(doc.id(),doc)==null);
+        var started = new java.util.HashSet<String>();
+        Document resume = null;
+        for (var row : rows) {
+            var doc = pending.get(row.getUploadId());
+            check(doc!=null && started.add(doc.id()) && doc.dataset().equals(row.getDatasetId())
+                && doc.publicApproved()==row.isPublicApproved());
+            if ("ACTIVE".equals(row.getStatus()) && row.getLastError()==null) {
+                check(StringUtils.hasText(row.getSourceId()));
+                pending.remove(doc.id());
+            } else {
+                check(resume==null && Set.of("REGISTERING","REGISTERED","INDEXING","PREPARING","REPLACING","ACTIVE")
+                    .contains(row.getStatus()));
+                resume=doc;
+            }
+        }
+        int active = library.documents().size()-pending.size();
+        if (pending.isEmpty()) return active;
+        long deadline = System.nanoTime()+java.time.Duration.ofSeconds(15).toNanos();
+        do {
+            var doc = resume==null ? pending.values().iterator().next() : resume;
+            var result = ingestion.restore(id,library.connection(),new PrepareSelection(release.getTargetProfileId(),
+                release.getId(),List.of(doc.id()),doc.dataset(),doc.publicApproved(),key+"-"+active));
+            check(result.items().size()==1 && result.items().getFirst().message()==null
+                && doc.id().equals(result.items().getFirst().uploadId()));
+            var receipt = result.items().getFirst();
+            if (!result.complete()) {
+                check(Set.of("REGISTERED","INDEXING","PREPARING","REPLACING").contains(receipt.status()));
+                break;
+            }
+            check("ACTIVE".equals(receipt.status()) && StringUtils.hasText(receipt.sourceId()));
+            pending.remove(doc.id());
+            active++;
+            resume=null;
+        } while (!pending.isEmpty() && System.nanoTime()<deadline);
+        return active;
     }
 
     int restore(String id, DeploymentReleaseEntity release, Library library, String key) {

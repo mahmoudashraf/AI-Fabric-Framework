@@ -31,6 +31,8 @@ class FleetInspection {
     private final CoolifyTargetProfileResolver connections;
     private final FleetReleaseTrust trust;
     private final ObjectMapper mapper;
+    private final BrainRecoveryDocuments documents;
+    private final DeploymentVerificationRunRepository verificationRuns;
 
     record Snapshot(DeploymentEntity brain, DeploymentReleaseEntity current, DeploymentVersionEntity version,
                     DeploymentVersionEntity desired, String observed, String config, String image,
@@ -42,6 +44,50 @@ class FleetInspection {
 
     boolean needsDocumentProof(String id, String targetId) {
         return publisher.fleetDocuments(id,targetId)!=null;
+    }
+
+    private BrainRecoveryDocuments.Library approved(DeploymentEntity brain,DocumentFleetTransition review) {
+        var source = releases.findById(review.previous().replacement()).orElseThrow(() -> denied("FLEET_RELEASE_MISSING"));
+        var version = versions.findById(source.getDeploymentVersionId()).orElseThrow(() -> denied("FLEET_VERSION_MISSING"));
+        require(BrainRebuildService.verified(source) && brain.getId().equals(source.getDeploymentId())
+            && brain.getId().equals(version.getDeploymentId()),"FLEET_SOURCE_DRIFT");
+        var library = documents.approved(brain,version,source);
+        review.requireSelections(mapper,library);
+        return library;
+    }
+
+    boolean missingIndexOnly(DeploymentReleaseEntity release) {
+        return release.getVerificationRunId()!=null && verificationRuns.findById(release.getVerificationRunId())
+            .filter(v -> BrainRebuildService.missingIndexOnly(release,v,mapper)).isPresent();
+    }
+
+    String reindex(FleetLedger.Handover approval,DeploymentReleaseEntity release) {
+        var item=approval.item();
+        var review=publisher.fleetDocuments(item.deploymentId(),item.targetId());
+        require(review!=null && (approval.rollback() ? review.rollbackRelease() : review.forwardRelease()).equals(release.getId())
+            && item.deploymentId().equals(release.getDeploymentId()) && item.targetId().equals(release.getTargetProfileId())
+            && (BrainRebuildService.verified(release) || missingIndexOnly(release)), "FLEET_DOCUMENT_RELEASE_NOT_READY");
+        var brain=deployments.findById(item.deploymentId()).orElseThrow(() -> denied("FLEET_UNKNOWN_DEPLOYMENT"));
+        access.requireDeploymentAdminAccess(brain);
+        var version=versions.findById(release.getDeploymentVersionId()).orElseThrow(() -> denied("FLEET_VERSION_MISSING"));
+        require(version.getId().equals(brain.getActiveVersionId()) && "PUBLISHED".equals(version.getStatus())
+            && (BrainRebuildService.verified(release) ? "ACTIVE" : "VERIFICATION_FAILED").equals(brain.getStatus()),
+            "FLEET_VERSION_DRIFT");
+        var profile=targets.requireActiveProfile(item.targetId());
+        DeploymentEnvironmentPolicyGuard.requireAllowed(brain,profile);
+        publisher.requireRecoveredCandidate(brain,profile,item.sourceRelease(),approval.manifest());
+        publisher.requireDocumentHandover(approval,version,release);
+        authority.requireReleaseUnchangedForRead(brain,version,release);
+        var library=approved(brain,review);
+        documents.checkBinding(brain,version,item.targetId(),library);
+        var key=hash(List.of(item.id(),release.getId(),item.desiredConfig()));
+        int active=documents.advanceIndex(release,library,key);
+        if (active<review.count()) return "REINDEX_"+active+"_OF_"+review.count();
+        documents.requireIndexed(item.deploymentId(),release,library);
+        var result=publisher.rerunVerification(item.deploymentId(),release.getId());
+        require(release.getId().equals(result.releaseId()) && "PASSED".equals(result.status()),
+            "FLEET_DOCUMENT_VERIFY_FAILED");
+        return "DOCUMENTS_INDEXED";
     }
 
     void requireWindow(Snapshot snapshot, Manifest manifest) {
@@ -127,6 +173,13 @@ class FleetInspection {
         authority.requireReleaseUnchangedForRead(brain, before, r);
         var old = artifacts.require(r.getSourceArtifactId());
         var documents = publisher.fleetDocuments(id,target);
+        if (documents!=null) {
+            var library = approved(brain,documents);
+            if (!documents.previous().replacement().equals(release)) {
+                this.documents.requireUnmodified(id,r);
+                this.documents.requireIndexed(id,r,library);
+            }
+        }
         boolean recovered = documents!=null && documents.retained(r,old,m);
         require((m.service().equals(old.getServiceName()) || recovered) && old.getPromotedAt()!=null
             && m.environment().equals(old.getPromotionChannel()) && "RUNTIME".equals(old.getArtifactRole())

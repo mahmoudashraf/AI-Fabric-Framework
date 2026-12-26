@@ -59,7 +59,7 @@ public class BrainFleetController {
         return handoff.bind(id, item, command);
     }
 
-    @PostMapping("/runs/{id}/items/{item}/{action:drain|release|apply|verify|fail|rollback}")
+    @PostMapping("/runs/{id}/items/{item}/{action:drain|release|apply|reindex|verify|fail|rollback}")
     public FleetLedger.Report item(@PathVariable String id,@PathVariable String item,@PathVariable String action,
                                     @RequestBody FleetCoordinator.Command command) {
         return coordinator.move(id,item,FleetCoordinator.Op.valueOf(action.toUpperCase(Locale.ROOT)),command);

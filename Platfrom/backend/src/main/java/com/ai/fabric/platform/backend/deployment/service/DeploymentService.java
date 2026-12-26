@@ -1629,6 +1629,12 @@ public class DeploymentService {
         return productionRecovery == null ? null : productionRecovery.fleetDocuments(id,target);
     }
 
+    void requireDocumentHandover(FleetLedger.Handover approval, DeploymentVersionEntity version, DeploymentReleaseEntity release) {
+        FleetReleaseTrust.require(fleetDocuments(release.getDeploymentId(),release.getTargetProfileId())!=null,
+            "FLEET_DOCUMENT_REVIEW_MISSING");
+        productionRecovery.requireFleetHandover(approval,version,release);
+    }
+
     void requireRecoveredCandidate(DeploymentEntity brain, DeploymentTargetProfileEntity target, String release,
                                    FleetReleaseTrust.Manifest manifest) {
         FleetInventory.actor();

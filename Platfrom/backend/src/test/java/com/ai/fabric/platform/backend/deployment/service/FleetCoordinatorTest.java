@@ -128,7 +128,7 @@ class FleetCoordinatorTest {
     }
 
     private Report step(Report r,Op op,Signed signed) {
-        String item=Set.of(Op.DRAIN,Op.RELEASE,Op.APPLY,Op.VERIFY,Op.FAIL,Op.ROLLBACK).contains(op)?r.items().getFirst().id():null;
+        String item=Set.of(Op.DRAIN,Op.RELEASE,Op.APPLY,Op.REINDEX,Op.VERIFY,Op.FAIL,Op.ROLLBACK).contains(op)?r.items().getFirst().id():null;
         return service.move(r.run().id(),item,op,command(r,signed));
     }
 
@@ -193,6 +193,53 @@ class FleetCoordinatorTest {
             .hasMessageContaining("FLEET_RELEASE_PENDING_RECONCILIATION");
         assertThat(step(bound,Op.VERIFY,proof(bound,"VERIFIED","new",0)).run().state()).isEqualTo("VERIFIED");
         guard.requireAvailableForMutation("brain","worker");
+    }
+
+    private Signed documentProof(Report run,String phase,String release) throws Exception {
+        var extra=new java.util.HashSet<>(checks);
+        extra.addAll(List.of("privateIndex","emptyIndex","documentSelection","rollbackSelection",
+            "indexBackup","readOnlyReader","reindexed"));
+        return sign("observation",new Proof(run.run().environment(),"brain","worker",release,run.run().scopeHash(),phase,
+            digest,digest,Instant.now().getEpochSecond(),1000,500,10,extra));
+    }
+
+    @Test void explicitIndexingKeepsTheClaimUntilVerifiedAndNeverReplaysACommittedBatch() throws Exception {
+        var manifest = new Manifest(1,"production","0.8.82",digest,revision,revision,"linux/amd64",
+            "ai-fabric-runtime","dsa-new",digest,image,image,image,image,List.of("0.8.67"),List.of("SEPARATE"),
+            List.of(),digest,Instant.now().getEpochSecond()+600);
+        plan = new Plan(id("op"),sign("release",manifest),List.of(selection));
+        when(deployments.isRecoveryDestination("worker")).thenReturn(true);
+        when(inspection.needsDocumentProof("brain","worker")).thenReturn(true);
+        var saved=mock(DeploymentReleaseSummary.class);when(saved.id()).thenReturn("new");
+        when(deployments.applyRecoveredFleetVersion(any(),eq("dsa-new"),anyString())).thenReturn(saved);
+        var run=running();
+        var drain=step(run,Op.DRAIN,documentProof(run,"PREPARE","old"));
+        var sent=step(drain,Op.APPLY,documentProof(run,"DRAINED","old"));
+        assertThatThrownBy(() -> step(sent,Op.REINDEX,documentProof(sent,"REINDEX","new")))
+            .hasMessageContaining("NOT_REQUESTED");
+        rel.setStatus("APPLIED_VERIFICATION_FAILED");rel.setVerificationStatus("FAILED");
+        when(inspection.missingIndexOnly(rel)).thenReturn(true);
+        var waiting=step(sent,Op.VERIFY,null);
+        assertThat(waiting.items().getFirst().reason()).isEqualTo("REINDEX_REQUIRED");
+        assertThatThrownBy(() -> step(waiting,Op.REINDEX,proof(waiting,"REINDEX","new",0)))
+            .hasMessageContaining("FRESH_PROOF");
+        assertThatThrownBy(() -> step(waiting,Op.REINDEX,documentProof(waiting,"REINDEX","old")))
+            .hasMessageContaining("FRESH_PROOF");
+        verify(inspection,never()).reindex(any(),any());
+        when(inspection.reindex(any(),eq(rel))).thenReturn("REINDEX_3_OF_14","DOCUMENTS_INDEXED");
+        var cmd=command(waiting,documentProof(waiting,"REINDEX","new"));
+        var item=waiting.items().getFirst().id();
+        var part=service.move(run.run().id(),item,Op.REINDEX,cmd);
+        assertThat(part.items().getFirst().reason()).isEqualTo("REINDEX_3_OF_14");
+        assertThat(service.move(run.run().id(),item,Op.REINDEX,cmd)).isEqualTo(part);
+        verify(inspection,times(1)).reindex(any(),eq(rel));
+        assertThat(jdbc.queryForObject("select count(*) from platform_fleet_claim",Integer.class)).isEqualTo(1);
+        var done=step(part,Op.REINDEX,documentProof(part,"REINDEX","new"));
+        assertThatThrownBy(() -> step(done,Op.REINDEX,documentProof(done,"REINDEX","new")))
+            .hasMessageContaining("NOT_REQUESTED");
+        rel.setStatus("APPLIED_VERIFIED");rel.setVerificationStatus("PASSED");
+        assertThat(step(done,Op.VERIFY,documentProof(done,"VERIFIED","new")).run().state()).isEqualTo("VERIFIED");
+        assertThat(jdbc.queryForObject("select count(*) from platform_fleet_claim",Integer.class)).isZero();
     }
 
     @Test void onlyTheApprovedRecoveredCanaryCanDispatchAndRevert() throws Exception {

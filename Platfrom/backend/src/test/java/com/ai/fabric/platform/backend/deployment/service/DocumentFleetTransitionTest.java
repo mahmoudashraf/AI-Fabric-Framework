@@ -23,7 +23,7 @@ class DocumentFleetTransitionTest {
         previous.getDocumentBindingFingerprint(),"a".repeat(24),"b".repeat(24),"c".repeat(24));
     private final DocumentImage image = new DocumentImage(source.release(),previous.getSourceArtifactId(),
         "sha256:"+"c".repeat(64),hash,"handle",previous.getId(),"d".repeat(64),retry);
-    private final DocumentFleetTransition docs = new DocumentFleetTransition(image,14,"e".repeat(64),
+    private final DocumentFleetTransition docs = new DocumentFleetTransition(image,14,hash,"e".repeat(64),
         "rel-00000004","rel-00000005","f".repeat(64));
     private final FleetWindow window = window(docs);
 
@@ -61,12 +61,27 @@ class DocumentFleetTransitionTest {
     @Test void onlyTheExplicitDocumentWindowCanBridgeDistinctApprovedImages() throws Exception {
         validate(mapper.readValue(mapper.writeValueAsBytes(window),FleetWindow.class));
         assertThatThrownBy(() -> validate(window(null))).isInstanceOf(ResponseStatusException.class);
-        assertThatThrownBy(() -> validate(window(new DocumentFleetTransition(image,14,image.manifest(),
+        assertThatThrownBy(() -> validate(window(new DocumentFleetTransition(image,14,hash,image.manifest(),
             docs.forwardRelease(),docs.rollbackRelease(),docs.rollbackManifest())))).isInstanceOf(ResponseStatusException.class);
-        assertThatThrownBy(() -> validate(window(new DocumentFleetTransition(image,14,docs.brainManifest(),
+        assertThatThrownBy(() -> validate(window(new DocumentFleetTransition(image,14,hash,docs.brainManifest(),
             docs.forwardRelease(),retry.failed(),docs.rollbackManifest())))).isInstanceOf(ResponseStatusException.class);
         assertThatThrownBy(() -> ProductionRecoveryReview.validate(new Review("target",hash,100,source.release(),
             List.of(source),image,window))).isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test void changedPublicationVersionOrDuplicateReceiptCannotReplaceApprovedFiles() {
+        var one=new BrainRecoveryDocuments.Document("a","A","dataset",true,hash);
+        var two=new BrainRecoveryDocuments.Document("b","B","dataset",false,hash);
+        String pin=DeploymentEvidenceFingerprint.hash(mapper,mapper.valueToTree(List.of(
+            List.of("a","dataset",true,hash),List.of("b","dataset",false,hash))));
+        var reviewed=new DocumentFleetTransition(image,2,pin,docs.brainManifest(),docs.forwardRelease(),
+            docs.rollbackRelease(),docs.rollbackManifest());
+        reviewed.requireSelections(mapper,new BrainRecoveryDocuments.Library("read","folder",List.of(two,one)));
+        for (var replacement:List.of(one,new BrainRecoveryDocuments.Document("b","B","dataset",true,hash),
+                new BrainRecoveryDocuments.Document("b","B","dataset",false,"changed"))) {
+            var changed=new BrainRecoveryDocuments.Library("read","folder",List.of(one,replacement));
+            assertThatThrownBy(() -> reviewed.requireSelections(mapper,changed)).isInstanceOf(ResponseStatusException.class);
+        }
     }
 
     @Test void recoveryReceiptRequiresTheWholeSelectionNotJustTheFileCount() {
@@ -138,7 +153,7 @@ class DocumentFleetTransitionTest {
         var reversal=new FleetLedger.Handover(item,null,true);
         docs.requireHandover(mapper,forward,v2);
         docs.requireHandover(mapper,reversal,v1);
-        var changed=new DocumentFleetTransition(image,14,"7".repeat(64),docs.forwardRelease(),
+        var changed=new DocumentFleetTransition(image,14,hash,"7".repeat(64),docs.forwardRelease(),
             docs.rollbackRelease(),docs.rollbackManifest());
         changed.validate(source,window(changed));
         assertThatThrownBy(() -> changed.requireHandover(mapper,forward,v2)).isInstanceOf(ResponseStatusException.class);
