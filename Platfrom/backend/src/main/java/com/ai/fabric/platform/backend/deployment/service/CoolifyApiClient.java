@@ -623,6 +623,19 @@ public class CoolifyApiClient {
         return deleteEnvironmentVariablesByKey(connection, uuid, obsolete);
     }
 
+    // A recovered connector must already be clean in both normal and preview environments.
+    void requireEnvironmentAbsent(CoolifyConnection connection, String uuid, Set<String> forbidden) {
+        var path = "/applications/" + encodePath(uuid) + "/envs";
+        var rows = requestJson(connection,"GET",path,null,true);
+        if (rows==null || !rows.isArray() || rows.isEmpty())
+            throw new CoolifyApiException("Missing restricted connector environment inventory.",502,path);
+        for (var row:rows) {
+            String key = row.path("key").textValue();
+            if (!StringUtils.hasText(key) || forbidden.contains(key.trim()))
+                throw new CoolifyApiException("Review both connector environments before recovery.",409,path);
+        }
+    }
+
     public int deleteEnvironmentVariablesByKey(
         CoolifyConnection connection,
         String uuid,

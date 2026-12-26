@@ -29,7 +29,14 @@ public class ProductionRecoveryReview {
     record Pin(String brain, String customer, String tenant, String source, String release, String version,
                String config, String authority, String artifact, String image, String framework, String kind) {}
     record DocumentImage(String release, String artifact, String digest, String inventory, String binding,
-                         String replacement, String manifest) {}
+                         String replacement, String manifest,
+                         @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_NULL)
+                         DocumentRetry retry) {
+        DocumentImage(String release, String artifact, String digest, String inventory, String binding,
+                      String replacement, String manifest) {
+            this(release,artifact,digest,inventory,binding,replacement,manifest,null);
+        }
+    }
     record FleetWindow(String source, String recovered, String authority, String artifact, String image, String framework) {}
     record Review(String destination, String placementHash, long until, String armed, List<Pin> pins,
                   DocumentImage documentImage, FleetWindow fleet) {
@@ -106,6 +113,10 @@ public class ProductionRecoveryReview {
                     && !p.framework().equals(fleet.framework())));
         }
         if (replacement != null) {
+            if (replacement.retry()!=null) {
+                check(replacement.release().equals(r.armed()) && r.pins().size()==1);
+                replacement.retry().validate(replacement);
+            }
             check(StringUtils.hasText(replacement.artifact()) && StringUtils.hasText(replacement.binding())
                 && replacement.replacement()!=null && replacement.replacement().matches("rel-[0-9a-f]{8}")
                 && replacement.manifest()!=null && replacement.manifest().matches("[0-9a-f]{64}")
@@ -182,6 +193,14 @@ public class ProductionRecoveryReview {
         return image != null && image.release().equals(source) && match(id,source) != null ? image : null;
     }
 
+    DocumentImage documentRetryForDispatch(DeploymentReleaseEntity release) {
+        var image = review.documentImage();
+        if (image==null || image.retry()==null || !image.replacement().equals(release.getId())) return null;
+        check(armed(release.getDeploymentId(),image.release()) && destination().equals(release.getTargetProfileId())
+            && image.artifact().equals(release.getSourceArtifactId()));
+        return image;
+    }
+
     // The selection is sealed before Apply. A collision must fail the insert, never merge into another release.
     void insertReserved(DeploymentReleaseEntity release, DocumentImage image) {
         check(image != null && image.equals(documentImage(release.getDeploymentId(),review.armed()))
@@ -239,10 +258,13 @@ public class ProductionRecoveryReview {
         var actor = PlatformSecurityContext.currentPrincipal();
         if (actor == null || actor.role() != PlatformRole.PLATFORM_ADMIN) throw new ResponseStatusException(FORBIDDEN);
         var p = match(brain.getId(), source.getId());
-        check(p != null && "ACTIVE".equals(brain.getStatus()) && brain.getArchivedAt() == null && p.customer().equals(brain.getCustomerId())
+        var image = documentImage(brain.getId(),source.getId());
+        boolean retry = image!=null && image.retry()!=null;
+        check(p != null && ("ACTIVE".equals(brain.getStatus()) || (retry && "APPLY_FAILED".equals(brain.getStatus())))
+            && brain.getArchivedAt() == null && p.customer().equals(brain.getCustomerId())
             && p.tenant().equals(brain.getTenantId()) && p.version().equals(brain.getActiveVersionId())
             && p.source().equals(source.getTargetProfileId()) && p.source().equals(from.getId())
-            && from.getProviderType() == DeploymentProviderType.COOLIFY && from.isActive()
+            && from.getProviderType() == DeploymentProviderType.COOLIFY && (from.isActive() || retry)
             && "production".equals(from.getEnvironmentName()) && !CustomerHostedTargetOwnership.isCustomerHosted(from)
             && p.brain().equals(source.getDeploymentId()) && p.brain().equals(version.getDeploymentId())
             && p.authority().equals(source.getRuntimeAuthorityFingerprint()) && p.artifact().equals(source.getSourceArtifactId())
@@ -259,6 +281,21 @@ public class ProductionRecoveryReview {
         retained(p);
         recoveryArtifact(brain.getId(),source);
         authorities.requireReleaseUnchangedForRead(brain,version,source);
+        if (retry) requireFailedAttempt(p,image);
+    }
+
+    // A retired source can supply a verified snapshot, never a dispatch destination.
+    private void requireFailedAttempt(Pin p, DocumentImage image) {
+        var attempt = image.retry();
+        var failed = releases.findById(attempt.failed()).orElseThrow(ProductionRecoveryReview::blocked);
+        var event = events.findFirstByTargetTypeAndTargetIdAndActionOrderByCreatedAtDesc("DEPLOYMENT_RELEASE",
+            failed.getId(), "SMART_BRAIN_REBUILD_REQUESTED").orElseThrow(ProductionRecoveryReview::blocked);
+        try {
+            attempt.requireReceipt(p,review.destination(),image,failed,mapper.readTree(event.getDetailsJson()),
+                mapper.readTree(failed.getProvisioningDetailsJson()));
+        } catch (java.io.IOException | IllegalArgumentException badReceipt) {
+            throw blocked();
+        }
     }
 
     // Never infer the executable version from the draft or from a caller-supplied version.
@@ -311,6 +348,10 @@ public class ProductionRecoveryReview {
                 && target.getId().equals(receipt.path("target").asText()));
             var patch = documentImage(p.brain(), p.release());
             if (patch != null) {
+                if (patch.retry()!=null) {
+                    requireFailedAttempt(p,patch);
+                    check(patch.retry().failed().equals(receipt.path("retryOf").asText()));
+                }
                 check(patch.replacement().equals(release.getId())
                     && patch.manifest().equals(receipt.path("manifest").asText())
                     && patch.artifact().equals(receipt.path("artifact").asText())

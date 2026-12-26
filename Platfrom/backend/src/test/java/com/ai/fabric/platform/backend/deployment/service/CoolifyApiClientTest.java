@@ -628,6 +628,28 @@ class CoolifyApiClientTest {
     }
 
     @Test
+    void documentRetryRejectsRemainingPreviewCredentialsWithoutModifyingTheController() throws Exception {
+        var server=HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
+        var rows=new AtomicReference<>("[{\"key\":\"SAFE\"}]");
+        var writes=new AtomicInteger();
+        server.createContext("/api/v1/applications/app/envs",exchange->{
+            if (!"GET".equals(exchange.getRequestMethod())) writes.incrementAndGet();
+            sendJson(exchange,200,rows.get());
+        });
+        server.start();
+        try {
+            var client=new CoolifyApiClient(objectMapper);
+            Runnable verify=()->client.requireEnvironmentAbsent(connection(server),"app",java.util.Set.of("TEMP_KEY"));
+            verify.run();
+            for (var invalid:List.of("[]","[{}]","[{\"key\":\"SAFE\"},{\"is_preview\":true,\"key\":\"TEMP_KEY\"}]")) {
+                rows.set(invalid);
+                assertThatThrownBy(verify::run).isInstanceOf(CoolifyApiException.class);
+            }
+            assertThat(writes.get()).isZero();
+        } finally { server.stop(0); }
+    }
+
+    @Test
     void reviewedHiddenKeysUseOnePatchAndRejectMissingOrDuplicateVariants() throws Exception {
         var server=HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
         var runtime="{\"uuid\":\"a\",\"key\":\"KEY\",\"is_shown_once\":true,\"is_literal\":true,\"is_preview\":false}";

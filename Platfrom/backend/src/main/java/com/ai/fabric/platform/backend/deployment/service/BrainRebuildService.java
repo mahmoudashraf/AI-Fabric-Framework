@@ -96,8 +96,10 @@ public class BrainRebuildService {
         var current = current(ctx);
         if (current == null) {
             clean(ctx);
-            Integer available = slots.summary(ctx.brain().getCustomerId()).available();
-            check(available == null || available > 0, "No environment slot is available for recovery.");
+            var quota = slots.summary(ctx.brain().getCustomerId());
+            check(quota.available() == null || quota.available() > 0 || (retry(ctx)!=null
+                && quota.environments().stream().anyMatch(e -> id.equals(e.deploymentId()) && ctx.to().getId().equals(e.targetProfileId()))),
+                "No environment slot is available for recovery.");
         }
         long expires = Instant.now().getEpochSecond()+300;
         return new Preview("replacement",id,ctx.source().getTargetProfileId(),sourceId,ctx.version().getVersionLabel(),
@@ -149,6 +151,7 @@ public class BrainRebuildService {
                 details.put("image",ctx.patch().digest());
                 details.put("inventory",ctx.patch().inventory());
                 details.put("binding",ctx.patch().binding());
+                if (retry(ctx)!=null) details.put("retryOf", retry(ctx).failed());
             }
             audit.record(REQUESTED,"DEPLOYMENT_RELEASE",release.id(),details);
             return new Job(ctx.key(),release.id(),"queued",0);
@@ -244,7 +247,16 @@ public class BrainRebuildService {
         return handles.findByDeploymentIdAndTargetProfileIdOrderByUpdatedAtDesc(ctx.brain().getId(),ctx.to().getId()).isEmpty();
     }
 
+    private static DocumentRetry retry(Context ctx) {
+        return ctx.patch()==null ? null : ctx.patch().retry();
+    }
+
     private void clean(Context ctx) {
+        if (retry(ctx)!=null) {
+            retry(ctx).requireOwned(handles,ctx.brain(),ctx.to().getId(),ctx.patch().binding());
+            documents.checkBinding(ctx.brain(),ctx.version(),ctx.to().getId(),ctx.library());
+            return;
+        }
         var resources = handles.findByDeploymentIdAndTargetProfileIdOrderByUpdatedAtDesc(ctx.brain().getId(),ctx.to().getId());
         if (resources.isEmpty() && ctx.patch()==null) return;
         check(resources.size()==1 && !ctx.library().documents().isEmpty()
@@ -255,6 +267,15 @@ public class BrainRebuildService {
 
     private DeploymentReleaseEntity current(Context ctx) {
         var history = releases.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc(ctx.brain().getId(),ctx.to().getId());
+        if (retry(ctx)!=null) {
+            check((history.size()==1 || history.size()==2) && retry(ctx).failed().equals(history.getLast().getId()),
+                "Unexpected prior document recovery history.");
+            if (history.size()==1) {
+                check("APPLY_FAILED".equals(ctx.brain().getStatus()),"Review the failed deployment.");
+                return null;
+            }
+            history = history.subList(0,1);
+        }
         if (history.isEmpty()) {
             check(!StringUtils.hasText(unplacedRelease), "Previous rebuild not found.");
             return null;

@@ -20,6 +20,18 @@ public interface DeploymentProviderResourceHandleRepository extends JpaRepositor
         """, nativeQuery = true)
     long ownershipRecordCount(@Param("deployment") String deploymentId, @Param("target") String targetProfileId);
 
+    @Query(value = """
+        SELECT COUNT(DISTINCT o.resource_kind) FROM platform_managed_resource_ownership o
+        JOIN deployment_provider_resource_handles h ON h.deployment_id=o.deployment_id
+          AND h.target_profile_id=o.target_profile_id AND h.resource_kind=o.resource_kind
+          AND h.provider_resource_uuid=o.resource_identity
+        WHERE o.deployment_id=:deployment AND o.target_profile_id=:target
+          AND o.tenant_id=:tenant AND o.customer_id=:customer AND o.provider='coolify' AND o.state='OWNED'
+          AND o.resource_kind IN ('APPLICATION','CONNECTOR_APPLICATION','RUNTIME_POSTGRES_DATABASE')
+        """, nativeQuery=true)
+    long ownedDocumentRetryResources(@Param("deployment") String deploymentId, @Param("target") String targetProfileId,
+                                     @Param("tenant") String tenantId, @Param("customer") String customerId);
+
     Optional<DeploymentProviderResourceHandleEntity> findTopByDeploymentIdOrderByUpdatedAtDesc(String deploymentId);
 
     List<DeploymentProviderResourceHandleEntity> findByDeploymentIdOrderByUpdatedAtDesc(String deploymentId);
