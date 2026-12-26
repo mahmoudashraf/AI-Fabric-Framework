@@ -157,6 +157,48 @@ class ProductionRecoveryReviewTest {
         next.setDocumentBindingSnapshotJson("{\"resourceHandleId\":\"other\"}"); reject.run();
     }
 
+    @Test void recoveredUpgradeNeedsIndependentWindowAndVerifiedOwnerImageAndReceipt() throws Exception {
+        String newImage="sha256:"+"b".repeat(64);
+        var w = new ProductionRecoveryReview.FleetWindow("release","rel-12345678",HASH,"dsa-next",newImage,"1.1.0");
+        var candidate=new Review("new",fingerprint,expiry,null,List.of(pin),null,w);
+        var versions=mock(DeploymentVersionRepository.class);
+        when(versions.findById("version")).thenReturn(Optional.of(version));
+        when(releases.findById("release")).thenReturn(Optional.of(source));
+        var prior=new DeploymentReleaseEntity();
+        prior.setId(w.recovered());prior.setTargetProfileId("new");prior.setDeploymentId("brain");
+        prior.setStatus("APPLIED_VERIFIED");prior.setProvisioningStatus("ACTIVE");prior.setVerificationStatus("PASSED");
+        prior.setVerificationRunId("check");prior.setAppliedAt(Instant.now());prior.setDeploymentVersionId("version");
+        prior.setSourceArtifactId("artifact");prior.setRuntimeAuthorityFingerprint(HASH);
+        when(releases.findById(w.recovered())).thenReturn(Optional.of(prior));
+        var next=new DeploymentSourceArtifactEntity();
+        next.setImageDigest(newImage);next.setPromotionChannel("production");next.setPromotedAt(Instant.now());
+        next.setServiceName("ai-fabric-runtime");
+        when(images.require(w.artifact())).thenReturn(next);
+        var r=new ProductionRecoveryReview(Base64.getEncoder().encodeToString(mapper.writeValueAsBytes(candidate)),
+            mapper,mock(DeploymentRepository.class),releases,versions,targets,mock(DeploymentAccessService.class),
+            images,authorities,coolify,events);
+        assertThat(r.fleetCandidate("brain",w.recovered())).isTrue();
+        assertThat(r.fleetCandidate("other",w.recovered())).isFalse();
+        assertThat(r.fleetCandidate("brain","release")).isFalse();
+        assertThat(r.armed("brain","release")).isFalse();
+        assertThatThrownBy(()->ProductionRecoveryReview.validate(
+            new Review("new",fingerprint,expiry,"release",List.of(pin),null,w))).isInstanceOf(ResponseStatusException.class);
+        Runnable allow=()->r.requireFleet(brain,to,w.recovered(),w.artifact(),newImage,w.framework());
+        Runnable reject=()->assertThatThrownBy(allow::run).isInstanceOf(ResponseStatusException.class);
+        reject.run();
+        var receipt=new PlatformAuditEventEntity();
+        receipt.setDetailsJson("{\"deploymentId\":\"brain\",\"sourceRelease\":\"release\",\"target\":\"new\"}");
+        when(events.findFirstByTargetTypeAndTargetIdAndActionOrderByCreatedAtDesc("DEPLOYMENT_RELEASE",
+            w.recovered(),"SMART_BRAIN_REBUILD_REQUESTED")).thenReturn(Optional.of(receipt));
+        from.setActive(false);
+        allow.run();
+        prior.setRuntimeAuthorityFingerprint("changed");reject.run();prior.setRuntimeAuthorityFingerprint(HASH);
+        prior.setVerificationStatus("SKIPPED");reject.run();prior.setVerificationStatus("PASSED");
+        brain.setCustomerId("other");reject.run();brain.setCustomerId("owner");
+        next.setImageDigest(pin.image());reject.run();next.setImageDigest(newImage);
+        to.setResourceDefaultsJson("{\"role\":\"other\"}");reject.run();
+    }
+
     @Test void onlyTheExactArmedPairCanStart() throws Exception {
         var r = review("release",expiry);
         assertThat(r.armed("brain","release")).isTrue();

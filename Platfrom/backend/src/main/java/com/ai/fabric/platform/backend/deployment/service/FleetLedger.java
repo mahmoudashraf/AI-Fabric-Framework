@@ -113,6 +113,46 @@ public class FleetLedger {
             i.deploymentId(),i.id(),release)==1,"FLEET_CLAIM_DRIFT");
     }
 
+    record Handover(Item item, Manifest manifest, boolean rollback) {}
+
+    // A signed manifest is not sufficient to dispatch. Demand the current approved
+    // campaign, its single claim and the matching immutable command receipt.
+    Handover handover(String deployment, String target, String version, String artifact,
+                      String itemId, String dispatchRelease, boolean rollback) {
+        boolean dispatch = dispatchRelease != null;
+        require(dispatch != (itemId!=null), "FLEET_CONTEXT_REQUIRED");
+        var ids = db.query("""
+            select i.run_id,i.id from platform_fleet_gate g
+            join platform_fleet_run f on f.id=g.active_run and f.approved_at is not null and f.approved_by is not null
+            join platform_fleet_item i on i.run_id=f.id
+            left join platform_fleet_claim c on c.item_id=i.id and c.deployment_id=i.deployment_id
+            where g.slot=1 and i.deployment_id=? and i.target_id=? and f.environment='production'
+              and i.changed_fields='' and ((? and c.release_id=?) or (not ? and i.id=?))
+            """,(r,n) -> new String[]{r.getString(1),r.getString(2)},deployment,target,dispatch,dispatchRelease,dispatch,itemId);
+        require(ids.size()==1,"FLEET_RECOVERY_SCOPE_MISSING");
+        var match = ids.getFirst();
+        var report = read(match[0],!rollback);
+        var i = report.items().stream().filter(it -> !"VERIFIED".equals(it.state())).findFirst()
+            .orElseThrow(() -> denied("FLEET_RECOVERY_SCOPE_MISSING"));
+        var m = report.manifest();
+        require(i.id().equals(match[1]) && "production".equals(m.environment())
+            && version.equals(rollback ? i.sourceVersion() : i.desiredVersion())
+            && artifact.equals(rollback ? i.sourceArtifact() : m.runtimeArtifact()),"FLEET_RECOVERY_SCOPE_DRIFT");
+        if (dispatch) {
+            var phase = rollback ? "ROLLBACK" : "APPLY";
+            require(dispatchRelease.equals(rollback ? i.rollbackRelease() : i.newRelease())
+                && (rollback ? i.state().equals("ROLLING_BACK") : java.util.Set.of("APPLYING","VERIFYING").contains(i.state())
+                    && i.rollbackRelease()==null)
+                && report.evidence().stream().anyMatch(e -> i.id().equals(e.itemId()) && phase.equals(e.phase())),
+                "FLEET_RECOVERY_DISPATCH_MISSING");
+        } else {
+            require(rollback ? i.state().equals("FAILED") && i.newRelease()!=null && i.rollbackRelease()==null
+                : report.run().state().equals("RUNNING") && i.state().equals("DRAINING") && i.newRelease()==null,
+                "FLEET_RECOVERY_NOT_READY");
+        }
+        return new Handover(i,m,rollback);
+    }
+
     void event(String run,long revision,String item,String key,String cmdHash,String actor,String phase,String state,
                String evidence,Proof proof,long started) {
         if ("APPROVE".equals(phase))

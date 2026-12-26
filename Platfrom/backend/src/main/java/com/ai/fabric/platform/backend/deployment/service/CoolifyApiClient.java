@@ -444,6 +444,39 @@ public class CoolifyApiClient {
         return updated;
     }
 
+    // A reviewed controller may update locked values, but cannot read or delete
+    // them. Replace both variants in one call and independently check the shape.
+    int replaceReviewedEnvironment(CoolifyConnection connection, String uuid, List<CoolifyEnvVar> variables) {
+        String path = "/applications/" + encodePath(uuid) + "/envs";
+        Map<EnvIdentity,CoolifyEnvVar> desired = new LinkedHashMap<>();
+        for (var v : variables) {
+            if (!StringUtils.hasText(v.key()) || !v.key().equals(v.key().trim())
+                || desired.put(new EnvIdentity(v.key(),v.preview()),v)!=null)
+                throw new CoolifyApiException("Ambiguous reviewed settings.",409,path);
+        }
+        if (desired.isEmpty()) throw new CoolifyApiException("Empty reviewed settings.",409,path);
+        var prior = environmentRecords(environmentInventory(connection,uuid),desired.keySet());
+        for (var entry : prior.entrySet()) {
+            var rows = entry.getValue();
+            if (rows.size()!=1 || (rows.getFirst().shownOnce() && !desired.get(entry.getKey()).shownOnce()))
+                throw new CoolifyApiException("Conflicting reviewed settings.",409,path);
+        }
+        int updated = updateEnvironmentVariablesBulk(connection,uuid,variables);
+        if (updated!=desired.size()) throw new CoolifyApiException("Incomplete settings acknowledgement.",409,path);
+        var readback = environmentRecords(environmentInventory(connection,uuid),desired.keySet());
+        for (var entry : desired.entrySet()) {
+            var rows = readback.getOrDefault(entry.getKey(),List.of());
+            var expected = entry.getValue();
+            if (rows.size()!=1) throw new CoolifyApiException("Missing or duplicate reviewed setting.",409,path);
+            var row = rows.getFirst();
+            if (row.buildtime() || !row.runtime() || row.shownOnce()!=expected.shownOnce()
+                || row.literal()!=expected.literal() || row.multiline()!=expected.multiline()
+                || (row.value()!=null && !environmentMatches(row,expected)))
+                throw new CoolifyApiException("Reviewed settings changed at the controller.",409,path);
+        }
+        return updated;
+    }
+
     public String requireRuntimeEnvironmentValue(CoolifyConnection connection, String uuid, String key) {
         var matches = environmentRecords(environmentInventory(connection, uuid), Set.of(new EnvIdentity(key, false)))
             .getOrDefault(new EnvIdentity(key, false), List.of());

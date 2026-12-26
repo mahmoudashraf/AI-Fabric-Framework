@@ -36,8 +36,15 @@ class FleetInspection {
                     DeploymentVersionEntity desired, String observed, String config, String image,
                     String mode, List<String> changes) {}
 
-    boolean recoveryReserved(String targetId) {
-        return publisher.isRecoveryDestination(targetId);
+    boolean recoveryReserved(String id, String targetId, String release) {
+        return publisher.isRecoveryDestination(targetId) && !publisher.isRecoveredCandidate(id,release);
+    }
+
+    void requireWindow(Snapshot snapshot, Manifest manifest) {
+        String target = snapshot.current().getTargetProfileId();
+        if (publisher.isRecoveryDestination(target))
+            publisher.requireRecoveredCandidate(snapshot.brain(),targets.requireActiveProfile(target),
+                snapshot.current().getId(),manifest);
     }
 
     void checkRelease(Manifest m) {

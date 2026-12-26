@@ -28,6 +28,7 @@ class FleetRollback {
         String target() { return item.targetId(); }
         String version() { return item.sourceVersion(); }
         String artifact() { return item.sourceArtifact(); }
+        String itemId() { return item.id(); }
     }
 
     Predecessor predecessor(FleetLedger.Item i) {

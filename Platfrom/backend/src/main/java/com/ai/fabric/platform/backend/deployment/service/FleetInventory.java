@@ -74,7 +74,7 @@ public class FleetInventory {
                     .contains(rs.getString("brain_state"))) reason = "SKIPPED_INACTIVE";
                 else if (!rs.getString("deployment_version_id").equals(rs.getString("active_version_id")))
                     reason = "VERSION_DRIFT";
-                else if (inspection.recoveryReserved(rs.getString("target_profile_id")))
+                else if (inspection.recoveryReserved(rs.getString("id"), rs.getString("target_profile_id"),rs.getString("release_id")))
                     reason = "RESERVED_FOR_RECOVERY";
                 else reason = "LIVE_CHECK_REQUIRED";
                 return new Row(rs.getString("id"), rs.getString("name"), rs.getString("customer_id"),

@@ -30,8 +30,12 @@ public class ProductionRecoveryReview {
                String config, String authority, String artifact, String image, String framework, String kind) {}
     record DocumentImage(String release, String artifact, String digest, String inventory, String binding,
                          String replacement, String manifest) {}
+    record FleetWindow(String source, String recovered, String authority, String artifact, String image, String framework) {}
     record Review(String destination, String placementHash, long until, String armed, List<Pin> pins,
-                  DocumentImage documentImage) {
+                  DocumentImage documentImage, FleetWindow fleet) {
+        Review(String destination, String placementHash, long until, String armed, List<Pin> pins, DocumentImage image) {
+            this(destination, placementHash, until, armed, pins, image, null);
+        }
         Review(String destination, String placementHash, long until, String armed, List<Pin> pins) {
             this(destination, placementHash, until, armed, pins, null);
         }
@@ -91,6 +95,16 @@ public class ProductionRecoveryReview {
         check(r.armed() == null || r.pins().stream().anyMatch(p -> p.release().equals(r.armed())
             && !"authoring".equals(p.kind())));
         var replacement = r.documentImage();
+        var fleet = r.fleet();
+        if (fleet != null) {
+            check(r.armed()==null && replacement==null && fleet.recovered().matches("rel-[0-9a-f]{8}")
+                && fleet.authority().matches("[a-f0-9]{64}") && fleet.artifact().matches("dsa-[a-z0-9-]{1,64}")
+                && fleet.image().matches("sha256:[a-f0-9]{64}") && StringUtils.hasText(fleet.framework())
+                && r.pins().stream().noneMatch(p -> p.release().equals(fleet.recovered()))
+                && r.pins().stream().anyMatch(p -> "runtime".equals(p.kind()) && p.release().equals(fleet.source())
+                    && !p.artifact().equals(fleet.artifact()) && !p.image().equals(fleet.image())
+                    && !p.framework().equals(fleet.framework())));
+        }
         if (replacement != null) {
             check(StringUtils.hasText(replacement.artifact()) && StringUtils.hasText(replacement.binding())
                 && replacement.replacement()!=null && replacement.replacement().matches("rel-[0-9a-f]{8}")
@@ -114,6 +128,54 @@ public class ProductionRecoveryReview {
     }
 
     String destination() { return review.destination(); }
+
+    boolean fleetCandidate(String brain, String recovered) {
+        var w = review.fleet();
+        return w != null && w.recovered().equals(recovered) && match(brain,w.source()) != null;
+    }
+
+    boolean fleetCandidateForDispatch(String brain) {
+        return review.fleet()!=null && fleetCandidate(brain,review.fleet().recovered());
+    }
+
+    // The recovery receipt and the independently pinned replacement limit Fleet to
+    // an existing installation. Neither a target reservation nor an offer suffices.
+    void requireFleet(DeploymentEntity brain, DeploymentTargetProfileEntity target, String recovered,
+                      String artifact, String image, String framework) {
+        check(fleetCandidate(brain.getId(), recovered));
+        var w = review.fleet();
+        var p = match(brain.getId(), w.source());
+        requireDestination(mapper,review,target);
+        check(p!=null && target.isActive() && p.customer().equals(brain.getCustomerId())
+            && p.tenant().equals(brain.getTenantId()) && brain.getArchivedAt()==null
+            && !StringUtils.hasText(brain.getDeletionStatus())
+            && w.artifact().equals(artifact) && w.image().equals(image) && w.framework().equals(framework));
+        var source = releases.findById(p.release()).orElseThrow(ProductionRecoveryReview::blocked);
+        var prior = releases.findById(recovered).orElseThrow(ProductionRecoveryReview::blocked);
+        for (var r : List.of(source,prior)) {
+            check(BrainRebuildService.verified(r) && r.getAppliedAt()!=null
+                && p.brain().equals(r.getDeploymentId()) && p.version().equals(r.getDeploymentVersionId())
+                && p.artifact().equals(r.getSourceArtifactId()) && !StringUtils.hasText(r.getDocumentBindingFingerprint()));
+        }
+        check(p.source().equals(source.getTargetProfileId()) && p.authority().equals(source.getRuntimeAuthorityFingerprint())
+            && review.destination().equals(prior.getTargetProfileId()) && w.authority().equals(prior.getRuntimeAuthorityFingerprint()));
+        var version = versions.findById(p.version()).orElseThrow(ProductionRecoveryReview::blocked);
+        check(p.brain().equals(version.getDeploymentId()) && "PUBLISHED".equals(version.getStatus())
+            && p.config().equals(version.getConfigHash()) && p.framework().equals(version.getAiFabricFrameworkVersion()));
+        var event = events.findFirstByTargetTypeAndTargetIdAndActionOrderByCreatedAtDesc("DEPLOYMENT_RELEASE",
+            recovered, "SMART_BRAIN_REBUILD_REQUESTED").orElseThrow(ProductionRecoveryReview::blocked);
+        try {
+            var receipt = mapper.readTree(event.getDetailsJson());
+            check(p.brain().equals(receipt.path("deploymentId").asText())
+                && p.release().equals(receipt.path("sourceRelease").asText())
+                && review.destination().equals(receipt.path("target").asText()));
+        } catch (java.io.IOException | IllegalArgumentException invalid) { throw blocked(); }
+        retained(p);
+        var next = artifacts.require(artifact);
+        check("ai-fabric-runtime".equals(next.getServiceName()) && "RUNTIME".equals(next.getArtifactRole())
+            && image.equals(next.getImageDigest()) && "production".equals(next.getPromotionChannel())
+            && next.getPromotedAt()!=null);
+    }
 
     DocumentImage documentImage(String id, String source) {
         var image = review.documentImage();

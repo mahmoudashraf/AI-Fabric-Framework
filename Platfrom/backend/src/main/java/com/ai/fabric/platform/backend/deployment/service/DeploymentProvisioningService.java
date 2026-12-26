@@ -16,6 +16,8 @@ public class DeploymentProvisioningService {
     private ProductionRecoveryReview productionRecovery;
     @org.springframework.beans.factory.annotation.Autowired
     private FleetRollback fleetRollback;
+    @org.springframework.beans.factory.annotation.Autowired
+    private FleetLedger fleetLedger;
 
     public DeploymentProvisioningService(DeploymentTargetProfileService targetProfileService,
                                          DeploymentProviderRegistry providerRegistry,
@@ -30,12 +32,25 @@ public class DeploymentProvisioningService {
                                         DeploymentReleaseEntity release,
                                         ProvisioningProgressTracker progressTracker) {
         boolean reviewed = productionRecovery != null && productionRecovery.destination().equals(release.getTargetProfileId());
-        if (!reviewed && fleetRollback != null
+        boolean handover = reviewed && productionRecovery.fleetCandidateForDispatch(deployment.getId());
+        DeploymentTargetProfileEntity targetProfile = handover ? targetProfileService.resolveForRelease(release) : null;
+        if (handover) {
+            boolean rollback = !java.util.Objects.equals(deploymentConfigCompiler.frameworkVersion(),version.getAiFabricFrameworkVersion());
+            var approval = fleetLedger.handover(deployment.getId(),release.getTargetProfileId(),version.getId(),
+                release.getSourceArtifactId(),null,release.getId(),rollback);
+            var manifest = approval.manifest();
+            FleetReleaseTrust.require(deployment.getId().equals(release.getDeploymentId())
+                && deployment.getId().equals(version.getDeploymentId()) && version.getId().equals(release.getDeploymentVersionId())
+                && manifest.framework().equals(deploymentConfigCompiler.frameworkVersion()),"FLEET_RECOVERY_SCOPE_DRIFT");
+            productionRecovery.requireFleet(deployment,targetProfile,approval.item().sourceRelease(),
+                manifest.runtimeArtifact(),manifest.runtime().index(),manifest.framework());
+        }
+        if ((!reviewed || handover) && fleetRollback != null
             && !java.util.Objects.equals(deploymentConfigCompiler.frameworkVersion(),version.getAiFabricFrameworkVersion()))
             deploymentConfigCompiler.requireFleetRollbackDispatch(deployment,version,release,fleetRollback);
-        else if (!reviewed) deploymentConfigCompiler.requireRuntimeArtifactCompatible(version);
-        DeploymentTargetProfileEntity targetProfile = targetProfileService.resolveForRelease(release);
-        if (reviewed) deploymentConfigCompiler.requireRetainedArtifactCompatible(version,
+        else if (!reviewed || handover) deploymentConfigCompiler.requireRuntimeArtifactCompatible(version);
+        if (!handover) targetProfile = targetProfileService.resolveForRelease(release);
+        if (reviewed && !handover) deploymentConfigCompiler.requireRetainedArtifactCompatible(version,
             productionRecovery.requireDispatch(deployment, version, release, targetProfile));
         DeploymentEnvironmentPolicyGuard.requireAllowed(deployment, targetProfile);
         targetProfileService.applyProfileToRelease(release, targetProfile);

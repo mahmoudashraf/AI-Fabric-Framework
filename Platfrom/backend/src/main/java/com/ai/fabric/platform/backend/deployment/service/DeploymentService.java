@@ -111,6 +111,8 @@ public class DeploymentService {
     private ReviewedSkillCatalog skills;
     @Autowired(required = false)
     private ProductionRecoveryReview productionRecovery;
+    @Autowired
+    private FleetLedger fleetLedger;
 
     @Autowired
     private CustomerEnvironmentQuotaService environmentQuota;
@@ -1605,6 +1607,17 @@ public class DeploymentService {
         return productionRecovery != null && productionRecovery.destination().equals(targetId);
     }
 
+    boolean isRecoveredCandidate(String id, String release) {
+        return productionRecovery != null && productionRecovery.fleetCandidate(id,release);
+    }
+
+    void requireRecoveredCandidate(DeploymentEntity brain, DeploymentTargetProfileEntity target, String release,
+                                   FleetReleaseTrust.Manifest manifest) {
+        FleetInventory.actor();
+        productionRecovery.requireFleet(brain,target,release,manifest.runtimeArtifact(),
+            manifest.runtime().index(),manifest.framework());
+    }
+
     // Fleet releases compile a frozen publication, never the workspace's editable draft.
     DeploymentVersionEntity compileFleetVersion(DeploymentEntity deployment, DeploymentVersionEntity applied, String reservedVersion) {
         deploymentAccessService.requireDeploymentAdminAccess(deployment);
@@ -1890,21 +1903,29 @@ public class DeploymentService {
                                                           String sourceArtifactId, String operationKey,
                                                           DeploymentReleaseEntity recoverySource) {
         return applyVersionInternal(deploymentId, versionId, approvalId, skipAccessCheck, targetProfileId, sourceArtifactId,
-            operationKey, recoverySource, null);
+            operationKey, recoverySource, null, null);
+    }
+
+    @Transactional
+    DeploymentReleaseSummary applyRecoveredFleetVersion(FleetLedger.Item item, String artifact, String key) {
+        FleetInventory.actor();
+        FleetReleaseTrust.require(isRecoveryDestination(item.targetId()),"FLEET_RECOVERY_RESERVED");
+        return applyVersionInternal(item.deploymentId(),item.desiredVersion(),null,false,item.targetId(),
+            artifact,key,null,null,item.id());
     }
 
     @Transactional
     DeploymentReleaseSummary restoreFleetVersion(FleetRollback.Predecessor original, String key) {
         FleetInventory.actor();
         return applyVersionInternal(original.deployment(), original.version(), null, false, original.target(),
-            original.artifact(), key, null, original);
+            original.artifact(), key, null, original, original.itemId());
     }
 
     private DeploymentReleaseSummary applyVersionInternal(String deploymentId, String versionId, String approvalId,
                                                           boolean skipAccessCheck, String targetProfileId,
                                                           String sourceArtifactId, String operationKey,
                                                           DeploymentReleaseEntity recoverySource,
-                                                          FleetRollback.Predecessor original) {
+                                                          FleetRollback.Predecessor original, String fleetItem) {
         DeploymentEntity deployment = deploymentRepository.findByIdForUpdate(deploymentId)
             .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "Deployment not found: " + deploymentId));
         if (!skipAccessCheck) {
@@ -1922,7 +1943,11 @@ public class DeploymentService {
             if (productionRecovery == null) throw new ResponseStatusException(CONFLICT, "Recovery is disabled.");
             retained = productionRecovery.requireApply(deployment, recoverySource, version, targetProfile);
         } else if (isRecoveryDestination(targetProfile.getId())) {
-            throw new ResponseStatusException(CONFLICT, "This destination is reserved for reviewed recovery.");
+            if (fleetItem==null)
+                throw new ResponseStatusException(CONFLICT, "This destination is reserved for reviewed recovery.");
+            var handover = fleetLedger.handover(deploymentId,targetProfile.getId(),versionId,sourceArtifactId,
+                fleetItem,null,original!=null);
+            requireRecoveredCandidate(deployment,targetProfile,handover.item().sourceRelease(),handover.manifest());
         }
         if (CustomerHostedTargetOwnership.isCustomerHosted(targetProfile)) {
             throw new ResponseStatusException(CONFLICT,

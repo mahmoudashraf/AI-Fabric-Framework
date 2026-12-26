@@ -10,6 +10,10 @@ on:
       - Platfrom/backend/src/main/resources/db/migration/V253__*.sql
       - Platfrom/backend/src/main/java/**/deployment/service/Fleet*.java
       - Platfrom/backend/src/main/java/**/deployment/service/DeploymentService.java
+      - Platfrom/backend/src/main/java/**/deployment/service/DeploymentProvisioningService.java
+      - Platfrom/backend/src/main/java/**/deployment/service/ProductionRecoveryReview.java
+      - Platfrom/backend/src/main/java/**/deployment/service/CoolifyApiClient.java
+      - Platfrom/backend/src/main/java/**/deployment/service/CoolifyDeploymentProvider.java
       - Platfrom/backend/src/main/java/**/deployment/lifecycle/DeploymentTargetMutationService.java
       - Platfrom/backend/src/main/java/**/deployment/web/BrainFleetController.java
       - Platfrom/backend/src/test/java/**/deployment/service/Fleet*.java
@@ -33,7 +37,7 @@ jobs:
       - name: Run release, concurrency and rollback checks on H2 and PostgreSQL
         run: |
           docker info --format '{{.ServerVersion}}'
-          mvn -B -ntp -f Platfrom/backend/pom.xml -Dtest=FleetCoordinatorTest,FleetCoordinatorPostgresTest test
+          mvn -B -ntp -f Platfrom/backend/pom.xml -Dtest=FleetCoordinatorTest,FleetCoordinatorPostgresTest,ProductionRecoveryReviewTest,CoolifyApiClientTest,BrainRebuildServiceTest test
       - name: Require the same passing cases on both engines
         working-directory: Platfrom/backend/target/surefire-reports
         run: |

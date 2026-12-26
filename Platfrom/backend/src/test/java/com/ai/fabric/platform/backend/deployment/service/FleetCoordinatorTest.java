@@ -117,7 +117,7 @@ class FleetCoordinatorTest {
     }
 
     private Signed proof(Report r,String phase,String release,long offset) throws Exception {
-        return sign("observation",new Proof("staging","brain","worker",release,r.run().scopeHash(),phase,
+        return sign("observation",new Proof(r.run().environment(),"brain","worker",release,r.run().scopeHash(),phase,
             digest,digest,Instant.now().getEpochSecond()+offset,1000,500,10,checks));
     }
 
@@ -132,6 +132,43 @@ class FleetCoordinatorTest {
 
     private Report running() {
         return step(step(service.preview(plan),Op.APPROVE,null),Op.START,null);
+    }
+
+    @Test void onlyTheApprovedRecoveredCanaryCanDispatchAndRevert() throws Exception {
+        var manifest = new Manifest(1,"production","0.8.82",digest,revision,revision,"linux/amd64",
+            "ai-fabric-runtime","dsa-new",digest,image,image,image,image,List.of("0.8.81"),List.of("EMBEDDED"),
+            List.of(),digest,Instant.now().getEpochSecond()+600);
+        plan = new Plan(id("op"),sign("release",manifest),List.of(selection));
+        when(deployments.isRecoveryDestination("worker")).thenReturn(true);
+        var started=running();
+        var item=started.items().getFirst().id();
+        assertThatThrownBy(() -> ledger.handover("brain","worker","v2","dsa-new",item,null,false))
+            .hasMessageContaining("NOT_READY");
+        var drain=step(started,Op.DRAIN,proof(started,"PREPARE","old",0));
+        var saved=mock(DeploymentReleaseSummary.class);when(saved.id()).thenReturn("new");
+        when(deployments.applyRecoveredFleetVersion(any(),eq("dsa-new"),anyString())).thenReturn(saved);
+        assertThat(ledger.handover("brain","worker","v2","dsa-new",item,null,false).item().id()).isEqualTo(item);
+        var sent=step(drain,Op.APPLY,proof(drain,"DRAINED","old",0));
+        verify(deployments,never()).applyVersion(any(),any(),any(),any(),any(),any());
+        assertThat(ledger.handover("brain","worker","v2","dsa-new",null,"new",false).item().id()).isEqualTo(item);
+        assertThatThrownBy(() -> ledger.handover("other","worker","v2","dsa-new",null,"new",false))
+            .hasMessageContaining("SCOPE_MISSING");
+        assertThatThrownBy(() -> ledger.handover("brain","worker","v2","dsa-old",null,"new",false))
+            .hasMessageContaining("SCOPE_DRIFT");
+        assertThatThrownBy(() -> ledger.handover("brain","worker","v1","dsa-old",null,"new",true))
+            .hasMessageContaining("DISPATCH_MISSING");
+        var failed=step(sent,Op.FAIL,proof(sent,"FAILED","new",0));
+        var original=mock(FleetRollback.Predecessor.class);
+        when(rollback.predecessor(any())).thenReturn(original);
+        var previous=mock(DeploymentSourceArtifactSummary.class); when(previous.id()).thenReturn("dsa-old");
+        when(deployments.listCompatibleSourceArtifacts("brain","v1")).thenReturn(List.of(previous));
+        var restored=mock(DeploymentReleaseSummary.class); when(restored.id()).thenReturn("replacement");
+        when(deployments.restoreFleetVersion(eq(original),anyString())).thenReturn(restored);
+        assertThat(ledger.handover("brain","worker","v1","dsa-old",item,null,true).rollback()).isTrue();
+        step(failed,Op.ROLLBACK,proof(failed,"ROLLBACK","new",0));
+        assertThatThrownBy(() -> ledger.handover("brain","worker","v2","dsa-new",null,"new",false))
+            .hasMessageContaining("SCOPE_MISSING");
+        assertThat(ledger.handover("brain","worker","v1","dsa-old",null,"replacement",true).rollback()).isTrue();
     }
 
     @Test void acceptsOnlySignedInAdministratorsAndUntamperedManifest() {
@@ -172,16 +209,16 @@ class FleetCoordinatorTest {
     }
 
     @Test void reservationStopsPlanningAndDrainButNotSignedReleaseOfOriginalWriter() throws Exception {
-        when(inspection.recoveryReserved("worker")).thenReturn(true);
+        when(inspection.recoveryReserved("brain","worker","old")).thenReturn(true);
         assertThatThrownBy(() -> service.preview(plan)).hasMessageContaining("RECOVERY_RESERVED");
         assertThat(ledger.list(null)).isEmpty();
-        when(inspection.recoveryReserved("worker")).thenReturn(false);
+        when(inspection.recoveryReserved("brain","worker","old")).thenReturn(false);
         var r = running();
-        when(inspection.recoveryReserved("worker")).thenReturn(true);
+        when(inspection.recoveryReserved("brain","worker","old")).thenReturn(true);
         assertThatThrownBy(() -> step(r,Op.DRAIN,proof(r,"PREPARE","old",0))).hasMessageContaining("RECOVERY_RESERVED");
-        when(inspection.recoveryReserved("worker")).thenReturn(false);
+        when(inspection.recoveryReserved("brain","worker","old")).thenReturn(false);
         var drain = step(r,Op.DRAIN,proof(r,"PREPARE","old",0));
-        when(inspection.recoveryReserved("worker")).thenReturn(true);
+        when(inspection.recoveryReserved("brain","worker","old")).thenReturn(true);
         assertThatThrownBy(() -> step(drain,Op.APPLY,proof(drain,"DRAINED","old",0))).hasMessageContaining("RECOVERY_RESERVED");
         assertThat(step(drain,Op.RELEASE,proof(r,"REOPENED","old",0)).run().state()).isEqualTo("CANCELLED");
         verifyNoInteractions(deployments,versions);

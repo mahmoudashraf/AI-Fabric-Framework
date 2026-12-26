@@ -628,6 +628,37 @@ class CoolifyApiClientTest {
     }
 
     @Test
+    void reviewedHiddenKeysUseOnePatchAndRejectMissingOrDuplicateVariants() throws Exception {
+        var server=HttpServer.create(new java.net.InetSocketAddress("127.0.0.1",0),0);
+        var runtime="{\"uuid\":\"a\",\"key\":\"KEY\",\"is_shown_once\":true,\"is_literal\":true,\"is_preview\":false}";
+        var preview=runtime.replace("\"a\"","\"b\"").replace("false","true");
+        var inventory=new AtomicReference<>("["+runtime+","+preview+"]");
+        var writes = new AtomicInteger();
+        server.createContext("/api/v1/applications/app/envs", exchange -> {
+            if ("GET".equals(exchange.getRequestMethod())) sendJson(exchange,200,inventory.get());
+            else if ("PATCH".equals(exchange.getRequestMethod()) && exchange.getRequestURI().getPath().endsWith("/bulk")) {
+                var body=objectMapper.readTree(exchange.getRequestBody()).get("data");
+                writes.incrementAndGet();
+                sendJson(exchange,200,body.toString());
+            } else sendJson(exchange,403,"{}");
+        });
+        server.start();
+        try {
+            var client=new CoolifyApiClient(objectMapper);
+            var values=List.of(new CoolifyEnvVar("KEY","new",false,true,false,true),
+                new CoolifyEnvVar("KEY","new",true,true,false,true));
+            assertThat(client.replaceReviewedEnvironment(connection(server),"app",values)).isEqualTo(2);
+            inventory.set("["+runtime+","+runtime+"]");
+            assertThatThrownBy(()->client.replaceReviewedEnvironment(connection(server),"app",values))
+                .hasMessageContaining("Conflicting");
+            assertThat(writes.get()).isEqualTo(1);
+            inventory.set("["+runtime+"]");
+            assertThatThrownBy(()->client.replaceReviewedEnvironment(connection(server),"app",values))
+                .hasMessageContaining("Missing");
+        } finally { server.stop(0); }
+    }
+
+    @Test
     void updateEnvironmentVariablesReplacesOnlyStaleShownOnceSecretsBeforeUpsert() throws Exception {
         AtomicInteger deleteRequests = new AtomicInteger();
         AtomicReference<String> deletedPath = new AtomicReference<>();

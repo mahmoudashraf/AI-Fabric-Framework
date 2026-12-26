@@ -792,11 +792,13 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
             () -> coolifyApiClient.deleteObsoleteEnvironmentVariables(connection, runtimeApplication.uuid(),
                 KnowledgeRetrievalSettings.managedEnvironmentKeys(), desiredRuntimeKeys));
         if (embedded) coolifyApiClient.reconcileEmbeddedConnectorKeys(connection, runtimeApplication.uuid(), desiredRuntimeKeys);
+        boolean reviewedUpdate = productionReview!=null && productionReview.destination().equals(profile.getId())
+            && (publication!=null || productionReview.fleetCandidateForDispatch(deployment.getId()));
         int runtimeEnvCount = tracked(
             progressTracker,
             "configure_coolify_runtime_environment",
             "Update runtime environment variables in Coolify.",
-            () -> coolifyApiClient.updateEnvironmentVariables(
+            () -> configureEnvironment(reviewedUpdate,
                 connection,
                 runtimeApplication.uuid(),
                 runtimeEnvironment
@@ -816,7 +818,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                 progressTracker,
                 "configure_coolify_connector_environment",
                 "Update REST connector environment variables in Coolify.",
-                () -> coolifyApiClient.updateEnvironmentVariables(
+                () -> configureEnvironment(reviewedUpdate,
                     connection,
                     finalConnectorApplication.uuid(),
                     buildEnvironment(
@@ -1165,6 +1167,11 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
             volumeName,
             RUNTIME_DATA_MOUNT_PATH
         );
+    }
+
+    private int configureEnvironment(boolean reviewed, CoolifyConnection connection, String app, List<CoolifyEnvVar> settings) {
+        return reviewed ? coolifyApiClient.replaceReviewedEnvironment(connection,app,settings)
+            : coolifyApiClient.updateEnvironmentVariables(connection,app,settings);
     }
 
     void stopBeforeColdReplacement(CoolifyConnection connection, CoolifyApplicationSummary runtime,

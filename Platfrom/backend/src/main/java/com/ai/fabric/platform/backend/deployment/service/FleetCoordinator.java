@@ -54,8 +54,9 @@ public class FleetCoordinator {
             require(target!=null && target.deploymentId()!=null && target.targetId()!=null && target.releaseId()!=null
                 && ids.add(target.deploymentId()),"FLEET_DISTINCT_BRAINS_REQUIRED");
             mutation.requireAvailableForMutation(target.deploymentId(),target.targetId());
-            require(!inspection.recoveryReserved(target.targetId()),"FLEET_RECOVERY_RESERVED");
+            require(!inspection.recoveryReserved(target.deploymentId(),target.targetId(),target.releaseId()),"FLEET_RECOVERY_RESERVED");
             var s = inspection.inspect(target.deploymentId(),target.targetId(),target.releaseId(),m,true,null);
+            inspection.requireWindow(s,m);
             snapshots.add(s);
             fingerprints.add(List.of(target,s.observed(),s.config(),s.desired().getId(),s.mode(),s.changes()));
         }
@@ -147,8 +148,10 @@ public class FleetCoordinator {
                         if (desired != s.version()) versions.saveAndFlush(desired);
                         String artifact = report.manifest().runtimeArtifact();
                         compatible(current,desired.getId(),artifact);
-                        var release = deployments.applyVersion(current.deploymentId(),desired.getId(),null,
-                            current.targetId(),artifact,request.operationKey());
+                        var release = deployments.isRecoveryDestination(current.targetId())
+                            ? deployments.applyRecoveredFleetVersion(current,artifact,request.operationKey())
+                            : deployments.applyVersion(current.deploymentId(),desired.getId(),null,
+                                current.targetId(),artifact,request.operationKey());
                         ledger.claim(current,desired.getId(),release.id(),false);
                         state="APPLYING";
                     }
@@ -203,8 +206,10 @@ public class FleetCoordinator {
     }
 
     private FleetInspection.Snapshot preflight(Item i,Manifest m) {
-        require(!inspection.recoveryReserved(i.targetId()),"FLEET_RECOVERY_RESERVED");
-        return checkSource(i,m);
+        require(!inspection.recoveryReserved(i.deploymentId(),i.targetId(),i.sourceRelease()),"FLEET_RECOVERY_RESERVED");
+        var source = checkSource(i,m);
+        inspection.requireWindow(source,m);
+        return source;
     }
 
     private FleetInspection.Snapshot checkSource(Item i,Manifest m) {
