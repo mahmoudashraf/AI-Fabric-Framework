@@ -218,15 +218,15 @@ function SkillReleaseReview({ current, next, baseline, release, version }: {
   const verified = release?.status === 'APPLIED_VERIFIED' && release.verificationStatus === 'PASSED'
   const currentLabel = comparison === 'unavailable' ? 'Unavailable' : comparison === 'new' ? 'Not applied'
     : verified ? 'Applied (release verified)' : 'Applied (release not verified)'
-  return <Stack component="section" aria-label="Skill bindings" gap={1} sx={{ overflowWrap: 'anywhere' }}>
-    <Typography component="h3" variant="subtitle2">Skill bindings</Typography>
+  return <Stack component="section" aria-label="Execution bindings" gap={1} sx={{ overflowWrap: 'anywhere' }}>
+    <Typography component="h3" variant="subtitle2">Execution bindings</Typography>
     {rows.map(row => <Box key={row.label}>
       <Typography variant="body2" fontWeight={600}>{row.label}</Typography>
-      <Typography variant="caption" component="div" color="text.secondary">{currentLabel}{comparison === 'applied' && `: ${row.current ?? 'No skill'}`}</Typography>
-      <Typography variant="caption" component="div">{version ? `Selected version ${version}` : 'Saved draft'}: {row.proposed ?? 'No skill'}</Typography>
+      <Typography variant="caption" component="div" color="text.secondary">{currentLabel}{comparison === 'applied' && `: ${row.current ?? 'Not configured'}`}</Typography>
+      <Typography variant="caption" component="div">{version ? `Selected version ${version}` : 'Saved draft'}: {row.proposed ?? 'Not configured'}</Typography>
     </Box>)}
     <Typography variant="caption" color="text.secondary">
-      {version ? 'Applying an earlier version restores its exact bindings, including removals.' : 'Draft changes are pending publication and application.'} Release verification does not prove a skill ran.
+      {version ? 'Applying an earlier version restores its exact bindings, including removals.' : 'Draft changes are pending publication and application.'} Release verification does not prove a task or worker ran.
     </Typography>
   </Stack>
 }

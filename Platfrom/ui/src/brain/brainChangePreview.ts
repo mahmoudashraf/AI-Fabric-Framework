@@ -82,18 +82,42 @@ function entries(key: string, config: Record<string, unknown>): NamedEntry[] {
 }
 
 // Compare the immutable pins by target, never by array position or today's available catalogue.
-export function skillRows(current: unknown, proposed: unknown, baseline: PreviewBaseline) {
+function taskSkillRows(current: unknown, proposed: unknown, baseline: PreviewBaseline) {
   const describe = (pin?: SkillBinding) => pin && `${pin.name} · ${pin.version}\nSHA-256: ${pin.digest}`
   try {
     const left = new Map((baseline === 'applied' ? readSkillBindings(current) : []).map(pin => [skillTarget(pin), pin]))
     const right = new Map(readSkillBindings(proposed).map(pin => [skillTarget(pin), pin]))
-    return [...new Set([...left.keys(), ...right.keys()])].map(label => ({
-      label, current: describe(left.get(label)), proposed: describe(right.get(label)),
-      targetKind: (right.get(label) ?? left.get(label))!.targetKind,
-    }))
+    const targets = new Map([...left, ...right])
+    return [...targets.values()].map(pin => {
+      const label = skillTarget(pin)
+      return { label, current: describe(left.get(label)), proposed: describe(right.get(label)), targetKind: pin.targetKind }
+    })
   } catch {
     return [{ label: 'Skill bindings', current: 'Unavailable', proposed: 'Comparison unavailable', targetKind: null }]
   }
+}
+
+function externalSpecialists(behavior: unknown) {
+  const members = record(record(behavior).workflowAssistance).profiles
+  if (!Array.isArray(members)) return undefined
+  const ids = members.map(record).filter(p => p.execution === 'EXTERNAL').map(p => {
+    const settings = record(p.external)
+    const id = text(p.id), binding = text(settings.bindingId), revision = settings.revision
+    return id && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(id) && id.length <= 48
+      && binding && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(binding)
+      && typeof revision === 'number' && Number.isSafeInteger(revision) && revision > 0
+      ? [id, binding, revision].join(' / ') : 'Review required'
+  })
+  return ids.length ? ids.sort().join(', ') : undefined
+}
+
+export function skillRows(current: unknown, proposed: unknown, baseline: PreviewBaseline) {
+  const rows = taskSkillRows(current, proposed, baseline)
+  const left = baseline === 'applied' ? externalSpecialists(current) : undefined
+  const right = externalSpecialists(proposed)
+  return left || right ? [...rows, {
+    label: 'External specialists', current: left, proposed: right, targetKind: 'WORKER' as const,
+  }] : rows
 }
 
 // Project only declared presentation fields. Never render arbitrary config values or credential references.
@@ -119,9 +143,9 @@ export function buildChangePreview(key: string, current: unknown, proposed: unkn
     const rows = proposed === undefined ? [] : skillRows(current, proposed, baseline)
     for (const row of rows) add(`skill:${row.label}`, row.label, row.current, row.proposed)
     if (result.values.length) {
-      result.title = 'Skills and execution settings'
-      result.impact = 'Task skills affect every call to their task. Worker skills apply only to the named source phase. Permissions and approvals remain separate.'
-      const tasks = rows.some(row => row.targetKind === 'TASK')
+      const tasks = rows.some(row => row.targetKind === 'TASK' && row.current !== row.proposed)
+      result.title = tasks ? 'Skills and execution settings' : 'External specialists'
+      result.impact = 'Task skills apply to their task. External work uses the reviewed application connection and requires an approved request.'
       result.editor = tasks ? 'tasks' : 'human-support/specialists'
       result.editorLabel = tasks ? 'Managed Tasks' : 'Specialists'
     }

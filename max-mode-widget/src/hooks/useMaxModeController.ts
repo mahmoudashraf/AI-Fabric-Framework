@@ -59,6 +59,7 @@ import type {
 } from "@/types";
 import { useAttachmentsController } from "./useAttachmentsController";
 import { useCartController } from "./useCartController";
+import { useSpecialistConversation } from "./useSpecialistConversation";
 import { useChatFlow } from "./useChatFlow";
 import { updateWorkspaceHost } from "../workspaceHost";
 import { useConversationHandover } from "./useConversationHandover";
@@ -672,9 +673,10 @@ export function useMaxModeController({
   const { toast } = useToast();
   const widgetConfig = providedWidgetConfig ?? getWidgetConfig();
   const hostConfig = widgetConfig.host;
-  const debugEnabled = widgetConfig.features?.debug === true;
-  const attachmentsEnabled = widgetConfig.features?.attachments !== false;
-  const conversationsEnabled = !widgetConfig.hostSession && (widgetConfig.features?.conversations ?? true);
+  const specialistMode = widgetConfig.apiConfig.specialistConversations === true;
+  const debugEnabled = !specialistMode && widgetConfig.features?.debug === true;
+  const attachmentsEnabled = !specialistMode && widgetConfig.features?.attachments !== false;
+  const conversationsEnabled = !specialistMode && !widgetConfig.hostSession && (widgetConfig.features?.conversations ?? true);
   const resolvedAssistantLabel = assistantLabel?.trim() || hostConfig?.assistantLabel?.trim() || "MAX AI";
   const resolvedShowUtilityPanel = showUtilityPanel ?? (hostConfig?.showUtilityPanel ?? true);
   const hostStarterSuggestions = useMemo(() => deriveStarterSuggestions(hostConfig), [hostConfig]);
@@ -915,7 +917,7 @@ export function useMaxModeController({
     contextDocuments,
     setContextDocuments,
     hostInitialAttachments,
-    restoreConversation: !widgetConfig.hostSession,
+    restoreConversation: !specialistMode && !widgetConfig.hostSession,
   });
 
   const {
@@ -935,7 +937,7 @@ export function useMaxModeController({
     openConversationsPanel,
   } = useConversationsController({
     enabled: conversationsEnabled,
-    autoRestoreRecent: !widgetConfig.hostSession,
+    autoRestoreRecent: !specialistMode && !widgetConfig.hostSession,
     isPersistenceHydrated,
     isOpen,
     chatMessagesLength: chatMessages.length,
@@ -1026,7 +1028,7 @@ export function useMaxModeController({
     }
   }, [handoverController.syncConversationControlFromResponse, widgetConfig.workspaceHost]);
 
-  const { handleChatQuery } = useChatFlow({
+  const { handleChatQuery: ordinaryChat } = useChatFlow({
     chatQuery,
     setChatQuery,
     setChatMessages,
@@ -1047,6 +1049,10 @@ export function useMaxModeController({
     requestContextProvider: hostConfig?.requestContextProvider,
     onRuntimeResponse: acceptCanonicalResponse,
   });
+
+  const specialist = useSpecialistConversation(widgetConfig, chatQuery, setChatQuery, setChatMessages,
+    Boolean(hostConfig?.readOnly || widgetConfig.hostSession || oldConversationLocked || attachedItems.length));
+  const handleChatQuery: typeof ordinaryChat = specialistMode ? specialist.send : ordinaryChat;
 
   const handleProgrammaticPrompt = useCallback(
     async (prompt: PendingPrompt | null | undefined) => {
@@ -1717,6 +1723,7 @@ export function useMaxModeController({
     openConversationsPanel,
     selectToolScope,
     handleQuickAction,
+    specialist,
     handleChatQuery,
     handleConfirmation: (messageId: string, confirmed: boolean, _message: ChatMessage) => handleConfirmation(messageId, confirmed),
     handleClarificationSubmit,

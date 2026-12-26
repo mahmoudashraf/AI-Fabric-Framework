@@ -65,7 +65,7 @@ import {
   verifyAIWorkspaceDomain,
 } from '../api/platformApi'
 import { usePlatformAuth } from '../auth/PlatformAuthProvider'
-import { resolveReviewedWorkspaceProfiles, resolveSelfHostedWorkspaceProfiles, reviewedWorkspaceRequest } from './aiWorkspaceReviewedProfiles'
+import { resolveReviewedWorkspaceProfiles, resolveSelfHostedWorkspaceProfiles, reviewedWorkspaceRequest, specialistChatProfile, specialistChatUrl } from './aiWorkspaceReviewedProfiles'
 import { CustomerAdvancedSection, CustomerEditorDepthSwitch, CustomerEditorNotices, useCustomerEditorSection } from '../components/customer/CustomerDetailSections'
 import { customerEngageSelection } from '../components/customer/customerEngageSelection'
 import { prepareCustomerEngageCommand, type CustomerEngageCommandContext } from '../components/customer/customerEngageCommands'
@@ -235,6 +235,11 @@ export function AIWorkspacesPage({ initialCustomerId, initialInstallationId, ini
     () => (catalog?.connectionProfiles ?? []).filter((profile) => profile.mode === form.connectionMode),
     [catalog?.connectionProfiles, form.connectionMode],
   )
+  const specialistPreview = specialistChatUrl(editing && editing !== 'new' ? editing : null)
+  function setConnection(mode: string, code: string) {
+    setForm({ ...form, connectionMode: mode, profileCode: code, ...(code === specialistChatProfile
+      ? { interactionPolicy: 'public', authProfileCode: 'none' } : {}) })
+  }
   const detailSlugMappings = useMemo(() => parseMappings(form.detailSlugs), [form.detailSlugs])
   const consumer = customer?.consumers.find((item) => item.consumerId === form.consumerId)
   const reviewedDeployment = portfolioQuery.data?.find((item) => item.deploymentId === consumer?.boundDeploymentId)
@@ -576,7 +581,7 @@ export function AIWorkspacesPage({ initialCustomerId, initialInstallationId, ini
       connectionMode: form.connectionMode,
       connectionProfileCode: form.profileCode,
       connectionProfileVersion: profile?.version ?? '1.0.0',
-      connectionConfiguration: form.connectionMode === 'backend-mediated-private-runtime'
+      connectionConfiguration: form.profileCode === 'shopify-storefront-bridge'
         ? { shopDomain: form.shopDomain.trim() }
         : {},
       allowedOrigins: lines(form.origins),
@@ -849,6 +854,7 @@ export function AIWorkspacesPage({ initialCustomerId, initialInstallationId, ini
               <>
                 <Divider />
                 <Typography variant="subtitle2">Interaction and identity</Typography>
+                {form.profileCode === specialistChatProfile ? <Typography>Sign-in required on the approved website</Typography> : <>
                 <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
                   <TextField
                     select fullWidth label="Interaction policy" value={form.interactionPolicy}
@@ -881,6 +887,7 @@ export function AIWorkspacesPage({ initialCustomerId, initialInstallationId, ini
                     </Stack>
                   </>
                 )}
+                </>}
                 <Divider />
                 <Typography variant="subtitle2">Connection</Typography>
                 <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
@@ -889,22 +896,23 @@ export function AIWorkspacesPage({ initialCustomerId, initialInstallationId, ini
                     onChange={(e) => {
                       const mode = e.target.value
                       const profile = catalog?.connectionProfiles.find((item) => item.mode === mode && item.enabled)
-                      setForm({ ...form, connectionMode: mode, profileCode: profile?.code ?? '' })
+                      setConnection(mode, profile?.code ?? '')
                     }}
                   >
                     <MenuItem value="public-runtime-anonymous">Public anonymous runtime</MenuItem>
                     <MenuItem value="public-runtime-authenticated">Public authenticated runtime</MenuItem>
                     <MenuItem value="backend-mediated-private-runtime">Backend-mediated private runtime</MenuItem>
                   </TextField>
-                  <TextField select fullWidth label="Reviewed profile" value={form.profileCode} onChange={(e) => setForm({ ...form, profileCode: e.target.value })}>
+                  <TextField select fullWidth label="Reviewed profile" value={form.profileCode} onChange={(e) => setConnection(form.connectionMode, e.target.value)}>
                     {compatibleProfiles.map((profile) => (
-                      <MenuItem key={profile.code} value={profile.code} disabled={!profile.enabled}>
+                      <MenuItem key={profile.code} value={profile.code} disabled={!profile.enabled ||
+                        (profile.code === specialistChatProfile && (form.packCode !== 'generic-workspace' || form.deliveryMode !== 'embedded'))}>
                         {profile.name}{profile.enabled ? '' : ` - ${profile.availabilityMessage}`}
                       </MenuItem>
                     ))}
                   </TextField>
                 </Stack>
-                {form.connectionMode === 'backend-mediated-private-runtime' && (
+                {form.profileCode === 'shopify-storefront-bridge' && (
                   <TextField label="Shopify store domain" helperText="Reviewed Shopify Bridge profile only" value={form.shopDomain} onChange={(e) => setForm({ ...form, shopDomain: e.target.value })} />
                 )}
                 <Divider />
@@ -946,7 +954,9 @@ export function AIWorkspacesPage({ initialCustomerId, initialInstallationId, ini
               configuration={experienceConfiguration} packCode={experiencePackCode} interactionPolicy={previewInteractionPolicy}
               capabilities={previewCapabilities} showBrandingError={Boolean(appearanceError)} />
             {previewCapabilitiesQuery.isError ? <Alert severity="warning" sx={{ mt: 1 }}>Runtime capability visibility could not be loaded. Human support is not represented as enabled in this preview.</Alert> : null}
-            {(customerScopeLocked ? reviewedProfile?.configuration.connectionMode : form.connectionMode) === 'backend-mediated-private-runtime'
+            {specialistPreview ? <Button href={specialistPreview} target="_blank" rel="noopener noreferrer" sx={{ mt: 1 }}
+              startIcon={<OpenInNewRoundedIcon />}>Open signed-in chat</Button>
+              : (customerScopeLocked ? reviewedProfile?.configuration.connectionMode : form.connectionMode) === 'backend-mediated-private-runtime'
               ? <Alert severity="info" sx={{ mt: 1 }}>Private adapter responses are not invoked by this preview. Adapter-controlled history and support availability require a live integration check.</Alert> : null}
           </Box>
           </Box>
@@ -1024,6 +1034,7 @@ function WorkspaceDetails({ installation, refresh, addDelivery, addDeliveryDisab
       }
     }, onSuccess: () => void refresh(),
   })
+  const specialistUrl = specialistChatUrl(installation)
   const snippet = `<script\n  async\n  src="${getPlatformApiBaseUrl()}/api/public/ai-workspace/install.js"\n  data-installation-id="${installation.installationId}">\n</script>`
   const copyInstallation = async () => {
     setCopyError(null)
@@ -1046,9 +1057,12 @@ function WorkspaceDetails({ installation, refresh, addDelivery, addDeliveryDisab
           </Typography></CustomerAdvancedSection>
         </Box>
         <Stack direction="row" gap={1} flexWrap="wrap">
+          {specialistUrl ? <Button startIcon={<OpenInNewRoundedIcon />} href={specialistUrl} target="_blank" rel="noopener noreferrer">
+            Open signed-in chat
+          </Button> : null}
           <Button startIcon={<PaletteOutlinedIcon />} onClick={customize}>Appearance & preview</Button>
           {connect ? <Button startIcon={<LinkRoundedIcon />} onClick={connect}>Change {deploymentTerm.lowercase}</Button> : null}
-          {customerView ? <Button startIcon={installation.deliveryMode === 'standalone' ? <CodeRoundedIcon /> : <OpenInNewRoundedIcon />}
+          {customerView && installation.connectionProfileCode !== specialistChatProfile ? <Button startIcon={installation.deliveryMode === 'standalone' ? <CodeRoundedIcon /> : <OpenInNewRoundedIcon />}
             disabled={addDeliveryDisabled} onClick={() => addDelivery(installation.deliveryMode === 'standalone' ? 'embedded' : 'standalone')}>
             {installation.deliveryMode === 'standalone' ? 'Add website embed' : 'Add standalone app'}
           </Button> : null}

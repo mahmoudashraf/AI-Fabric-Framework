@@ -1,7 +1,6 @@
-export const workerPhases = ['PERFORMANCE', 'RELIABILITY'] as const
 export const skillAccessMessage = 'Brain administrator access is required to change skill bindings.'
 export type SkillBinding = {
-  targetKind: 'TASK' | 'WORKER_PHASE'
+  targetKind: 'TASK'
   target: string
   name: string
   version: string
@@ -21,8 +20,7 @@ const record = (value: unknown): value is Record<string, unknown> =>
 // Only a supported target and immutable package identity can carry selection consent.
 function isBinding(value: unknown): value is SkillBinding {
   return record(value) && typeof value.target === 'string'
-    && (value.targetKind === 'TASK' && ['journey-interpret', 'journey-plan'].includes(value.target)
-    || value.targetKind === 'WORKER_PHASE' && workerPhases.some(phase => phase === value.target))
+    && value.targetKind === 'TASK' && ['journey-interpret', 'journey-plan'].includes(value.target)
     && typeof value.name === 'string' && !!value.name.trim() && value.name.length <= 64
     && typeof value.version === 'string' && !!value.version.trim() && value.version.length <= 64
     && typeof value.digest === 'string' && /^[a-f0-9]{64}$/.test(value.digest)
@@ -34,7 +32,7 @@ export function skillPin({ targetKind, target, name, version, digest }: SkillBin
 
 export const skillId = (binding: SkillBinding) => JSON.stringify(skillPin(binding))
 export const skillTarget = (binding: SkillBinding) =>
-  binding.targetKind === 'TASK' ? `Task: ${binding.target}` : `External worker: ${binding.target} source phase`
+  `Task: ${binding.target}`
 
 function isOption(item: unknown): item is SkillOption {
   return record(item)
@@ -59,15 +57,17 @@ export function readSkillBindings(behavior: unknown, kind?: SkillBinding['target
   if (!Array.isArray(pins) || !pins.every(isBinding) || new Set(pins.map(pin => pin.targetKind + ':' + pin.target)).size !== pins.length) {
     throw new Error('Skill bindings are incomplete or conflicting. Review the saved configuration before editing.')
   }
-  return pins.filter(pin => !kind || pin.targetKind === kind).map(skillPin)
+  const selected = pins.filter(pin => !kind || pin.targetKind === kind).map(skillPin)
+  return selected
 }
 
 export function setSkill(bindings: SkillBinding[], target: string, next: SkillBinding | null) {
   const remaining = bindings.filter(pin => pin.target !== target)
   if (!next) return remaining
-  return bindings.some(pin => pin.target === target)
+  const updated = bindings.some(pin => pin.target === target)
     ? bindings.map(pin => pin.target === target ? skillPin(next) : pin)
     : [...remaining, skillPin(next)]
+  return updated
 }
 
 // Re-read the other editor's pins from the latest draft. Never send catalogue metadata or rendered text.

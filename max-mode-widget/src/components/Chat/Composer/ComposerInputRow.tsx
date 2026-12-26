@@ -37,6 +37,7 @@ export function ComposerInputRow({
   onInputFocusChange,
   chatInputRef,
   isLoading,
+  sendDisabled,
   currentPosition,
   currentMode,
   availableModes,
@@ -62,6 +63,7 @@ export function ComposerInputRow({
   onInputFocusChange: (focused: boolean) => void;
   chatInputRef: RefObject<HTMLTextAreaElement>;
   isLoading: boolean;
+  sendDisabled?: boolean;
   currentPosition: MaxModePosition;
   currentMode: MaxModeMode;
   availableModes: MaxModeMode[];
@@ -167,7 +169,7 @@ export function ComposerInputRow({
           onKeyPress={(e) => {
             if (e.key === "Enter" && !e.shiftKey && !oldConversationLocked) {
               e.preventDefault();
-              onSubmit();
+              if (!sendDisabled) onSubmit();
             }
           }}
           disabled={oldConversationLocked || conversationControlState === "AI_RESUME_PENDING"}
@@ -214,7 +216,7 @@ export function ComposerInputRow({
           data-mxw-send
           size="icon"
           onClick={onSubmit}
-          disabled={isLoading || !chatQuery.trim() || oldConversationLocked}
+          disabled={sendDisabled || isLoading || !chatQuery.trim() || oldConversationLocked}
           aria-label={isLoading ? "Sending message" : "Send message"}
           className="absolute right-2 bottom-2 h-10 w-10 md:h-11 md:w-11 rounded-xl bg-gradient-to-br from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 shadow-xl disabled:opacity-50 disabled:cursor-not-allowed transition-all hover:scale-105 border border-white/20"
         >

@@ -50,8 +50,7 @@ jobs:
         run: |
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             echo "backend=true" >> "$GITHUB_OUTPUT"
-            # The serving Console has a separate release baseline.
-            echo "ui=false" >> "$GITHUB_OUTPUT"
+            echo "ui=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 

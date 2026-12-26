@@ -16,9 +16,8 @@ const task = { code: 'assess-request', name: 'Assess a request', description: 'R
   outputMode: 'JSON', outputSchema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] },
   vectorSpaces: [], readActions: [], writeActions: [], confirmationMode: 'CALLER', deadlineSeconds: 45, maxOutputTokens: 1200 }
 const taskSkill = { targetKind: 'TASK', target: 'journey-interpret', name: 'market-fit-assessment', version: '0.1.0', digest: 'a'.repeat(64) }
-const workerSkill = { targetKind: 'WORKER_PHASE', target: 'PERFORMANCE', name: 'performance-review', version: '0.1.0', digest: 'b'.repeat(64) }
 const resources = {
-  skillOptions: [taskSkill, { ...taskSkill, version: '0.2.0', digest: 'c'.repeat(64) }, workerSkill].map(pin => ({
+  skillOptions: [taskSkill, { ...taskSkill, version: '0.2.0', digest: 'c'.repeat(64) }].map(pin => ({
     ...pin, publisher: 'Fixture', description: 'Compare evidence.', inputScope: 'Approved evidence', requiredCapabilities: [], sizeBytes: 1024,
     renderedText: 'NOT_FOR_DRAFT',
   })),
@@ -59,7 +58,7 @@ function fixture(options = {}) {
   if (options.twoTasks) saved.behaviorConfig.managedTasks.tasks.push({ ...structuredClone(task), code: 'other-task', name: 'Other task' })
   if (options.skills) {
     saved.behaviorConfig.managedTasks.tasks[0].code = taskSkill.target
-    saved.behaviorConfig.skillBindings = [workerSkill, ...(options.pinned ? [options.pinned] : [])]
+    if (options.pinned) saved.behaviorConfig.skillBindings = [options.pinned]
   }
   return { saved, options, failSave: false, changed: false, failExecute: false, canonicalFailure: false,
     appliedVersion: 'v1', appliedHash: 'tasks-hash', metadataReads: 0, resources: { ...structuredClone(resources), reviewAvailable: !options.noReview } }
@@ -259,7 +258,7 @@ try {
     assert.equal(saves(calls).length, 0)
     await save.click()
     await page.getByText(/Draft saved; apply an update/).waitFor()
-    assert.deepEqual(state.saved.behaviorConfig.skillBindings, [workerSkill, { ...taskSkill, version: '0.2.0', digest: 'c'.repeat(64) }])
+    assert.deepEqual(state.saved.behaviorConfig.skillBindings, [{ ...taskSkill, version: '0.2.0', digest: 'c'.repeat(64) }])
     assert.equal(state.saved.behaviorConfig.managedTasks.tasks[0].instructions, task.instructions)
     await page.getByRole('tab', { name: 'Outcome' }).click()
     assert.equal(await page.getByRole('textbox', { name: /Task code/ }).isDisabled(), true)
@@ -268,7 +267,7 @@ try {
     await dialog.getByRole('button', { name: 'Remove binding' }).click()
     await save.click()
     await page.getByText(/Draft saved; apply an update/).waitFor()
-    assert.deepEqual(state.saved.behaviorConfig.skillBindings, [workerSkill])
+    assert.deepEqual(state.saved.behaviorConfig.skillBindings, undefined)
     assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => call.method), ['PUT', 'PUT'])
   }, { skills: true, customer: true })
   await run('skill binding unavailable versions stay visible and removable', async ({ page, calls }) => {
@@ -279,7 +278,7 @@ try {
     await page.getByRole('button', { name: 'Remove binding' }).click()
     await page.getByRole('button', { name: 'Save draft', exact: true }).click()
     await page.getByText(/Draft saved; apply an update/).waitFor()
-    assert.deepEqual(saves(calls)[0].body.behaviorConfig.skillBindings, [workerSkill])
+    assert.deepEqual(saves(calls)[0].body.behaviorConfig.skillBindings, undefined)
   }, { skills: true, pinned: { ...taskSkill, version: '0.0.4' }, viewport: { width: 390, height: 844 } })
   for (const permission of ['readonly', 'noAdmin']) await run(`skill binding remains read only: ${permission}`, async ({ page, calls }) => {
     await page.getByRole('tab', { name: 'Resources' }).click()

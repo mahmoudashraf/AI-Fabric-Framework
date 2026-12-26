@@ -58,12 +58,15 @@ const kit = { id: 'kit-a', kitCode: 'ai-customer-experience', kitVersion: '1.0.0
 await server.listen()
 const base = `http://127.0.0.1:${server.httpServer.address().port}`, browser = await chromium.launch({ headless: true })
 let count = 0, fixtureCreates = 0
-async function run(name, fn, { width = 1440, theme = 'light', ready = false, invalidKit = false, unknownCheck = false, staff = false, createApp = false, connectionState = 'ready', longName = false } = {}) {
+async function run(name, fn, { width = 1440, theme = 'light', ready = false, invalidKit = false, unknownCheck = false, staff = false, createApp = false, connectionState = 'ready', longName = false, specialist = false } = {}) {
   const page = await browser.newPage({ viewport: { width, height: 1000 }, reducedMotion: 'reduce' })
   page.setDefaultTimeout(20000)
   const errors = [], writes = [], unexpected = []
   let created = null
-  const current = ready ? { ...draft, releaseId: 'rel-stage', ready: true, readinessChecks: [{ code: 'ASSIGNMENT', status: 'PASSED', message: 'Verified.' }], domains: [] }
+  const current = specialist ? { ...active, id: draft.id, installationId: draft.installationId, displayName: draft.displayName,
+    consumerId: draft.consumerId, connectionProfileCode: 'private-specialist-chat', connectionMode: 'backend-mediated-private-runtime',
+    assignmentRevision: 'revision', allowedOrigins: ['https://owner.example.test:18443'] }
+    : ready ? { ...draft, releaseId: 'rel-stage', ready: true, readinessChecks: [{ code: 'ASSIGNMENT', status: 'PASSED', message: 'Verified.' }], domains: [] }
     : unknownCheck ? { ...draft, readinessChecks: [...draft.readinessChecks, { code: 'FUTURE_CHECK', status: 'WARNING', message: 'Provider needs review, not an assumed success.' }] } : draft
   page.on('pageerror', error => errors.push(error.message))
   await page.route('**/*', async route => {
@@ -78,6 +81,7 @@ async function run(name, fn, { width = 1440, theme = 'light', ready = false, inv
     }
     if (req.method() !== 'GET') { writes.push(path); return route.fulfill({ status: 500, json: { message: 'This navigation test never executes writes' } }) }
     const json = body => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) })
+    if (path === '/api/platform/installation') return json({ mode: 'SAAS', customerIdentityProvider: 'SUPABASE', setupRequired: false })
     if (path === '/api/platform/auth/session') return json({ enabled: true, authenticated: true, actorId: 'owner', role: staff ? 'PLATFORM_ADMIN' : 'CUSTOMER_ADMIN', customerId: staff ? null : 'customer', authenticationMode: 'SESSION' })
     if (path === '/api/platform/auth/customer-config') return json({ enabled: false })
     if (path === '/api/customer-self-service/deployments') return json([{ ...brain, ...(longName ? { name: 'InternationalCustomerSupportBrainForEveryBranchAndSalesTeam' } : {}) }])
@@ -326,6 +330,15 @@ try {
     await page.goto(base + appPath)
     await page.getByRole('navigation', { name: 'Engage setup steps' }).getByText('Provider needs review, not an assumed success.', { exact: true }).waitFor()
   }, { unknownCheck: true })
+  await run('signed-in specialist chat opens only on the approved private site', async page => {
+    await page.goto(base + appPath)
+    const panel = page.getByRole('complementary')
+    const launch = panel.getByRole('link', { name: 'Open signed-in chat' })
+    await launch.waitFor()
+    assert.equal(await launch.getAttribute('href'), 'https://owner.example.test:18443/engage')
+    assert.equal(await launch.getAttribute('rel'), 'noopener noreferrer')
+    assert.equal(await panel.getByRole('link', { name: 'Add standalone app' }).count(), 0)
+  }, { specialist: true })
   await run('ready app keeps activation explicit in the existing editor', async page => {
     await page.goto(base + appPath)
     await page.getByRole('complementary').getByRole('link', { name: 'Review launch checks', exact: true }).click()

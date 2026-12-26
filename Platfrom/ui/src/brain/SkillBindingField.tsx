@@ -19,7 +19,7 @@ function MethodDetails({ binding, option }: { binding: SkillBinding; option?: Sk
 
 type Props = {
   kind: SkillBinding['targetKind']; target: string; binding?: SkillBinding; options?: SkillOption[]
-  disabled: boolean; loading: boolean; blocked?: string; onRefresh: () => void
+  disabled: boolean; loading: boolean; blocked?: string; onRefresh?: () => void
   onChange: (next: SkillBinding | null) => void
 }
 
@@ -29,18 +29,16 @@ export function SkillBindingField({ kind, target, binding, options, disabled, lo
   const selected = binding && compatible?.find(option => skillId(option) === skillId(binding))
   const removing = pending === 'remove'
   const candidate = removing ? binding : pending
-  const label = kind === 'TASK' ? 'Task skill version' : `${target} skill version`
-  const scope = kind === 'TASK'
-    ? `Applies to every call to ${target}, across all apps using this task. Requires an inline, read-only JSON task.`
-    : `Only the authorized ${target} phase of external worker source reviews. Excludes overview and saved evidence.`
+  const label = 'Task skill version'
+  const scope = `Applies to every call to ${target}, across all apps using this task. Requires an inline, read-only JSON task.`
   const unavailable = !loading && !options
   const canChoose = !disabled && !blocked && !loading && !!compatible?.length
   return <Stack component="section" aria-label={label} gap={1} sx={{ minWidth: 0, overflowWrap: 'anywhere' }}>
-    <Typography component="h3" variant="subtitle2">{kind === 'TASK' ? 'Reusable skill' : `${target} source phase`}</Typography>
+    <Typography component="h3" variant="subtitle2">Reusable skill</Typography>
     {blocked && <Typography variant="body2" color="text.secondary">{blocked}</Typography>}
     {!blocked && loading && <Typography role="status" variant="body2">Loading skill versions...</Typography>}
     {!blocked && unavailable && <Alert severity="warning" action={<Button onClick={onRefresh}>Retry</Button>}>Skill catalogue unavailable.</Alert>}
-    {!blocked && !binding && compatible?.length === 0 && <Typography variant="body2" color="text.secondary">No approved skills for this {kind === 'TASK' ? 'task' : 'phase'}.</Typography>}
+    {!blocked && !binding && compatible?.length === 0 && <Typography variant="body2" color="text.secondary">No approved skills for this task.</Typography>}
     {(binding || !blocked && !!compatible?.length) && <>
       <Typography variant="body2" color="text.secondary">{scope}</Typography>
       <Stack direction="row" alignItems="center" gap={1}>

@@ -82,8 +82,6 @@ function fixtureState({ enabled = true, behaviorType = 'CONVERSATIONAL', canEdit
 }
 
 const taskPin = { targetKind: 'TASK', target: 'journey-interpret', name: 'market-fit-assessment', version: '0.1.0', digest: 'd'.repeat(64) }
-const phasePin = { targetKind: 'WORKER_PHASE', target: 'PERFORMANCE', name: 'performance-review', version: '0.1.0', digest: 'e'.repeat(64) }
-const reliabilityPin = { ...phasePin, target: 'RELIABILITY', name: 'reliability-review', digest: 'f'.repeat(64) }
 const workerConnection = { deploymentId: 'dep-a', id: 'business', name: 'Reviews', serverRef: 'server', revision: 3,
   targetProfileId: 'target', allowedTargetProfileIds: ['target'], connectionModel: 'BUSINESS',
   authStatus: 'CONFIGURED', status: 'ACTIVE', lastDiscoveryId: 'snapshot' }
@@ -96,22 +94,24 @@ function addWorker(draft) {
   })))
   draft.behaviorConfig.skillBindings = [taskPin]
   draft.behaviorConfig.workflowAssistance = {
-    enabled: true, entryPoint: 'EXTERNAL_WORKER', defaultProfileId: 'manager', taskBindings: [],
+    enabled: true, entryPoint: 'BUSINESS_CHAT', managerMode: 'DELEGATE_ONLY', defaultProfileId: 'manager', taskBindings: [],
     profiles: [{ id: 'manager', name: 'Manager', purpose: 'Review approved evidence.', instructions: 'Respect scope.',
-      readActions: ['status'], writeActions: ['start', 'steer', 'cancel'] }],
+      readActions: [], writeActions: [], delegatedProfiles: ['review'] }],
     policy: { maxActionSteps: 8, maxWriteSteps: 4, maxModelCalls: 12, maxCorrections: 2, deadlineSeconds: 60 },
-    goal: { enabled: true, maxElapsedSeconds: 1800, continuationDelaySeconds: 1, maxConsecutiveNoProgress: 8, maxConsecutivePlannerFailures: 4 },
-    worker: { bindingId: 'review', applicationSubject: 'app:reviews', workerKeyId: 'wk', deliveryKeyId: 'app',
+    goal: { enabled: true, maxElapsedSeconds: 1800, continuationDelaySeconds: 0, maxConsecutiveNoProgress: 8, maxConsecutivePlannerFailures: 4 },
+  }
+  draft.behaviorConfig.workflowAssistance.profiles.push({
+    id: 'review', name: 'Remote review', purpose: 'Inspect scope.', instructions: 'Review the snapshot.',
+    execution: 'EXTERNAL', readActions: [], writeActions: [], external: { bindingId: 'review', applicationSubject: 'app:reviews', workerKeyId: 'wk', deliveryKeyId: 'app',
       deliveryUrl: 'https://api.example.org/reviews/events', startAction: 'start', steerAction: 'steer', statusAction: 'status', cancelAction: 'cancel',
       revision: 1, maxSteers: 4, maxCalls: 24, maxTokens: 500000, maxCostMicros: 100000, maxEvents: 500,
       maxEventBytes: 32768, gapSeconds: 60, retentionSeconds: 604800 },
-  }
+  })
 }
 
 async function fixture(t, options = {}) {
   const state = fixtureState(options), context = await browser.newContext({ viewport: options.viewport ?? { width: 1440, height: 1000 } })
   if (options.worker) addWorker(state.drafts['dep-a'])
-  if (options.bound) state.drafts['dep-a'].behaviorConfig.skillBindings.push(phasePin, reliabilityPin)
   await context.addInitScript(theme => localStorage.setItem('loomai-customer-console-color-scheme', theme), options.theme ?? 'dark')
   const page = await context.newPage()
   page.setDefaultTimeout(20000)
@@ -141,11 +141,8 @@ async function fixture(t, options = {}) {
           access: { canEdit: state.canEdit, canAdmin: state.canEdit && !options.noAdmin } })
       }
       if (resource === 'draft') return json(route, draft)
+      if (options.worker && resource === 'workflow-actions') return json(route, { deploymentId: dep, readActions: [], writeActions: [] })
       if (options.worker && resource === 'mcp-connections') return json(route, { deploymentId: dep, connections: [workerConnection] })
-      if (options.worker && resource === 'tasks/resources') return json(route, { skillOptions: [taskPin, phasePin, reliabilityPin]
-        .map(pin => ({ ...pin, description: 'Inspect evidence.', publisher: 'Fixture', renderedText: 'NOT_FOR_DRAFT',
-          sizeBytes: 1024, inputScope: pin === taskPin ? 'buyer-demand' : 'SOURCE',
-          requiredCapabilities: [pin === taskPin ? 'managed-intelligence-tasks' : 'external-worker-runs-v1'] })) })
       if (resource === 'marketplace-installs') return json(route, [{ id: `${dep}-install`, deploymentId: dep, pluginId: 'approved-plugin', pluginVersion: '1.0.0', pluginVersionId: 'plugin-version',
         pluginDisplayName: 'Approved account integration', status: state.disableInstalls ? 'DISABLED' : 'ENABLED', entitlement: { entitledForCompilation: true } }])
       if (resource === 'versions') return json(route, [{ id: 'published-one', deploymentId: dep, versionLabel: 'r1', status: 'PUBLISHED' }])
@@ -188,74 +185,49 @@ async function editArea(page, name, nextName) {
   await page.getByText(nextName, { exact: true }).first().waitFor()
 }
 
-for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 1000 }]) test(`external worker skill consent, paired save and removal at ${viewport.width}px`, async t => {
+for (const viewport of [{ width: 390, height: 844 }, { width: 1440, height: 1000 }]) test(`external specialist connection edit and restore at ${viewport.width}px`, async t => {
   const { page, state } = await fixture(t, { worker: true, viewport })
   const original = structuredClone(state.drafts['dep-a'].behaviorConfig)
   await page.getByRole('tab', { name: 'Advanced' }).click()
-  const choose = page.getByRole('combobox', { name: /PERFORMANCE skill version/ })
   const save = page.getByRole('button', { name: 'Save workflow draft' })
-  await choose.click()
-  assert.equal(await page.getByRole('option', { name: /reliability-review|market-fit-assessment/ }).count(), 0)
-  await page.getByRole('option', { name: /performance-review/ }).click()
-  const consent = page.getByRole('dialog', { name: 'Use this skill version?' })
-  await consent.getByText(/Excludes overview and saved evidence/).waitFor()
-  await consent.getByText(/1024 bytes/).waitFor()
-  await consent.getByText(/Inputs: SOURCE/).waitFor()
-  await consent.getByText(/Required capabilities: external-worker-runs-v1/).waitFor()
-  assert.equal(await consent.evaluate(el => el.scrollWidth <= el.clientWidth), true)
-  if (evidence) await page.screenshot({ path: join(evidence, `skill-consent-${viewport.width}.png`), animations: 'disabled' })
-  await page.getByRole('button', { name: 'Bind version' }).click()
-  assert.equal(state.calls.filter(call => call.method !== 'GET').length, 0)
-  await page.getByText(/Select or remove both PERFORMANCE and RELIABILITY/).waitFor()
+  await page.getByRole('combobox', { name: 'Specialist profile' }).click()
+  await page.getByRole('option', { name: 'Remote review' }).click()
+  const field = page.getByRole('textbox', { name: 'Binding ID' })
+  await field.fill('bad id')
   assert.equal(await save.isDisabled(), true)
-  await page.getByRole('combobox', { name: /RELIABILITY skill version/ }).click()
-  await page.getByRole('option', { name: /reliability-review/ }).click()
-  await page.getByRole('button', { name: 'Bind version' }).click()
+  await field.fill('review-next')
   await save.click()
   await page.getByText(/Workflow draft saved/).waitFor()
-  assert.deepEqual(state.drafts['dep-a'].behaviorConfig, { ...original, skillBindings: [...original.skillBindings, phasePin, reliabilityPin] })
-  for (const pin of [phasePin, reliabilityPin]) {
-    const section = page.getByRole('region', { name: pin.target + ' skill version' })
-    await section.getByText('SHA-256: ' + pin.digest).waitFor()
-    await section.getByText(/Required capabilities: external-worker-runs-v1/).waitFor()
-    await section.evaluate(el => el.scrollIntoView({ block: 'center' }))
-    const box = await section.boundingBox()
-    assert.ok(box && box.x >= 0 && box.x + box.width <= viewport.width)
-    assert.equal(await section.evaluate(el => el.scrollWidth <= el.clientWidth), true)
-    if (evidence) await page.screenshot({ path: join(evidence, `skill-${pin.target}-${viewport.width}.png`), animations: 'disabled' })
-  }
-  await page.getByRole('button', { name: 'Remove skill from PERFORMANCE' }).click()
-  await page.getByRole('button', { name: 'Remove binding' }).click()
-  await page.getByText(/Select or remove both PERFORMANCE and RELIABILITY/).waitFor()
-  assert.equal(await save.isDisabled(), true)
-  await page.getByRole('button', { name: 'Remove skill from RELIABILITY' }).click()
-  await page.getByRole('button', { name: 'Remove binding' }).click()
+  const expected = structuredClone(original)
+  expected.workflowAssistance.profiles[1].external.bindingId = 'review-next'
+  assert.deepEqual(state.drafts['dep-a'].behaviorConfig, expected)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await field.fill('review')
   await save.click()
   await page.getByText(/Workflow draft saved/).waitFor()
   assert.deepEqual(state.drafts['dep-a'].behaviorConfig, original)
-  assert.deepEqual(state.calls.filter(call => call.method !== 'GET').map(call => call.method), ['PUT', 'PUT'])
-  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
 })
 
-test('worker skill changes do not overwrite a newly saved phase pin', async t => {
-  const { page, state } = await fixture(t, { worker: true, bound: true })
+test('specialist changes do not overwrite a concurrent worker edit', async t => {
+  const { page, state } = await fixture(t, { worker: true })
   await page.getByRole('tab', { name: 'Advanced' }).click()
-  for (const phase of ['PERFORMANCE', 'RELIABILITY']) {
-    await page.getByRole('button', { name: 'Remove skill from ' + phase }).click()
-    await page.getByRole('button', { name: 'Remove binding' }).click()
-  }
-  state.drafts['dep-a'].behaviorConfig.skillBindings = [taskPin, phasePin, { ...reliabilityPin, version: '0.2.0' }]
+  await page.getByRole('combobox', { name: 'Specialist profile' }).click()
+  await page.getByRole('option', { name: 'Remote review' }).click()
+  await page.getByRole('textbox', { name: 'Binding ID' }).fill('OTHER')
+  state.drafts['dep-a'].behaviorConfig.workflowAssistance.profiles[1].external.bindingId = 'NEWER'
   await page.getByRole('button', { name: 'Save workflow draft' }).click()
   await page.getByText(/saved workflow changed/).waitFor()
   assert.equal(state.calls.some(call => call.method !== 'GET'), false)
 })
 
-test('workflow edit access alone cannot select or remove worker skills', async t => {
-  const { page, state } = await fixture(t, { worker: true, bound: true, noAdmin: true })
+test('workflow edit access alone cannot modify external specialists', async t => {
+  const { page, state } = await fixture(t, { worker: true, noAdmin: true })
   await page.getByRole('tab', { name: 'Advanced' }).click()
-  await page.getByText(/Brain administrator access/).first().waitFor()
-  assert.equal(await page.getByRole('button', { name: 'Remove skill from PERFORMANCE' }).isDisabled(), true)
-  assert.equal(await page.getByRole('combobox', { name: /RELIABILITY skill version/ }).isDisabled(), true)
+  await page.getByText(/Only a Brain administrator/).first().waitFor()
+  await page.getByRole('combobox', { name: 'Specialist profile' }).click()
+  await page.getByRole('option', { name: 'Remote review' }).click()
+  assert.equal(await page.getByRole('combobox', { name: 'Execution' }).isDisabled(), true)
+  assert.equal(await page.getByRole('textbox', { name: 'Binding ID' }).isDisabled(), true)
   assert.equal(state.calls.some(call => call.method !== 'GET'), false)
 })
 

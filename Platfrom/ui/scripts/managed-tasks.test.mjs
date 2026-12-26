@@ -28,26 +28,26 @@ test('task defaults are explicit, blank and resource-free', () => {
 })
 
 const taskPin = { targetKind: 'TASK', target: 'journey-interpret', name: 'market-fit-assessment', version: '0.1.0', digest: 'a'.repeat(64) }
-const workerPin = { targetKind: 'WORKER_PHASE', target: 'PERFORMANCE', name: 'performance-review', version: '0.1.0', digest: 'b'.repeat(64) }
+const worker = { id: 'report', execution: 'EXTERNAL', external: { revision: 1 } }
 const approved = { ...taskPin, publisher: 'Example', description: 'Assess demand.', renderedText: 'never send this' }
 
 test('skill selection is an exact pin, not publisher content, task instructions or authority', () => {
   const task = { ...valid(), code: taskPin.target }
-  const base = m.taskBehaviorPatch({ skillBindings: [workerPin] }, { enabled: true, tasks: [task] })
+  const base = m.taskBehaviorPatch({ workflowAssistance: { profiles: [worker] } }, { enabled: true, tasks: [task] })
   const editor = m.readTasksEditor(base)
   editor.skillBindings = skills.setSkill([], task.code, approved)
   const saved = m.taskBehaviorPatch(base, editor)
-  assert.deepEqual(saved.skillBindings, [workerPin, taskPin])
+  assert.deepEqual(saved.skillBindings, [taskPin])
   assert.deepEqual(saved.managedTasks, base.managedTasks)
   assert.equal(m.tasksIdentity(m.readTasksEditor(saved)), m.tasksIdentity(editor))
   assert.notEqual(m.managedTasksConfigIdentity(base), m.managedTasksConfigIdentity(saved))
-  const updatedWorker = { ...workerPin, version: '0.2.0' }
-  const newer = skills.withSkillBindings(saved, 'WORKER_PHASE', [updatedWorker])
+  const updatedWorker = { ...worker, external: { revision: 2 } }
+  const newer = { ...saved, workflowAssistance: { profiles: [updatedWorker] } }
   assert.equal(m.managedTasksConfigIdentity(saved), m.managedTasksConfigIdentity(newer))
   editor.skillBindings = skills.setSkill(editor.skillBindings, task.code, null)
   const removed = m.taskBehaviorPatch(newer, editor)
-  assert.deepEqual(removed.skillBindings, [updatedWorker])
-  assert.equal('skillBindings' in skills.withSkillBindings(removed, 'WORKER_PHASE', []), false)
+  assert.equal('skillBindings' in removed, false)
+  assert.deepEqual(removed.workflowAssistance.profiles, [updatedWorker])
   assert.equal(m.tasksIdentity(editor), m.tasksIdentity(m.readTasksEditor(base)))
 })
 

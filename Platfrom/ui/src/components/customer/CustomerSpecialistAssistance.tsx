@@ -72,7 +72,7 @@ function SpecialistAssistanceScope({ scope, session, deploymentId }: {
   let value: SpecialistAssistance
   try { value = readSpecialistAssistance(draft.data.behaviorConfig) ?? emptySpecialistAssistance() }
   catch (error) { return <Alert severity="error">{errorText(error)}</Alert> }
-  return <><CustomerWorkflowAssistance draft={draft.data} canEdit={workspace.data.access.canEdit} canAdmin={workspace.data.access.canAdmin} />
+  return <><CustomerWorkflowAssistance draft={draft.data} canEdit={workspace.data.access.canEdit} canAdmin={workspace.data.access.canAdmin === true} />
     <AssistanceForm key={draft.data.id} initialDraft={draft.data} initialValue={value}
       scope={scope} session={session} resourceCustomerId={workspace.data.deployment.binding?.customerId ?? null} canEdit={workspace.data.access.canEdit} /></>
 }

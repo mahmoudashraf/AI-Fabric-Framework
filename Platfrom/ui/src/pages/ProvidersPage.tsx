@@ -134,6 +134,7 @@ type ProviderFormState = Record<RetrievalFormKey, string> & {
   vectorStoragePosture: string
   runtimeProfile: string
   connectorProfile: string
+  connectorPlacement: string
   enableFallback: boolean
   orchestrationLlmProvider: string
   orchestrationModel: string
@@ -284,6 +285,7 @@ const DEFAULT_PROVIDER_FORM_STATE: ProviderFormState = {
   vectorStoragePosture: 'EMBEDDED',
   runtimeProfile: 'runtime-managed',
   connectorProfile: 'connector-hosted',
+  connectorPlacement: 'SEPARATE',
   enableFallback: false,
   orchestrationLlmProvider: '',
   orchestrationModel: '',
@@ -403,6 +405,7 @@ const providerFormKeys: Array<keyof ProviderFormState> = [
   'vectorStoragePosture',
   'runtimeProfile',
   'connectorProfile',
+  'connectorPlacement',
   'enableFallback',
   'orchestrationLlmProvider',
   'orchestrationModel',
@@ -1313,6 +1316,7 @@ function readProviderForm(config: unknown): ProviderFormState {
     vectorStoragePosture,
     runtimeProfile: readString(record, 'runtimeProfile', DEFAULT_PROVIDER_FORM_STATE.runtimeProfile),
     connectorProfile: readString(record, 'connectorProfile', DEFAULT_PROVIDER_FORM_STATE.connectorProfile),
+    connectorPlacement: readString(record, 'connectorPlacement', DEFAULT_PROVIDER_FORM_STATE.connectorPlacement),
     enableFallback: readBoolean(record, 'enableFallback', DEFAULT_PROVIDER_FORM_STATE.enableFallback),
     orchestrationLlmProvider: readString(record, 'orchestrationLlmProvider'),
     orchestrationModel: readString(record, 'orchestrationModel'),
@@ -1484,6 +1488,7 @@ function buildSummaryItems(form: ProviderFormState): SummaryItem[] {
     { label: 'Vector storage posture', value: form.vectorStoragePosture.trim() || 'Not configured' },
     { label: 'Runtime profile', value: form.runtimeProfile.trim() || 'Not configured' },
     { label: 'Connector profile', value: form.connectorProfile.trim() || 'Not configured' },
+    { label: 'Connector placement', value: form.connectorPlacement === 'EMBEDDED' ? 'Embedded' : 'Separate' },
     { label: 'Fallback enabled', value: String(form.enableFallback) },
     { label: 'Extraction recovery', value: form.semanticRecoveryExtractionFailure },
     { label: 'Missing target recovery', value: form.semanticRecoveryMissingTarget },
@@ -1661,6 +1666,7 @@ function buildProviderConfigDraft(baseConfig: unknown, form: ProviderFormState):
       return
     }
     const value = form[key]
+    if (key === 'connectorPlacement' && value === 'SEPARATE' && !(key in nextConfig)) return
     nextConfig[key] = typeof value === 'string' ? value.trim() : value
   })
   nextConfig.decisionRecovery = {
@@ -2755,6 +2761,18 @@ function ProvidersEditor({ selectedDeploymentId, selectedDeploymentSummary, work
                           >
                             <MenuItem value="connector-hosted">connector-hosted</MenuItem>
                             <MenuItem value="connector-passive">connector-passive</MenuItem>
+                          </TextField>
+                        </Grid>
+                        <Grid item xs={12}>
+                          <TextField select fullWidth disabled={!canEdit || saveMutation.isPending}
+                            label="Connector placement" value={formState.connectorPlacement}
+                            onChange={(event) => handleFieldChange('connectorPlacement', event.target.value)}
+                            helperText={formState.connectorPlacement === 'EMBEDDED'
+                              ? 'Shares the Brain process and credentials. Requires a compatible image and a new, approved destination.'
+                              : 'Independent process. Customer-hosted bundles can run the connector on a separate server over private HTTPS.'}
+                          >
+                            <MenuItem value="SEPARATE">Separate container or on-premises host</MenuItem>
+                            <MenuItem value="EMBEDDED">Embedded in this Brain</MenuItem>
                           </TextField>
                         </Grid>
                         </> : null}

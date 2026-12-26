@@ -14,6 +14,7 @@ import type { ConversationControlState } from "@/types";
 export type { AttachedItem } from "./types";
 
 export function Composer({
+  specialistBar,
   attachedItems,
   onRemoveAttachment,
   searchCategory,
@@ -34,6 +35,7 @@ export function Composer({
   onInputFocusChange,
   chatInputRef,
   isLoading,
+  sendDisabled,
   currentPosition,
   currentMode,
   availableModes,
@@ -55,6 +57,7 @@ export function Composer({
   onResumeAi,
   placeholder,
 }: {
+  specialistBar?: React.ReactNode;
   attachedItems: AttachedItem[];
   onRemoveAttachment: (filteredIndex: number) => void;
   searchCategory: string | null;
@@ -75,6 +78,7 @@ export function Composer({
   onInputFocusChange: (focused: boolean) => void;
   chatInputRef: RefObject<HTMLTextAreaElement>;
   isLoading: boolean;
+  sendDisabled?: boolean;
   currentPosition: MaxModePosition;
   currentMode: MaxModeMode;
   availableModes: MaxModeMode[];
@@ -128,6 +132,7 @@ export function Composer({
     >
       <div className="px-3 md:px-6">
         <div className="pointer-events-auto mx-auto max-w-3xl">
+          {specialistBar}
           {handoverEnabled && (
             <ConversationHandoverStatusBar
               state={handoverState}
@@ -182,6 +187,7 @@ export function Composer({
             onInputFocusChange={onInputFocusChange}
             chatInputRef={chatInputRef}
             isLoading={isLoading}
+            sendDisabled={sendDisabled}
             currentPosition={currentPosition}
             currentMode={currentMode}
             availableModes={availableModes}
