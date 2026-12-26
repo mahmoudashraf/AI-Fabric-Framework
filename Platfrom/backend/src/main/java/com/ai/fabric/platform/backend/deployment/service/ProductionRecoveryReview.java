@@ -260,7 +260,10 @@ public class ProductionRecoveryReview {
         var p = match(brain.getId(), source.getId());
         var image = documentImage(brain.getId(),source.getId());
         boolean retry = image!=null && image.retry()!=null;
-        check(p != null && ("ACTIVE".equals(brain.getStatus()) || (retry && "APPLY_FAILED".equals(brain.getStatus())))
+        check(p != null && ("ACTIVE".equals(brain.getStatus()) || (retry && ("APPLY_FAILED".equals(brain.getStatus())
+                || ("VERIFICATION_FAILED".equals(brain.getStatus()) && releases.findTopByDeploymentIdOrderByCreatedAtDesc(brain.getId())
+                    .filter(r -> image.replacement().equals(r.getId()) && to.getId().equals(r.getTargetProfileId())
+                        && "APPLIED_VERIFICATION_FAILED".equals(r.getStatus()) && "ACTIVE".equals(r.getProvisioningStatus())).isPresent()))))
             && brain.getArchivedAt() == null && p.customer().equals(brain.getCustomerId())
             && p.tenant().equals(brain.getTenantId()) && p.version().equals(brain.getActiveVersionId())
             && p.source().equals(source.getTargetProfileId()) && p.source().equals(from.getId())

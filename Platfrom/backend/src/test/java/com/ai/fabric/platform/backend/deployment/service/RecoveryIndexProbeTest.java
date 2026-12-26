@@ -40,6 +40,36 @@ class RecoveryIndexProbeTest {
             .put("anonymous",401).put("singleTenant",true).put("restrictedFilteredRead",true).put("unassignedDenied",true);
     }
 
+    @Test void onlyMatchingPostApplyFailureMayPrepareTheFirstIndex() {
+        release.setStatus("APPLIED_VERIFICATION_FAILED");
+        release.setVerificationStatus("FAILED");
+        release.setProvisioningStatus("ACTIVE");
+        var run=new DeploymentVerificationRunEntity();
+        run.setId("attempt");
+        run.setDeploymentId("brain");
+        run.setDeploymentVersionId("version");
+        run.setReleaseId("replacement");
+        run.setVerificationType("POST_APPLY");
+        run.setStatus("FAILED");
+        run.setCompletedAt(now);
+        var checks=mapper.createArrayNode();
+        checks.addObject().put("name","document_source_connector_ready").put("status","PASSED");
+        checks.addObject().put("name","document_active_sources_ready").put("status","FAILED");
+        checks.addObject().put("name","document_retrieval_evidence_ready").put("status","SKIPPED");
+        run.setChecksJson(checks.toString());
+        assertThat(BrainRebuildService.missingIndexOnly(release,run,mapper)).isTrue();
+        run.setReleaseId("foreign");
+        assertThat(BrainRebuildService.missingIndexOnly(release,run,mapper)).isFalse();
+        run.setReleaseId("replacement");
+        run.setChecksJson(checks.deepCopy().add(checks.get(0)).toString());
+        assertThat(BrainRebuildService.missingIndexOnly(release,run,mapper)).isFalse();
+        checks.addObject().put("name","other").put("status","FAILED");
+        run.setChecksJson(checks.toString());
+        assertThat(BrainRebuildService.missingIndexOnly(release,run,mapper)).isFalse();
+        run.setChecksJson("invalid");
+        assertThat(BrainRebuildService.missingIndexOnly(release,run,mapper)).isFalse();
+    }
+
     @Test void privateIndexDoesNotProbeObsoleteOrigin() throws Exception {
         var http=mock(HttpClient.class);
         var service=new DeploymentProviderConnectivityService(mock(PlatformSecretService.class),mapper,http);

@@ -132,6 +132,51 @@ class SupportSpaceProvisioningServiceTest {
   }
 
   @Test
+  void productionPreparationRequiresVerifiedDeskAndKeepsTheActiveAssignment() {
+    var targets = mock(DeploymentTargetProfileRepository.class);
+    var rebuilds = mock(com.ai.fabric.platform.backend.deployment.service.BrainRebuildService.class);
+    var bindings = mock(com.ai.fabric.platform.backend.desk.DeskBindingRepository.class);
+    service.recovery(rebuilds, bindings, targets);
+    when(settings.binding()).thenReturn(new SupportContracts.RuntimeBinding(
+        "support-owner","support-tenant","support-runtime","production","private-issuer","private-audience"));
+    var current = assignment.consumer();
+    current.setBoundDeploymentId("support-runtime");
+    current.setBoundTargetProfileId("retired");
+    current.setBoundReleaseId("previous");
+    installation.setStatus(com.ai.fabric.platform.backend.aiworkspace.model.AIWorkspaceInstallationStatus.ACTIVE);
+    var old = new DeploymentTargetProfileEntity();
+    old.setActive(false);
+    old.setEnvironmentName("production");
+    when(targets.findById("retired")).thenReturn(Optional.of(old));
+    when(rebuilds.verifiedSupportReplacement("support-runtime","support-owner","support-tenant",
+        "previous","retired","production")).thenReturn("next");
+    release.setId("next");
+    release.setDeploymentVersionId("version");
+    release.setTargetProfileId("production");
+    deployment.setRuntimeBaseUrl(assignment.runtimeBaseUrl());
+    when(assignments.resolveTarget(current,"support-runtime","next")).thenReturn(assignment);
+    var binding = new com.ai.fabric.platform.backend.desk.DeskBindingEntity();
+    binding.setId("support-binding");
+    binding.setCustomerId("support-owner");
+    binding.setTenantId("support-tenant");
+    binding.setReleaseId("previous");
+    binding.setVersionId("version");
+    binding.setStatus("ENABLED");
+    when(bindings.findByDeploymentIdAndTargetProfileId("support-runtime","production"))
+        .thenReturn(Optional.of(binding));
+    assertThatThrownBy(service::prepare).isInstanceOf(RuntimeException.class);
+    binding.setReleaseId("next");
+    deployment.setRuntimeBaseUrl("https://unreviewed.example.test");
+    assertThatThrownBy(service::prepare).isInstanceOf(RuntimeException.class);
+    verifyNoInteractions(desk);
+    deployment.setRuntimeBaseUrl(assignment.runtimeBaseUrl());
+    assertThat(service.prepare()).isSameAs(space);
+    verify(assignments,never()).resolveCurrent(current);
+    assertThat(current.getBoundReleaseId()).isEqualTo("previous");
+    assertThat(current.getBoundTargetProfileId()).isEqualTo("retired");
+  }
+
+  @Test
   void preparesOnlyThePinnedReplacementWhenTheOldTargetIsRetired() {
     var transfer = mock(ReviewedStagingTransfer.class);
     var targets = mock(DeploymentTargetProfileRepository.class);

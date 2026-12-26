@@ -1,6 +1,9 @@
 package com.ai.fabric.platform.backend.support;
 
 import com.ai.fabric.platform.backend.aiworkspace.model.AIWorkspaceConnectionMode;
+import com.ai.fabric.platform.backend.aiworkspace.model.AIWorkspaceInstallationStatus;
+import com.ai.fabric.platform.backend.deployment.service.BrainRebuildService;
+import com.ai.fabric.platform.backend.desk.DeskBindingRepository;
 import com.ai.fabric.platform.backend.aiworkspace.repository.AIWorkspaceInstallationRepository;
 import com.ai.fabric.platform.backend.aiworkspace.service.AIWorkspaceAssignmentService;
 import com.ai.fabric.platform.backend.aiworkspace.entity.AIWorkspaceInstallationEntity;
@@ -31,6 +34,16 @@ public class SupportSpaceProvisioningService implements AIWorkspaceSupportReadin
     private final ObjectMapper mapper;
     private ReviewedStagingTransfer transfer;
     private DeploymentTargetProfileRepository targets;
+    private BrainRebuildService rebuilds;
+    private DeskBindingRepository deskBindings;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    void recovery(@org.springframework.context.annotation.Lazy BrainRebuildService rebuilds,
+                  DeskBindingRepository deskBindings, DeploymentTargetProfileRepository targets) {
+        this.rebuilds = rebuilds;
+        this.deskBindings = deskBindings;
+        this.targets = targets;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void reviewedTransfer(ReviewedStagingTransfer transfer, DeploymentTargetProfileRepository targets) {
@@ -54,7 +67,18 @@ public class SupportSpaceProvisioningService implements AIWorkspaceSupportReadin
         // An active app cannot move until its next Desk space exists. Only prepare
         // the reviewed destination; this does not change the consumer assignment.
         String replacement = null;
-        if (transfer != null && !b.targetProfileId().equals(consumer.getBoundTargetProfileId())) {
+        boolean recovery = false;
+        if (!b.targetProfileId().equals(consumer.getBoundTargetProfileId()) && consumer.getBoundTargetProfileId()!=null
+                && targets!=null && targets.findById(consumer.getBoundTargetProfileId())
+                    .filter(t -> !t.isActive() && "production".equals(t.getEnvironmentName())).isPresent()) {
+            if (rebuilds==null || !supports(installation) || installation.getStatus()!=AIWorkspaceInstallationStatus.ACTIVE
+                || !b.deploymentId().equals(consumer.getBoundDeploymentId()) || !b.customerId().equals(consumer.getCustomerId())
+                || consumer.getBoundReleaseId()==null) throw SupportPolicy.unavailable();
+            replacement = rebuilds.verifiedSupportReplacement(b.deploymentId(),b.customerId(),b.tenantId(),
+                consumer.getBoundReleaseId(),consumer.getBoundTargetProfileId(),b.targetProfileId());
+            if (replacement==null) throw SupportPolicy.unavailable();
+            recovery = true;
+        } else if (transfer != null && !b.targetProfileId().equals(consumer.getBoundTargetProfileId())) {
             if (!supports(installation) || !b.deploymentId().equals(consumer.getBoundDeploymentId())
                 || !b.customerId().equals(consumer.getCustomerId()) || consumer.getBoundTargetProfileId() == null
                 || targets.findById(consumer.getBoundTargetProfileId())
@@ -67,8 +91,19 @@ public class SupportSpaceProvisioningService implements AIWorkspaceSupportReadin
         }
         var assignment = replacement == null ? assignments.resolveCurrent(consumer)
             : assignments.resolveTarget(consumer, b.deploymentId(), replacement);
-        if (replacement != null && (!replacement.equals(assignment.release().getId())
-            || !ReviewedStagingTransfer.SUPPORT_TLS.equals(assignment.runtimeBaseUrl()))) throw SupportPolicy.unavailable();
+        if (replacement != null && !replacement.equals(assignment.release().getId())) throw SupportPolicy.unavailable();
+        if (recovery) {
+            var expected = assignment.release();
+            deskBindings.findByDeploymentIdAndTargetProfileId(b.deploymentId(),b.targetProfileId())
+                .filter(row -> settings.deskBindingId().equals(row.getId()) && "ENABLED".equals(row.getStatus())
+                    && b.customerId().equals(row.getCustomerId()) && b.tenantId().equals(row.getTenantId())
+                    && expected.getId().equals(row.getReleaseId()) && expected.getDeploymentVersionId().equals(row.getVersionId()))
+                .orElseThrow(SupportPolicy::unavailable);
+            if (!assignment.runtimeBaseUrl().startsWith("https://")
+                    || !assignment.runtimeBaseUrl().equals(assignment.deployment().getRuntimeBaseUrl()))
+                throw SupportPolicy.unavailable();
+        } else if (replacement != null && !ReviewedStagingTransfer.SUPPORT_TLS.equals(assignment.runtimeBaseUrl()))
+            throw SupportPolicy.unavailable();
         if (!b.deploymentId().equals(assignment.deployment().getId()) || !b.targetProfileId().equals(assignment.release().getTargetProfileId()))
             throw SupportPolicy.unavailable();
         String deskOrigin = assignment.runtimeBaseUrl();
@@ -77,6 +112,7 @@ public class SupportSpaceProvisioningService implements AIWorkspaceSupportReadin
             deskOrigin = transfer.ticketOrigin(assignment.deployment(), target, assignment.version().getId(),
                 assignment.deployment().getRuntimeBaseUrl());
         }
+        if (recovery && !assignment.runtimeBaseUrl().equals(deskOrigin)) throw SupportPolicy.unavailable();
         assertions.prepare();
         var path = "/api/desk/admin/v1/bindings/" + settings.deskBindingId() + "/support-space";
         var connection = tickets.connection();

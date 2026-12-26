@@ -37,7 +37,7 @@ jobs:
       - name: Run release, concurrency and rollback checks on H2 and PostgreSQL
         run: |
           docker info --format '{{.ServerVersion}}'
-          mvn -B -ntp -f Platfrom/backend/pom.xml -Dtest=FleetCoordinatorTest,FleetCoordinatorPostgresTest,ProductionRecoveryReviewTest,CoolifyApiClientTest,BrainRebuildServiceTest,DocumentRetryTest,RecoveryPublicationTest,ReviewedRecoveryReaderTest,CoolifyDeploymentProviderTest,DeploymentRuntimeAuthorityServiceTest,RecoveryIndexProbeTest,DeploymentProviderConnectivityServiceTest,DeploymentReleaseVerificationServiceTest test
+          mvn -B -ntp -f Platfrom/backend/pom.xml -Dtest=FleetCoordinatorTest,FleetCoordinatorPostgresTest,ProductionRecoveryReviewTest,CoolifyApiClientTest,BrainRebuildServiceTest,DocumentRetryTest,RecoveryPublicationTest,ReviewedRecoveryReaderTest,CoolifyDeploymentProviderTest,DeploymentRuntimeAuthorityServiceTest,RecoveryIndexProbeTest,DeploymentProviderConnectivityServiceTest,DeploymentReleaseVerificationServiceTest,SupportSpaceProvisioningServiceTest,DocumentStorageSelectionServiceTest,DeskBindingReconciliationServiceTest test
       - name: Require the same passing cases on both engines
         working-directory: Platfrom/backend/target/surefire-reports
         run: |

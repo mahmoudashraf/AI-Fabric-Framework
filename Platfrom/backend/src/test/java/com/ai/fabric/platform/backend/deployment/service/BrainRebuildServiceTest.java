@@ -47,6 +47,26 @@ class BrainRebuildServiceTest {
     private final BrainRecoveryDocuments.Library library=new BrainRecoveryDocuments.Library("connection","docs/",
         List.of(new BrainRecoveryDocuments.Document("doc","policy.txt","dataset",false,"digest")));
 
+    @Test void handoverRequiresExactActiveDocumentsIncludingPublicationScope() {
+        var selections=mock(com.ai.fabric.platform.backend.documentstorage.repository.DocumentStorageSelectionRepository.class);
+        var checker=new BrainRecoveryDocuments(null,selections,null,null,null,null,new ObjectMapper());
+        var row=new com.ai.fabric.platform.backend.documentstorage.entity.DocumentStorageSelectionEntity();
+        row.setUploadId("doc");
+        row.setDatasetId("dataset");
+        row.setSourceId("source");
+        row.setStatus("INDEXING");
+        when(selections.findByDeploymentIdAndTargetProfileIdAndReleaseIdOrderByUploadIdAsc("brain","from","rel"))
+            .thenReturn(List.of(row));
+        assertThatThrownBy(()->checker.requireIndexed("brain",source,library)).isInstanceOf(ResponseStatusException.class);
+        row.setStatus("ACTIVE");
+        checker.requireIndexed("brain",source,library);
+        row.setPublicApproved(true);
+        assertThatThrownBy(()->checker.requireIndexed("brain",source,library)).isInstanceOf(ResponseStatusException.class);
+        row.setPublicApproved(false);
+        row.setDatasetId("other");
+        assertThatThrownBy(()->checker.requireIndexed("brain",source,library)).isInstanceOf(ResponseStatusException.class);
+    }
+
     private DeploymentReleaseEntity release(String id,String target) {
         var r=new DeploymentReleaseEntity();
         r.setId(id); r.setTargetProfileId(target); r.setDeploymentId("brain"); r.setDeploymentVersionId("v18");

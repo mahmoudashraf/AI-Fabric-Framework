@@ -59,6 +59,9 @@ public class BrainRebuildService {
     @Autowired(required = false)
     private ReviewedRecoveryReader reviewedReader;
 
+    @Autowired
+    private DeploymentVerificationRunRepository verificationRuns;
+
     public ProductionRecoveryReview.Result inspectProduction(String id, String sourceId) {
         if (production == null) throw new ResponseStatusException(org.springframework.http.HttpStatus.NOT_FOUND);
         return production.inspect(id, sourceId);
@@ -170,6 +173,22 @@ public class BrainRebuildService {
         });
     }
 
+    /** Resolve an already verified, indexed replacement for private Support preparation.
+     * The active consumer stays on its original assignment until normal rebind validation. */
+    public String verifiedSupportReplacement(String id, String customer, String tenant, String sourceId,
+                                             String origin, String destination) {
+        check(productionPlacement(id,sourceId),"No active recovery review.");
+        var ctx=context(id,sourceId);
+        check(retry(ctx)!=null && customer.equals(ctx.brain().getCustomerId()) && tenant.equals(ctx.brain().getTenantId())
+            && origin.equals(ctx.source().getTargetProfileId()) && destination.equals(ctx.to().getId())
+            && targets.findById(origin).filter(t -> !t.isActive()).isPresent(),"Recovery targets changed.");
+        var replacement=current(ctx);
+        check(replacement!=null && verified(replacement),"Verify the replacement first.");
+        documents.requireUnmodified(id,replacement);
+        documents.requireIndexed(id,replacement,ctx.library());
+        return replacement.getId();
+    }
+
     // This is an explicit POST. Re-entry reconciles the existing per-document command IDs.
     public Job advance(String id, String sourceId, String operationId) {
         var ctx = context(id,sourceId);
@@ -181,6 +200,12 @@ public class BrainRebuildService {
         documents.requireUnmodified(id,current);
         documents.checkBinding(ctx.brain(),ctx.version(),ctx.to().getId(),ctx.library());
         int count = documents.restore(id,current,ctx.library(),ctx.key());
+        if (count==ctx.library().documents().size() && !verified(current)) {
+            documents.requireIndexed(id,current,ctx.library());
+            var result=deployments.rerunVerification(id,current.getId());
+            check(current.getId().equals(result.releaseId()) && "PASSED".equals(result.status()),
+                "Documents were restored. Review the release verification result.");
+        }
         return new Job(operationId,current.getId(),count == ctx.library().documents().size() ? "indexed" : "indexing",count);
     }
 
@@ -335,7 +360,12 @@ public class BrainRebuildService {
         } catch (com.fasterxml.jackson.core.JsonProcessingException invalid) { throw blocked(); }
     }
 
-    private static Job status(Context ctx, DeploymentReleaseEntity release) {
+    private Job status(Context ctx, DeploymentReleaseEntity release) {
+        if (retry(ctx)!=null && !ctx.library().documents().isEmpty() && "APPLIED_VERIFICATION_FAILED".equals(release.getStatus())
+            && StringUtils.hasText(release.getVerificationRunId())) {
+            var run=verificationRuns.findById(release.getVerificationRunId()).orElseThrow(BrainRebuildService::blocked);
+            if (missingIndexOnly(release,run,mapper)) return new Job(ctx.key(),release.getId(),"indexing",0);
+        }
         var phase = verified(release) ? (ctx.library().documents().isEmpty() ? "applied" : "indexing")
             : switch (release.getStatus()) {
                 case "APPLY_REQUESTED", "PRE_APPLY_VERIFYING", "PROVISIONING", "APPLYING", "APPLIED", "VERIFYING" ->
@@ -348,6 +378,34 @@ public class BrainRebuildService {
     static boolean verified(DeploymentReleaseEntity release) {
         return "APPLIED_VERIFIED".equals(release.getStatus()) && "ACTIVE".equals(release.getProvisioningStatus())
             && "PASSED".equals(release.getVerificationStatus()) && StringUtils.hasText(release.getVerificationRunId());
+    }
+
+    // A fresh document store cannot pass active-source verification until its first approved index.
+    // This permits only restoration, never release verification, traffic or a new Apply.
+    static boolean missingIndexOnly(DeploymentReleaseEntity release, DeploymentVerificationRunEntity run, ObjectMapper mapper) {
+        if (!"APPLIED_VERIFICATION_FAILED".equals(release.getStatus()) || !"ACTIVE".equals(release.getProvisioningStatus())
+            || !"FAILED".equals(release.getVerificationStatus()) || !"FAILED".equals(run.getStatus())
+            || !"POST_APPLY".equals(run.getVerificationType()) || run.getCompletedAt()==null
+            || !Objects.equals(release.getVerificationRunId(),run.getId()) || !release.getId().equals(run.getReleaseId())
+            || !release.getDeploymentId().equals(run.getDeploymentId())
+            || !release.getDeploymentVersionId().equals(run.getDeploymentVersionId())) return false;
+        try {
+            var checks=mapper.readTree(run.getChecksJson());
+            if (!checks.isArray()) return false;
+            var observed=new java.util.HashMap<String,String>();
+            for (var check:checks) {
+                String name=check.path("name").asText("");
+                String status=check.path("status").asText("");
+                if (name.isBlank() || observed.put(name,status)!=null) return false;
+                if (!"document_active_sources_ready".equals(name) && !"PASSED".equals(status) && !"SKIPPED".equals(status))
+                    return false;
+            }
+            return "PASSED".equals(observed.get("document_source_connector_ready"))
+                && "FAILED".equals(observed.get("document_active_sources_ready"))
+                && "SKIPPED".equals(observed.get("document_retrieval_evidence_ready"));
+        } catch (java.io.IOException | IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     private static ResponseStatusException blocked() {

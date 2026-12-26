@@ -112,6 +112,19 @@ class BrainRecoveryDocuments {
             && sha256(connection.getRootPrefix()+library.folder()).equals(metadata.path("allowedPrefixDigest").asText()));
     }
 
+    void requireIndexed(String id, DeploymentReleaseEntity release, Library library) {
+        var rows = selections.findByDeploymentIdAndTargetProfileIdAndReleaseIdOrderByUploadIdAsc(
+            id,release.getTargetProfileId(),release.getId());
+        check(!library.documents().isEmpty() && rows.size()==library.documents().size()
+            && rows.stream().map(row->row.getSourceId()).distinct().count()==rows.size());
+        for (var doc : library.documents()) {
+            check(rows.stream().anyMatch(row -> doc.id().equals(row.getUploadId())
+                && doc.dataset().equals(row.getDatasetId()) && doc.publicApproved()==row.isPublicApproved()
+                && "ACTIVE".equals(row.getStatus()) && row.getLastError()==null
+                && org.springframework.util.StringUtils.hasText(row.getSourceId())));
+        }
+    }
+
     int restore(String id, DeploymentReleaseEntity release, Library library, String key) {
         int active = 0;
         for (var doc : library.documents()) {
