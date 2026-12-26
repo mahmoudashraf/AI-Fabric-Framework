@@ -17,7 +17,7 @@ public class FleetCoordinator {
     public record Selection(String deploymentId,String targetId,String releaseId) {}
     public record Plan(String operationKey,Signed release,List<Selection> targets) {}
     public record Command(String operationKey,long revision,String scopeHash,Signed observation) {}
-    public enum Op { APPROVE, START, PAUSE, RESUME, CANCEL, DRAIN, RELEASE, APPLY, REINDEX, VERIFY, FAIL, ROLLBACK }
+    public enum Op { APPROVE, START, PAUSE, RESUME, CANCEL, DRAIN, RELEASE, APPLY, RECHECK, REINDEX, VERIFY, FAIL, ROLLBACK }
     private final FleetLedger ledger;
     private final FleetInspection inspection;
     private final FleetReleaseTrust trust;
@@ -88,7 +88,7 @@ public class FleetCoordinator {
         if (!control) inspection.checkRelease(report.manifest());
         var current = report.items().stream().filter(i -> !"VERIFIED".equals(i.state())).findFirst()
             .orElseThrow(() -> denied("FLEET_ALREADY_COMPLETE"));
-        boolean action = Set.of(Op.DRAIN,Op.APPLY,Op.REINDEX,Op.VERIFY,Op.ROLLBACK,Op.RELEASE,Op.FAIL).contains(op);
+        boolean action = Set.of(Op.DRAIN,Op.APPLY,Op.RECHECK,Op.REINDEX,Op.VERIFY,Op.ROLLBACK,Op.RELEASE,Op.FAIL).contains(op);
         require(action ? current.id().equals(itemId) : itemId==null,"FLEET_CANARY_ORDER");
         require(!Set.of("CANCELLED","VERIFIED","ROLLED_BACK").contains(run.state()),"FLEET_CLOSED");
         boolean pending = current.newRelease()!=null;
@@ -154,6 +154,20 @@ public class FleetCoordinator {
                                 current.targetId(),artifact,request.operationKey());
                         ledger.claim(current,desired.getId(),release.id(),false);
                         state="APPLYING";
+                    }
+                    case RECHECK -> {
+                        require(pending && current.rollbackRelease()==null && "VERIFYING".equals(run.state())
+                            && "VERIFYING".equals(current.state()) && "INDEX_CHECK_REQUIRED".equals(current.reason()),
+                            "FLEET_RECHECK_NOT_REQUESTED");
+                        var latest=inspection.latest(current.deploymentId(),current.targetId());
+                        require(current.newRelease().equals(latest.getId()),"FLEET_RELEASE_DRIFT");
+                        var approval=ledger.handover(current.deploymentId(),current.targetId(),latest.getDeploymentVersionId(),
+                            latest.getSourceArtifactId(),null,latest.getId(),false);
+                        require(approval.item().id().equals(itemId),"FLEET_CLAIM_DRIFT");
+                        proof=proof(report,current,request,"INDEX_RECHECK",latest.getId(),report.manifest().runtime().index());
+                        inspection.recheck(approval,latest,ledger.applyKey(itemId,actor));
+                        state="APPLYING";
+                        ledger.state(itemId,state,null);
                     }
                     case REINDEX -> {
                         boolean restore = current.rollbackRelease()!=null;
@@ -260,6 +274,11 @@ public class FleetCoordinator {
             ledger.state(i.id(),rollback?"ROLLING_BACK":"VERIFYING","AWAITING_RELEASE");
             return new Outcome("VERIFYING",null);
         }
+        if (!unchanged && !rollback && !"FAILED".equals(i.state()) && "PRE_APPLY_BLOCKED".equals(r.getStatus())
+                && inspection.needsDocumentProof(i.deploymentId(),i.targetId()) && inspection.canRecheck(r)) {
+            ledger.state(i.id(),"VERIFYING","INDEX_CHECK_REQUIRED");
+            return new Outcome("VERIFYING",null);
+        }
         if (!unchanged && !"FAILED".equals(i.state()) && !"DOCUMENTS_INDEXED".equals(i.reason())
                 && inspection.needsDocumentProof(i.deploymentId(),i.targetId())
                 && (BrainRebuildService.verified(r) || inspection.missingIndexOnly(r))) {
@@ -291,14 +310,14 @@ public class FleetCoordinator {
             case "FAILED" -> checks.addAll(List.of("journeyFailure","isolated","idle"));
             case "REOPENED" -> checks.addAll(List.of("originalWriter","clients","readback","isolation"));
             case "PREPARE" -> checks.addAll(List.of("registry","backup","restore","compatibility","clients","owner"));
-            case "DRAINED","ROLLBACK" -> checks.addAll(List.of("drained","idle","exclusive","backup","clients","compatibleSchema"));
+            case "DRAINED","ROLLBACK","INDEX_RECHECK" -> checks.addAll(List.of("drained","idle","exclusive","backup","clients","compatibleSchema"));
             default -> checks.addAll(List.of("permissions","isolation","readback","journey","clients","savedResult"));
         }
         if ("MANAGED_ASSISTANT".equals(item.mode())) checks.addAll(List.of("workflow","mount","budget"));
         if (inspection.needsDocumentProof(item.deploymentId(),item.targetId())) {
             switch (phase) {
                 case "PREPARE" -> checks.addAll(List.of("documentSelection","rollbackSelection","indexBackup"));
-                case "DRAINED","ROLLBACK" -> checks.addAll(List.of("documentSelection","privateIndex","emptyIndex"));
+                case "DRAINED","ROLLBACK","INDEX_RECHECK" -> checks.addAll(List.of("documentSelection","privateIndex","emptyIndex"));
                 case "REINDEX" -> checks.addAll(List.of("documentSelection","privateIndex","isolated","readOnlyReader"));
                 case "VERIFIED","RESTORED" -> checks.addAll(List.of("documentSelection","privateIndex","reindexed"));
             }

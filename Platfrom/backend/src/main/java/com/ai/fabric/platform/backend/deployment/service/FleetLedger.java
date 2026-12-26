@@ -179,6 +179,13 @@ public class FleetLedger {
         return new Handover(i,m,rollback);
     }
 
+    String applyKey(String item,String actor) {
+        var keys=db.queryForList("select operation_key from platform_fleet_evidence where item_id=? and phase='APPLY' and actor=?",
+            String.class,item,actor);
+        require(keys.size()==1,"FLEET_APPLY_RECEIPT_MISSING");
+        return keys.getFirst();
+    }
+
     void event(String run,long revision,String item,String key,String cmdHash,String actor,String phase,String state,
                String evidence,Proof proof,long started) {
         if ("APPROVE".equals(phase))

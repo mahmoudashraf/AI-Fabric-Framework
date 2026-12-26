@@ -61,6 +61,40 @@ class FleetInspection {
             .filter(v -> BrainRebuildService.missingIndexOnly(release,v,mapper)).isPresent();
     }
 
+    boolean canRecheck(DeploymentReleaseEntity release) {
+        if (release.getVerificationRunId()==null || release.getProviderResourceHandleId()!=null
+                || !handles.findByReleaseIdOrderByUpdatedAtDesc(release.getId()).isEmpty()) return false;
+        var run=verificationRuns.findById(release.getVerificationRunId()).orElse(null);
+        if (run==null) return false;
+        try {
+            RecoveryIndexProbe.requireBlocked(release,run,read(mapper,run.getChecksJson()));
+            var details=read(mapper,release.getProvisioningDetailsJson());
+            return details.isObject() && !details.has("indexRecheck") && !details.has("postProvisionResume");
+        } catch (IllegalStateException otherFailure) {
+            return false;
+        }
+    }
+
+    void recheck(FleetLedger.Handover approval,DeploymentReleaseEntity release,String key) {
+        var item=approval.item();
+        var review=publisher.fleetDocuments(item.deploymentId(),item.targetId());
+        require(!approval.rollback() && review!=null && review.forwardRelease().equals(release.getId())
+            && item.newRelease().equals(release.getId()) && item.deploymentId().equals(release.getDeploymentId())
+            && item.targetId().equals(release.getTargetProfileId()) && canRecheck(release),"FLEET_RECHECK_NOT_REQUESTED");
+        var brain=deployments.findById(item.deploymentId()).orElseThrow(() -> denied("FLEET_UNKNOWN_DEPLOYMENT"));
+        access.requireDeploymentAdminAccess(brain);
+        var version=versions.findById(item.desiredVersion()).orElseThrow(() -> denied("FLEET_VERSION_MISSING"));
+        require(item.sourceVersion().equals(brain.getActiveVersionId()) && "ACTIVE".equals(brain.getStatus())
+            && version.getId().equals(release.getDeploymentVersionId()) && "PUBLISHED".equals(version.getStatus())
+            && brain.getId().equals(version.getDeploymentId()),"FLEET_VERSION_DRIFT");
+        var profile=targets.requireActiveProfile(item.targetId());
+        DeploymentEnvironmentPolicyGuard.requireAllowed(brain,profile);
+        publisher.requireRecoveredCandidate(brain,profile,item.sourceRelease(),approval.manifest());
+        publisher.requireDocumentHandover(approval,version,release);
+        documents.checkBinding(brain,version,item.targetId(),approved(brain,review));
+        publisher.recheckFleetIndex(brain,version,profile,release,key,approval);
+    }
+
     String reindex(FleetLedger.Handover approval,DeploymentReleaseEntity release) {
         var item=approval.item();
         var review=publisher.fleetDocuments(item.deploymentId(),item.targetId());

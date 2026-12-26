@@ -90,6 +90,7 @@ class RecoveryIndexProbeTest {
         fleet.put("phase","FLEET_PRE_APPLY").put("predecessor","old").put("runtimeImage","image")
             .put("inventory","inventory").put("empty",true).put("checkedAt",999);
         release.setCreatedAt(now);
+        release.setVerificationRunId(null);
         assertThat(RecoveryIndexProbe.verifyFleet(mapper,brain,release,image,fleet,now).status()).isEqualTo("READY");
         rejected(fleet);
         fleet.fieldNames().forEachRemaining(key -> {
@@ -104,6 +105,22 @@ class RecoveryIndexProbeTest {
             assertThatThrownBy(() -> RecoveryIndexProbe.verifyFleet(mapper,brain,release,image,invalid,now))
                 .isInstanceOf(IllegalStateException.class);
         }
+        var retry=fleet.deepCopy().put("phase","FLEET_RECHECK").put("checkedAt",now.getEpochSecond()).put("blockedRun","attempt");
+        assertThatThrownBy(() -> RecoveryIndexProbe.verifyFleet(mapper,brain,release,image,retry,now))
+            .isInstanceOf(IllegalStateException.class);
+        release.setVerificationRunId("attempt");
+        release.setStatus("PRE_APPLY_BLOCKED");
+        assertThat(RecoveryIndexProbe.verifyFleet(mapper,brain,release,image,retry,now).status()).isEqualTo("READY");
+        release.setStatus("PRE_APPLY_VERIFYING");
+        assertThat(RecoveryIndexProbe.verifyFleet(mapper,brain,release,image,retry,now).status()).isEqualTo("READY");
+        for (var invalid : List.of(fleet,retry.deepCopy().put("blockedRun","other"),retry.deepCopy().put("empty",false),
+                retry.deepCopy().put("checkedAt",999),retry.deepCopy().put("phase","FLEET_PRE_APPLY"))) {
+            assertThatThrownBy(() -> RecoveryIndexProbe.verifyFleet(mapper,brain,release,image,invalid,now))
+                .isInstanceOf(IllegalStateException.class);
+        }
+        release.setStatus("PROVISIONING");
+        assertThatThrownBy(() -> RecoveryIndexProbe.verifyFleet(mapper,brain,release,image,retry,now))
+            .isInstanceOf(IllegalStateException.class);
     }
 
     @Test void everyBoundaryIsRequired() {

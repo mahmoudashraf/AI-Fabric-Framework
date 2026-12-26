@@ -2068,7 +2068,7 @@ public class DeploymentService {
                 || !sourceArtifactId.equals(publication.artifact()) || !ManagedDeploymentProfileCatalog.VECTOR_STRATEGY_WEAVIATE
                     .equals(ManagedDeploymentProfileCatalog.resolveVectorStrategy(reviewedProviderConfig)))
                 throw new ResponseStatusException(CONFLICT,"The private index review has changed.");
-            return requeueIndexPreflight(deployment,version,targetProfile,publication,operationKey);
+            return requeueIndexPreflight(deployment,version,targetProfile,publication,operationKey,null);
         }
         if (publication != null && releaseRepository.existsById(publication.replacement())) {
             throw new ResponseStatusException(CONFLICT, "The reserved recovery release already exists.");
@@ -2164,10 +2164,20 @@ public class DeploymentService {
         return toReleaseSummary(release);
     }
 
+    void recheckFleetIndex(DeploymentEntity deployment, DeploymentVersionEntity version,
+            DeploymentTargetProfileEntity target, DeploymentReleaseEntity release, String operationKey,
+            FleetLedger.Handover approval) {
+        var image=productionRecovery.fleetPublication(release);
+        FleetReleaseTrust.require(image!=null && !approval.rollback() && release.getId().equals(image.replacement()),
+            "FLEET_DOCUMENT_REVIEW_MISSING");
+        requeueIndexPreflight(deployment,version,target,image,operationKey,approval);
+    }
+
     // Re-enter the normal queue only before any provider effects. Preserve the original
     // operation, frozen authority, failed verification and authorization instead of issuing new ones.
     private DeploymentReleaseSummary requeueIndexPreflight(DeploymentEntity deployment, DeploymentVersionEntity version,
-            DeploymentTargetProfileEntity target, ProductionRecoveryReview.DocumentImage image, String operationKey) {
+            DeploymentTargetProfileEntity target, ProductionRecoveryReview.DocumentImage image, String operationKey,
+            FleetLedger.Handover approval) {
         var release = releaseRepository.findByIdForUpdate(image.replacement()).orElseThrow();
         var latest = releaseRepository.findTopByDeploymentIdOrderByCreatedAtDesc(deployment.getId()).orElseThrow();
         if (!latest.getId().equals(release.getId()) || release.getVerificationRunId()==null
@@ -2175,14 +2185,15 @@ public class DeploymentService {
             throw new ResponseStatusException(CONFLICT,"Review the current recovery before retrying.");
         var run = verificationRunRepository.findById(release.getVerificationRunId()).orElseThrow();
         RecoveryIndexProbe.requireBlocked(release,run,readJson(run.getChecksJson()));
-        productionRecovery.requireDispatch(deployment,version,release,target);
+        if (approval==null) productionRecovery.requireDispatch(deployment,version,release,target);
+        else requireDocumentHandover(approval,version,release);
         productionRecovery.requirePublication(release,deploymentSourceArtifactService.require(image.artifact()));
         var auth = deploymentOperations.require(deployment,version,release);
         if (!operationKey.equals(auth.operationKey()) || !PlatformSecurityContext.actorIdOrSystem().equals(auth.actorId()))
             throw new ResponseStatusException(CONFLICT,"Recovery authorization changed.");
         runtimeAuthorityService.requireReleaseUnchangedForProvisioning(deployment,version,release);
         documentBindingResolver.requireUnchanged(deployment,version,release);
-        var proof = RecoveryIndexProbe.read(objectMapper,deployment,release,image);
+        var proof = RecoveryIndexProbe.read(objectMapper,deployment,release,image,approval!=null);
         var details = (ObjectNode)readJson(release.getProvisioningDetailsJson());
         if (details.has("indexRecheck") || details.has("postProvisionResume"))
             throw new ResponseStatusException(CONFLICT,"Review the previous index recheck.");

@@ -72,12 +72,23 @@ final class RecoveryIndexProbe {
 
     static DeploymentProviderConnectivityProbeSummary verifyFleet(ObjectMapper mapper, DeploymentEntity brain,
             DeploymentReleaseEntity release, ProductionRecoveryReview.DocumentImage image, JsonNode receipt, Instant now) {
-        // The operator can check the drained index before Apply because the operation ID is reserved.
-        require("FLEET_PRE_APPLY".equals(receipt.path("phase").textValue()) && !receipt.has("blockedRun")
-            && image.release().equals(receipt.path("predecessor").textValue())
+        require(release.getCreatedAt()!=null);
+        var time=receipt.path("checkedAt").asLong();
+        if (release.getVerificationRunId()==null) {
+            // The initial receipt precedes Apply; the release ID is already reserved.
+            require("FLEET_PRE_APPLY".equals(receipt.path("phase").textValue()) && !receipt.has("blockedRun")
+                && time<=release.getCreatedAt().getEpochSecond());
+        } else {
+            require("FLEET_RECHECK".equals(receipt.path("phase").textValue())
+                && release.getVerificationRunId().equals(receipt.path("blockedRun").textValue())
+                && time>=release.getCreatedAt().getEpochSecond()
+                && ("PRE_APPLY_BLOCKED".equals(release.getStatus()) || "PRE_APPLY_VERIFYING".equals(release.getStatus())));
+            if ("PRE_APPLY_BLOCKED".equals(release.getStatus()))
+                require(release.getUpdatedAt()!=null && time>=release.getUpdatedAt().getEpochSecond());
+        }
+        require(image.release().equals(receipt.path("predecessor").textValue())
             && image.digest().equals(receipt.path("runtimeImage").textValue())
             && image.inventory().equals(receipt.path("inventory").textValue())
-            && release.getCreatedAt()!=null && receipt.path("checkedAt").asLong()<=release.getCreatedAt().getEpochSecond()
             && receipt.path("empty").isBoolean() && receipt.path("empty").booleanValue());
         return verifyScope(mapper,brain,release,image,receipt,now);
     }

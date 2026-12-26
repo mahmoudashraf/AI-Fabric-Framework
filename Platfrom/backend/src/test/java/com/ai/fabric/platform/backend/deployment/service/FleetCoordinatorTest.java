@@ -128,7 +128,7 @@ class FleetCoordinatorTest {
     }
 
     private Report step(Report r,Op op,Signed signed) {
-        String item=Set.of(Op.DRAIN,Op.RELEASE,Op.APPLY,Op.REINDEX,Op.VERIFY,Op.FAIL,Op.ROLLBACK).contains(op)?r.items().getFirst().id():null;
+        String item=Set.of(Op.DRAIN,Op.RELEASE,Op.APPLY,Op.RECHECK,Op.REINDEX,Op.VERIFY,Op.FAIL,Op.ROLLBACK).contains(op)?r.items().getFirst().id():null;
         return service.move(r.run().id(),item,op,command(r,signed));
     }
 
@@ -217,9 +217,22 @@ class FleetCoordinatorTest {
         var sent=step(drain,Op.APPLY,documentProof(run,"DRAINED","old"));
         assertThatThrownBy(() -> step(sent,Op.REINDEX,documentProof(sent,"REINDEX","new")))
             .hasMessageContaining("NOT_REQUESTED");
+        rel.setStatus("PRE_APPLY_BLOCKED");rel.setVerificationStatus("FAILED");
+        when(inspection.canRecheck(rel)).thenReturn(true);
+        var blocked=step(sent,Op.VERIFY,null);
+        assertThat(blocked.items().getFirst().reason()).isEqualTo("INDEX_CHECK_REQUIRED");
+        assertThatThrownBy(() -> step(blocked,Op.RECHECK,documentProof(blocked,"DRAINED","old")))
+            .hasMessageContaining("FRESH_PROOF");
+        var retry=command(blocked,documentProof(blocked,"INDEX_RECHECK","new"));
+        var id=blocked.items().getFirst().id();
+        var queued=service.move(blocked.run().id(),id,Op.RECHECK,retry);
+        assertThat(service.move(blocked.run().id(),id,Op.RECHECK,retry)).isEqualTo(queued);
+        verify(inspection,times(1)).recheck(any(),eq(rel),anyString());
+        verify(deployments,times(1)).applyRecoveredFleetVersion(any(),anyString(),anyString());
+        assertThat(jdbc.queryForObject("select count(*) from platform_fleet_claim",Integer.class)).isEqualTo(1);
         rel.setStatus("APPLIED_VERIFICATION_FAILED");rel.setVerificationStatus("FAILED");
         when(inspection.missingIndexOnly(rel)).thenReturn(true);
-        var waiting=step(sent,Op.VERIFY,null);
+        var waiting=step(queued,Op.VERIFY,null);
         assertThat(waiting.items().getFirst().reason()).isEqualTo("REINDEX_REQUIRED");
         assertThatThrownBy(() -> step(waiting,Op.REINDEX,proof(waiting,"REINDEX","new",0)))
             .hasMessageContaining("FRESH_PROOF");
