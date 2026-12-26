@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import urllib.parse
 
@@ -204,6 +205,13 @@ def resource_snapshot(inspected, stats, previous, now):
     return row, {"startedAt": inspected["startedAt"], "time": now, "cpu": current_cpu}
 
 
+def wire_metrics(metrics):
+    # Operations accepts at most 20 digits per number. Keep tiny CPU rates
+    # nonzero and integer byte counters exact; never round the delta baseline.
+    return {key: float(format(value, ".12g")) if isinstance(value, float) else value
+            for key, value in metrics.items()}
+
+
 def collect(config, old):
     begin = time.monotonic()
     now = time.time()
@@ -220,11 +228,11 @@ def collect(config, old):
     rows = []; raw_resources = {}
     for item in inspected:
         row, state = resource_snapshot(item, stats, previous.get("resources", {}), now)
-        rows.append(row); raw_resources[item["id"]] = state
+        rows.append(wire_metrics(row)); raw_resources[item["id"]] = state
     payload = {"schemaVersion": "1", "serverId": config["serverId"], "bootId": boot,
                "observedAt": datetime.datetime.fromtimestamp(now, datetime.timezone.utc).isoformat(),
                "collectionDurationMs": round((time.monotonic() - begin) * 1000), "complete": complete,
-               "source": "HOST_NATIVE", "host": host, "resources": rows}
+               "source": "HOST_NATIVE", "host": wire_metrics(host), "resources": rows}
     return payload, {"bootId": boot, "host": raw_host, "resources": raw_resources}
 
 
@@ -254,6 +262,22 @@ def load_config(path):
     if parsed.path.rstrip("/") != "/internal/v1/telemetry/samples":
         raise ValueError("INGEST_ROUTE_REQUIRED")
     return value
+
+
+def failure_summary(error):
+    summary = {"status": "FAILED", "reason": type(error).__name__}
+    if isinstance(error, urllib.error.HTTPError):
+        summary["httpStatus"] = error.code
+        try:
+            payload = json.loads(error.read(2048))
+            code = payload.get("code") if isinstance(payload, dict) else None
+            if code in ("TELEMETRY_SOURCE_MISMATCH", "TELEMETRY_SAMPLE_INVALID", "TELEMETRY_TIME_INVALID",
+                        "TELEMETRY_BOOT_CONFLICT", "TELEMETRY_SAMPLE_CONFLICT", "TELEMETRY_MINUTE_CONFLICT",
+                        "TELEMETRY_DISABLED", "TELEMETRY_STORAGE_UNAVAILABLE"):
+                summary["code"] = code
+        except (OSError, ValueError):
+            pass
+    return summary
 
 
 def main():
@@ -300,7 +324,7 @@ def main():
         return 0
     except Exception as error:
         # Do not print request objects, provider output or configuration containing credentials.
-        print(json.dumps({"status": "FAILED", "reason": type(error).__name__}), file=sys.stderr)
+        print(json.dumps(failure_summary(error)), file=sys.stderr)
         return 1
 
 

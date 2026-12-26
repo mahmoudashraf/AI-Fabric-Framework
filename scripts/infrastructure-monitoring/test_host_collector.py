@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,33 @@ spec.loader.exec_module(collector)
 
 
 class HostCollectorTest(unittest.TestCase):
+    def test_wire_precision_fits_operations_parser_without_rounding_counters(self):
+        original = {"cpuCoresUsed": 0.00030358035927817385, "cpuQuota": 2.6152531151431977e-06,
+                    "networkRxBytesPerSecond": 0.00010298357238721342, "cpuUsagePercent": None,
+                    "memoryWorkingSetBytes": 1_125_899_906_842_623, "oomKilled": False}
+        encoded = json.dumps(collector.wire_metrics(original), allow_nan=False)
+        def parse(value):
+            self.assertLessEqual(sum(c.isdigit() for c in value), 20)
+            return float(value)
+        decoded = json.loads(encoded, parse_float=parse)
+        for key, value in original.items():
+            if isinstance(value, float):
+                self.assertAlmostEqual(decoded[key], value, delta=value * 1e-11)
+            else:
+                self.assertEqual(decoded[key], value)
+                self.assertIs(type(decoded[key]), type(value))
+        self.assertEqual(original["cpuCoresUsed"], 0.00030358035927817385)
+
+    def test_delivery_diagnostics_only_report_known_codes(self):
+        def reject(body):
+            error = collector.urllib.error.HTTPError("https://private.invalid", 400, "hidden", {}, io.BytesIO(body))
+            return collector.failure_summary(error)
+        expected = {"status": "FAILED", "reason": "HTTPError", "httpStatus": 400}
+        self.assertEqual(reject(b'{"code":"TELEMETRY_SAMPLE_INVALID","message":"hidden"}'),
+                         dict(expected, code="TELEMETRY_SAMPLE_INVALID"))
+        for body in (b'{"code":"TELEMETRY_PRIVATE_DATA"}', b'[]', b'{"code":[]}', b'invalid', b'x'*3000):
+            self.assertEqual(reject(body), expected)
+
     def test_units_and_counter_reset_do_not_invent_rates(self):
         self.assertEqual(collector.memory_bytes("1.5GiB / 2GiB"), 1610612736)
         self.assertEqual(collector.memory_bytes("512MiB / 1GiB"), 536870912)

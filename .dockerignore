@@ -12,6 +12,7 @@
 **/dist
 **/.vite
 **/.vite-temp
+**/*.tsbuildinfo
 **/coverage
 **/.DS_Store
 
