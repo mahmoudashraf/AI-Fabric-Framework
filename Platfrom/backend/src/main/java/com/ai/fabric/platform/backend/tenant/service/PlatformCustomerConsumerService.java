@@ -8,6 +8,7 @@ import com.ai.fabric.platform.backend.aiworkspace.repository.AIWorkspaceInstalla
 import com.ai.fabric.platform.backend.audit.service.PlatformAuditService;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
 import com.ai.fabric.platform.backend.deployment.lifecycle.DeploymentTargetMutationService;
+import com.ai.fabric.platform.backend.deployment.service.FleetConsumerHandoff;
 import com.ai.fabric.platform.backend.customerselfservice.service.CustomerReviewedBindingBoundary;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentReleaseEntity;
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentReleaseRepository;
@@ -214,6 +215,22 @@ public class PlatformCustomerConsumerService {
             true,
             true
         );
+    }
+
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.MANDATORY)
+    public PlatformConsumerSummary updateFleetBinding(FleetConsumerHandoff.Permit permit) {
+        var customer = requireActiveCustomer(permit.customer());
+        platformCustomerAccessService.requireCustomerManagementAccess(customer.getId());
+        var consumer = requireBindingConsumer(customer.getId(), permit.consumer());
+        if (!ACTIVE.equalsIgnoreCase(consumer.getStatus()) || !consumer.getConsumerId().equals(permit.consumer())
+            || !sameBinding(consumer, permit.deployment(), permit.source(), permit.target())
+            || consumer.getBindingRevision() != permit.revision()
+            || bindingHistoryRepository.findByConsumerEntityIdAndOperationKey(consumer.getId(), permit.operationKey()).isPresent()) {
+            throw new ResponseStatusException(CONFLICT, "FLEET_CONSUMER_CHANGED");
+        }
+        return updateBindingInternal(consumer, permit.deployment(), permit.destination(), permit.target(),
+            "Reviewed Fleet release assignment", true, permit.revision(), permit.operationKey(), true, true,
+            BindingProjection.SYNCHRONIZE_DRAFT, permit);
     }
 
     @Transactional
@@ -557,6 +574,15 @@ public class PlatformCustomerConsumerService {
             String nextReleaseId, String requestedTargetProfileId, String reason, boolean requireVerifiedRelease,
             Long expectedBindingRevision, String operationKey, boolean enforceWorkspaceGuard,
             boolean enforceReviewedOfferBoundary, BindingProjection projection) {
+        return updateBindingInternal(consumer, nextDeploymentId, nextReleaseId, requestedTargetProfileId, reason,
+            requireVerifiedRelease, expectedBindingRevision, operationKey, enforceWorkspaceGuard,
+            enforceReviewedOfferBoundary, projection, null);
+    }
+
+    private PlatformConsumerSummary updateBindingInternal(PlatformConsumerEntity consumer, String nextDeploymentId,
+            String nextReleaseId, String requestedTargetProfileId, String reason, boolean requireVerifiedRelease,
+            Long expectedBindingRevision, String operationKey, boolean enforceWorkspaceGuard,
+            boolean enforceReviewedOfferBoundary, BindingProjection projection, FleetConsumerHandoff.Permit permit) {
         if (expectedBindingRevision == null || expectedBindingRevision < 0) {
             throw new ResponseStatusException(BAD_REQUEST, "expectedBindingRevision is required and must not be negative.");
         }
@@ -602,7 +628,8 @@ public class PlatformCustomerConsumerService {
 
         boolean changed = !sameBinding(consumer, nextDeploymentId, nextReleaseId, nextTargetProfileId);
         if (changed && nextDeploymentId != null && StringUtils.hasText(nextTargetProfileId)) {
-            targetMutations.requireAvailableForMutation(nextDeploymentId, nextTargetProfileId);
+            if (permit == null) targetMutations.requireAvailableForMutation(nextDeploymentId, nextTargetProfileId);
+            else targetMutations.requireClaimedBinding(permit);
         }
         if (changed && nextDeploymentId != null && !StringUtils.hasText(nextTargetProfileId)) {
             requireUnscopedBindingAvailable(nextDeploymentId);

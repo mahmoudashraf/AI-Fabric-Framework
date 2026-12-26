@@ -8,6 +8,8 @@ import com.ai.fabric.platform.backend.deployment.repository.DeploymentRepository
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentVersionRepository;
 import com.ai.fabric.platform.backend.security.PlatformPrincipal;
 import com.ai.fabric.platform.backend.security.PlatformRole;
+import com.ai.fabric.platform.backend.tenant.model.PlatformConsumerSummary;
+import com.ai.fabric.platform.backend.tenant.service.PlatformCustomerConsumerService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.security.*;
@@ -132,6 +134,65 @@ class FleetCoordinatorTest {
 
     private Report running() {
         return step(step(service.preview(plan),Op.APPROVE,null),Op.START,null);
+    }
+
+    private Command handoff(Report r, String owner, String release, int skew) throws Exception {
+        var op = id("op");
+        var item = r.items().getFirst();
+        var run = r.run();
+        var review = new FleetConsumerHandoff.Review(run.scopeHash(), item.id(), owner, "tenant", "consumer",
+            item.sourceRelease(), release, 8, run.revision(), op, Instant.now().getEpochSecond()+skew);
+        return new Command(op, run.revision(), run.scopeHash(), sign("consumer", review));
+    }
+
+    @Test void onlyReviewedBindingCanUseItsOwnClaimAndOrdinaryMutationsStillWait() throws Exception {
+        var consumers = mock(PlatformCustomerConsumerService.class);
+        var handler = new FleetConsumerHandoff(ledger, inspection, trust, consumers);
+        var started = running();
+        var drain = step(started,Op.DRAIN,proof(started,"PREPARE","old",0));
+        var queued = step(drain,Op.APPLY,proof(drain,"DRAINED","old",0));
+        var run = queued.run().id();
+        var item = queued.items().getFirst().id();
+        source.brain().setCustomerId("customer");
+        source.brain().setTenantId("tenant");
+        var repo = mock(DeploymentRepository.class);
+        var history = mock(com.ai.fabric.platform.backend.deployment.repository.DeploymentReleaseRepository.class);
+        var guard = new DeploymentTargetMutationService(repo, history, null);
+        org.springframework.test.util.ReflectionTestUtils.setField(guard, "jdbc", jdbc);
+        when(repo.findByIdForUpdate("brain")).thenReturn(Optional.of(source.brain()));
+        var cmd = handoff(queued, "customer","new",0);
+        for (var bad : List.of(handoff(queued,"foreign","new",0), handoff(queued,"customer","wrong",0),
+                handoff(queued,"customer","new",-310), command(queued,proof(queued,"VERIFIED","new",0)),
+                new Command(id("op"),cmd.revision(),cmd.scopeHash(),cmd.observation()))) {
+            assertThatThrownBy(() -> handler.bind(run,item,bad)).isInstanceOf(ResponseStatusException.class);
+        }
+        verifyNoInteractions(consumers);
+        when(consumers.updateFleetBinding(any())).thenAnswer(invocation -> {
+            FleetConsumerHandoff.Permit permit = invocation.getArgument(0);
+            assertThat(permit.source()).isEqualTo("old");
+            assertThat(permit.destination()).isEqualTo("new");
+            assertThat(permit.revision()).isEqualTo(8);
+            guard.requireClaimedBinding(permit);
+            var result = mock(PlatformConsumerSummary.class);
+            when(result.boundReleaseId()).thenReturn("new");
+            when(result.boundDeploymentId()).thenReturn("brain");
+            when(result.boundTargetProfileId()).thenReturn("worker");
+            when(result.consumerId()).thenReturn("consumer");
+            when(result.bindingRevision()).thenReturn(9L);
+            return result;
+        });
+        jdbc.update("update platform_fleet_claim set release_id='wrong'");
+        assertThatThrownBy(() -> handler.bind(run,item,cmd)).hasMessageContaining("CLAIM_DRIFT");
+        jdbc.update("update platform_fleet_claim set release_id='new'");
+        clearInvocations(consumers);
+        var bound = handler.bind(run,item,cmd);
+        assertThat(bound.evidence().getLast().phase()).isEqualTo("BIND");
+        assertThat(handler.bind(run,item,cmd).run().revision()).isEqualTo(bound.run().revision());
+        verify(consumers, times(1)).updateFleetBinding(any());
+        assertThatThrownBy(() -> guard.requireAvailableForMutation("brain","worker"))
+            .hasMessageContaining("FLEET_RELEASE_PENDING_RECONCILIATION");
+        assertThat(step(bound,Op.VERIFY,proof(bound,"VERIFIED","new",0)).run().state()).isEqualTo("VERIFIED");
+        guard.requireAvailableForMutation("brain","worker");
     }
 
     @Test void onlyTheApprovedRecoveredCanaryCanDispatchAndRevert() throws Exception {

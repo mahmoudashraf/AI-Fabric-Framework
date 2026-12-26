@@ -41,7 +41,7 @@ public class FleetReleaseTrust {
 
     public boolean configured() { return publicKey != null && !publicKey.isBlank(); }
 
-    private <T> T signed(Signed envelope, String purpose, Class<T> type) {
+    <T> T signed(Signed envelope, String purpose, Class<T> type) {
         require(configured(), "FLEET_SIGNER_NOT_CONFIGURED");
         require(envelope != null && envelope.payload() != null && envelope.payload().length() <= 32768
             && envelope.signature() != null && envelope.signature().length() <= 128, "FLEET_SIGNATURE_REQUIRED");

@@ -16,6 +16,7 @@ public class BrainFleetController {
     private final FleetInventory inventory;
     private final FleetCoordinator coordinator;
     private final FleetReleaseTrust trust;
+    private final FleetConsumerHandoff handoff;
 
     public record Inventory(List<FleetInventory.Row> targets,List<FleetLedger.Campaign> runs,boolean signingConfigured) {}
 
@@ -50,6 +51,12 @@ public class BrainFleetController {
     public FleetLedger.Report control(@PathVariable String id,@PathVariable String action,
                                        @RequestBody FleetCoordinator.Command command) {
         return coordinator.move(id,null,FleetCoordinator.Op.valueOf(action.toUpperCase(Locale.ROOT)),command);
+    }
+
+    @PostMapping("/runs/{id}/items/{item}/bind")
+    public FleetLedger.Report bind(@PathVariable String id, @PathVariable String item,
+                                    @RequestBody FleetCoordinator.Command command) {
+        return handoff.bind(id, item, command);
     }
 
     @PostMapping("/runs/{id}/items/{item}/{action:drain|release|apply|verify|fail|rollback}")

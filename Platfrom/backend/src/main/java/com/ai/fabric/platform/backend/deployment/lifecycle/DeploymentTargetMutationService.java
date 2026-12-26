@@ -2,6 +2,7 @@ package com.ai.fabric.platform.backend.deployment.lifecycle;
 
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentReleaseRepository;
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentRepository;
+import com.ai.fabric.platform.backend.deployment.service.FleetConsumerHandoff;
 import java.util.Set;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -38,6 +39,15 @@ public class DeploymentTargetMutationService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void requireAvailableForReplay(String deploymentId, String targetProfileId) {
+        requireAvailable(deploymentId, targetProfileId, null);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void requireClaimedBinding(FleetConsumerHandoff.Permit permit) {
+        requireAvailable(permit.deployment(), permit.target(), permit);
+    }
+
+    private void requireAvailable(String deploymentId, String targetProfileId, FleetConsumerHandoff.Permit permit) {
         if (targetProfileId == null || targetProfileId.isBlank())
             throw new ResponseStatusException(CONFLICT, "DEPLOYMENT_TARGET_REQUIRED");
         var deployment = deployments.findByIdForUpdate(deploymentId)
@@ -46,7 +56,13 @@ public class DeploymentTargetMutationService {
             com.ai.fabric.platform.backend.deployment.service.DeploymentEnvironmentPolicyGuard.requireAllowed(deployment,
                 profiles.findById(targetProfileId).orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "Target profile not found.")));
         if (lifecycleClaims != null) lifecycleClaims.requireAvailable(deploymentId, targetProfileId);
-        if (jdbc != null && Boolean.TRUE.equals(jdbc.queryForObject(
+        if (permit != null) {
+            if (!Boolean.TRUE.equals(jdbc.queryForObject("""
+                    select exists(select 1 from platform_fleet_claim
+                    where deployment_id=? and item_id=? and release_id=?)
+                    """, Boolean.class, deploymentId, permit.itemId(), permit.destination())))
+                throw new ResponseStatusException(CONFLICT, "FLEET_CLAIM_DRIFT");
+        } else if (jdbc != null && Boolean.TRUE.equals(jdbc.queryForObject(
             "select exists(select 1 from platform_fleet_claim where deployment_id=?)", Boolean.class, deploymentId)))
             throw new ResponseStatusException(CONFLICT, "FLEET_RELEASE_PENDING_RECONCILIATION");
         if (releases.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc(deploymentId, targetProfileId).stream()
