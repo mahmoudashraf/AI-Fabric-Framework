@@ -110,7 +110,11 @@ public final class WorkflowAssistanceCompiler {
         require(profiles.isArray() && !profiles.isEmpty() && profiles.size() <= 9, "Configure between one and nine workflow profiles.");
         var ids = new LinkedHashSet<String>();
         for (var profile : profiles) {
-            only(profile, "id", "name", "purpose", "instructions", "readActions", "writeActions", "delegatedProfiles", "execution", "external");
+            only(profile, "id", "name", "purpose", "instructions", "readActions", "writeActions", "delegatedProfiles", "execution", "external", "managerGuidance");
+            if (profile.has("managerGuidance")) {
+                require(ExternalWorkerBinding.external(profile), "Manager guidance belongs to an external specialist.");
+                text(profile, "managerGuidance", 4000);
+            }
             var id = text(profile, "id", 48);
             require(id.matches("[a-z][a-z0-9]*(?:-[a-z0-9]+)*") && ids.add(id), "Workflow profile IDs must be unique lowercase identifiers.");
             text(profile, "name", 120); text(profile, "purpose", 500); text(profile, "instructions", 8000);
@@ -304,6 +308,8 @@ public final class WorkflowAssistanceCompiler {
             if (businessChat(behavior) || config.has("managedTeam")) entry.put("purpose", profile.path("purpose").asText());
             if (external) entry.put("execution", remote ? "EXTERNAL" : "INTERNAL");
             if (remote) entry.set("external", profile.path("external").deepCopy());
+            if (remote && profile.has("managerGuidance"))
+                entry.put("managerGuidance", text(profile, "managerGuidance", 4000));
             entry.set("allowedActions", mapper.valueToTree(visible));
             entry.set("delegatedProfiles", mapper.valueToTree(delegates));
             var scopes = new LinkedHashSet<String>(); scopes.add("specialist:" + name + "@1");

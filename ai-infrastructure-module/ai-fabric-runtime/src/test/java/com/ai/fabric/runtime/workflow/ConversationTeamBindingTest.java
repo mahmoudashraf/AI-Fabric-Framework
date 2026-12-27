@@ -76,6 +76,29 @@ class ConversationTeamBindingTest {
         return content;
     }
 
+    @Test void guidanceAndDiscoveryComeOnlyFromTheVerifiedExternalProfile() throws Exception {
+        var content = workerArtifact();
+        var member = content.withObject("/profiles/1").put("managerGuidance","Follow up on a material gap");
+        var worker = member.withObject("/external");
+        var profile = worker.putObject("decisionProfile").put("id","adaptive.v2")
+            .put("decisionDigest","sha256:0d8a5afa25abdf04806bcab06e6843e1aa35ea7dbc78fbf278380452a5e576c9").put("outcomeDigest","sha256:92627cf45f2b1de6169c65ffec5712cc08572ba44f1b90b126b6cd2237517198");
+        var verified = bundle(content);
+        assertThat(verified.managerGuidance("review")).isEqualTo("Follow up on a material gap");
+        assertThat(verified.managerGuidance("manager")).isNull();
+        assertThat(verified.worker("review").has("managerGuidance")).isFalse();
+        profile.put("id","adaptive.v1");
+        assertThatThrownBy(() -> bundle(content)).isInstanceOf(IllegalStateException.class);
+        profile.put("id","adaptive.v2");
+        worker.put("maxEventBytes",32769);
+        assertThatThrownBy(() -> bundle(content)).isInstanceOf(IllegalStateException.class);
+        worker.put("maxEventBytes",8192);
+        member.put("managerGuidance","x".repeat(4001));
+        assertThatThrownBy(() -> bundle(content)).isInstanceOf(IllegalStateException.class);
+        member.remove("managerGuidance");
+        content.withObject("/profiles/0").put("managerGuidance","Misplaced");
+        assertThatThrownBy(() -> bundle(content)).isInstanceOf(IllegalStateException.class);
+    }
+
     @Test void workerIsAnIsolatedTeamMemberWithImmutablePins() throws Exception {
         var worker = bundle(workerArtifact());
         assertThat(worker.externalWorker()).isTrue();

@@ -11,6 +11,56 @@ the repository root (Node 20, JDK 21, Unix). Supply the Runtime test
 classpath through CR01_CLASSPATH, or use the current checkout's existing
 WorkerJsonTest Surefire report and xmllint. No downloads or service starts.
 
+## Manager guidance and discovery (Framework 0.8.84, Platform 1.1.24)
+
+In Console, open the Brain's **Conversation team** in Advanced, select an
+external specialist, and edit **Manager guidance (optional)**. Save the
+workflow draft, review it, publish and apply. This is a Brain administrator
+change. To remove the guidance clear the field. In the authored configuration
+it is a sibling of `instructions`, not a property of the connection:
+
+```json
+{
+  "managerGuidance": "Ask for a follow-up only when one specific missing fact could change the recommendation. Otherwise finish and state any remaining uncertainty."
+}
+```
+
+The field (`workflowAssistance.profiles[].managerGuidance`, up to 4000
+characters) is part of the published workflow hash. It is guidance for the
+existing manager, not a worker prompt or a new permission. At delegation only
+eligible approved external profiles supply guidance. Steering uses the active
+profile, and review uses the assigned profiles and their pinned definitions.
+Direct runs use the bound profile. Internal specialist calls do not receive it.
+It is not added to MCP parameters, grants or observation text. The manager
+still owns the answer. Brains without guidance require no new capability for
+this field; those with it require `external-specialist-manager-guidance-v1`.
+
+The separate opt-in `adaptive.v2` profile requires `external-worker-adaptive-v2`,
+a reviewed worker binding and a matching receiver and worker. Do not change
+in-flight approvals. Pin the exact bytes of [decision.v2.schema.json](decision.v2.schema.json)
+and the unchanged [outcome.v1.schema.json](outcome.v1.schema.json). Existing
+`adaptive.v1` retains revision-only follow-ups, a maximum of two results per
+observation and its own decision digest. Authorization and receipt fields do
+not change.
+
+- An overview offers ADVANCE only. After an approved topic, a single optional
+  FOLLOW_UP may target one or two current result references in order. Only
+  when offered with remaining capacity, explicit `resultRefs: []` asks for
+  new evidence on this same topic. Omitting this field is not discovery.
+- The reply must increment each target exactly once in request order, then
+  may append unseen revision-1 IDs without contrary references. The manager
+  must assess every latest finding, up to 12 distinct IDs across the review.
+  Keep the evidence scope, receipt correlation, deadline and cost checks;
+  FINISH does not carry findings. No extra worker session or implicit retry.
+- Signed events must fit the binding's UTF-8 byte limit (8192 to 32768) and
+  the 4096-character observation text limit. Do not split a single command
+  into multiple observations to evade a bound.
+- For offline paired verification set `PRODUS_ADAPTIVE_FIXTURES` to the
+  synthetic fixture directory containing `{direct,chat}-{finish,follow,discover,expand}.json`
+  and run `AdaptiveReviewPairTest` against the matching Framework build.
+  The first two suffixes exercise v1 and the last two exercise v2. These
+  fixtures are not credentials or evidence of live activation.
+
 ## Paired verification
 
 Use `node infra/qualification/external-worker/adaptive/fixtures.mjs`

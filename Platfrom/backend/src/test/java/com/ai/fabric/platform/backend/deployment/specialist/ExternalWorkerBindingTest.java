@@ -118,7 +118,7 @@ public class ExternalWorkerBindingTest {
         assertThat(ExternalWorkerBinding.specialistSummary(behavior)).isEqualTo("Disabled: repository-review");
     }
 
-    @Test void adaptiveRequiresBothSchemaPinsAndCannotRunOnAnOlderImage() {
+    private ObjectNode configureAdaptive() {
         var profile = worker.putObject("decisionProfile").put("id","adaptive.v1")
             .put("decisionDigest","sha256:2b16dbcd8d51fef21b2b7eaeb84a9bd4489dde819bc42da7a0d8d10edb9ff1f5")
             .put("outcomeDigest","sha256:92627cf45f2b1de6169c65ffec5712cc08572ba44f1b90b126b6cd2237517198");
@@ -128,6 +128,11 @@ public class ExternalWorkerBindingTest {
                 field.equals("eventSeq") ? "integer" : field.equals("resultRefs") ? "array" : "string");
             steer.withArray("params").addObject().put("name",field);
         }
+        return profile;
+    }
+
+    @Test void adaptiveRequiresBothSchemaPinsAndCannotRunOnAnOlderImage() {
+        var profile = configureAdaptive();
         var published = compile();
         assertThat(new DeploymentBehaviorCatalogService(mapper).releaseRequirements(published).capabilities())
             .contains(ExternalWorkerBinding.CAPABILITY_ADAPTIVE);
@@ -142,7 +147,40 @@ public class ExternalWorkerBindingTest {
             assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
             profile.set(field,saved);
         }
-        worker.put("maxSteers",7);
+        profile.put("id","adaptive.v2");
+        assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
+        profile.put("decisionDigest","sha256:0d8a5afa25abdf04806bcab06e6843e1aa35ea7dbc78fbf278380452a5e576c9");
+        for (int bytes : List.of(8192,32768)) {
+            worker.put("maxEventBytes",bytes);
+            assertThat(new DeploymentBehaviorCatalogService(mapper).releaseRequirements(compile()).capabilities())
+                .contains(ExternalWorkerBinding.CAPABILITY_DISCOVERY)
+                .doesNotContain(ExternalWorkerBinding.CAPABILITY_GUIDANCE);
+        }
+        for (int bytes : List.of(8191,32769)) {
+            worker.put("maxEventBytes",bytes);
+            assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
+        }
+        worker.put("maxEventBytes",8192).put("maxSteers",7);
+        assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
+    }
+
+    @Test void guidanceChangesOnlyThePinnedProfileNotItsToolsOrGrants() {
+        var before = compile();
+        var member = (ObjectNode) config.at("/profiles/1");
+        member.put("managerGuidance","Investigate material uncertainty only.");
+        var after = compile();
+        var bundle = after.at("/workflowAssistance/compiled");
+        assertThat(bundle.at("/profiles/1/managerGuidance")).isEqualTo(member.get("managerGuidance"));
+        assertThat(new DeploymentBehaviorCatalogService(mapper).releaseRequirements(after).capabilities())
+            .contains(ExternalWorkerBinding.CAPABILITY_GUIDANCE);
+        assertThat(after.at("/workflowAssistance/contentHash")).isNotEqualTo(before.at("/workflowAssistance/contentHash"));
+        var stripped = (ObjectNode) bundle.deepCopy();
+        ((ObjectNode)stripped.at("/profiles/1")).remove("managerGuidance");
+        assertThat(stripped).isEqualTo(before.at("/workflowAssistance/compiled"));
+        member.put("managerGuidance","x".repeat(4001));
+        assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
+        member.remove("managerGuidance");
+        root.put("managerGuidance","Not a specialist");
         assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
     }
 
@@ -278,22 +316,38 @@ public class ExternalWorkerBindingTest {
         assertThatThrownBy(this::compile).isInstanceOf(ResponseStatusException.class);
     }
 
+    @Test void discoveryNeedsAnActualZeroToTwoTargetSteerTool() {
+        configureAdaptive().put("id","adaptive.v2").put("decisionDigest","sha256:0d8a5afa25abdf04806bcab06e6843e1aa35ea7dbc78fbf278380452a5e576c9");
+        var steer = (ObjectNode) actions.at("/actions/1/inputSchema");
+        var required = steer.putArray("required");
+        steer.get("properties").fieldNames().forEachRemaining(field -> {
+            if (!List.of("instruction","resultRefs").contains(field)) required.add(field);
+        });
+        var refs = steer.withObject("/properties/resultRefs");
+        var connections = mock(McpConnectionRepository.class);
+        var discoveries = mock(McpDiscoverySnapshotRepository.class);
+        var service = new ExternalWorkerPublication(connections,discoveries,mapper,mock(ExternalIntegrationEndpointPolicy.class));
+        var deployment = new DeploymentEntity();
+        var snapshot = reviewedSnapshot(deployment,connections,discoveries);
+        ((ObjectNode)discovery.at("/tools/1")).set("inputSchema",steer);
+        for (int[] limits : List.of(new int[]{0,2},new int[]{1,2},new int[]{0,1})) {
+            refs.put("minItems",limits[0]).put("maxItems",limits[1]);
+            snapshot.setSnapshotJson(discovery.toString()); snapshot.setContentHash(digest(discovery.toString()));
+            var published = compile();
+            if (limits[0]==0 && limits[1]==2) service.requireReviewed(deployment,published,actions,null);
+            else assertThatThrownBy(() -> service.requireReviewed(deployment,published,actions,null))
+                .hasMessageContaining("zero to two");
+        }
+    }
+
     @Test void publicationChecksSavedDiscoveryOwnershipTargetAndSchemaWithoutInvokingBusinessTools() {
         var connections = mock(McpConnectionRepository.class);
         var discoveries = mock(McpDiscoverySnapshotRepository.class);
         var endpoints = mock(ExternalIntegrationEndpointPolicy.class);
         var service = new ExternalWorkerPublication(connections, discoveries, mapper, endpoints);
         var deployment = new DeploymentEntity();
-        deployment.setId("dep"); deployment.setCustomerId("customer");
-        var row = new McpConnectionEntity();
-        row.setDeploymentId("dep"); row.setCustomerId("customer"); row.setConnectionModel("BUSINESS");
-        row.setStatus("ACTIVE"); row.setAuthStatus("CONFIGURED"); row.setRevision(1);
-        row.setServerRef("server"); row.setTargetProfileId("stage"); row.setLastDiscoveryId("snapshot");
-        when(connections.findById("conn")).thenReturn(Optional.of(row));
-        var snapshot = new McpDiscoverySnapshotEntity();
-        snapshot.setConnectionId("conn"); snapshot.setConnectionRevision(1);
-        snapshot.setSnapshotJson(discovery.toString()); snapshot.setContentHash(digest(discovery.toString()));
-        when(discoveries.findById("snapshot")).thenReturn(Optional.of(snapshot));
+        reviewedSnapshot(deployment,connections,discoveries);
+        var row = connections.findById("conn").orElseThrow();
         var published = compile();
         service.requireReviewed(deployment, published, actions, null);
         verifyNoInteractions(endpoints);
@@ -311,5 +365,20 @@ public class ExternalWorkerBindingTest {
         row.setConnectionModel("BUSINESS");
         ((ObjectNode) actions.at("/actions/0/inputSchema")).put("additionalProperties", true);
         assertThatThrownBy(() -> service.requireReviewed(deployment, published, actions, null)).isInstanceOf(ResponseStatusException.class);
+    }
+
+    private McpDiscoverySnapshotEntity reviewedSnapshot(DeploymentEntity deployment, McpConnectionRepository connections,
+                                                         McpDiscoverySnapshotRepository discoveries) {
+        deployment.setId("dep"); deployment.setCustomerId("customer");
+        var row = new McpConnectionEntity();
+        row.setDeploymentId("dep"); row.setCustomerId("customer"); row.setConnectionModel("BUSINESS");
+        row.setStatus("ACTIVE"); row.setAuthStatus("CONFIGURED"); row.setRevision(1);
+        row.setServerRef("server"); row.setTargetProfileId("stage"); row.setLastDiscoveryId("snapshot");
+        when(connections.findById("conn")).thenReturn(Optional.of(row));
+        var snapshot = new McpDiscoverySnapshotEntity();
+        snapshot.setConnectionId("conn"); snapshot.setConnectionRevision(1);
+        snapshot.setSnapshotJson(discovery.toString()); snapshot.setContentHash(digest(discovery.toString()));
+        when(discoveries.findById("snapshot")).thenReturn(Optional.of(snapshot));
+        return snapshot;
     }
 }

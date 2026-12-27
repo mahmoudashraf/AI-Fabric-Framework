@@ -129,6 +129,13 @@ public class ExternalWorkerPublication {
             if (adaptive && ("instruction".equals(required.textValue()) || "resultRefs".equals(required.textValue()))) compatible = false;
         }
         if (adaptive && schema.path("properties").size() != fields.size()) compatible = false;
+        if (adaptive && "adaptive.v2".equals(worker.at("/decisionProfile/id").textValue())) {
+            // The tool must be able to execute both explicit discovery [] and a two-target revision.
+            var refs = schema.at("/properties/resultRefs");
+            if (refs.has("minItems") && (!refs.get("minItems").isIntegralNumber() || refs.get("minItems").asLong(-1) != 0)
+                || refs.has("maxItems") && (!refs.get("maxItems").isIntegralNumber() || refs.get("maxItems").asLong() < 2))
+                throw new ResponseStatusException(CONFLICT, "The adaptive steer tool must accept zero to two result references.");
+        }
         if (!compatible) throw new ResponseStatusException(CONFLICT, "The selected tool does not accept the mapped v1 worker command arguments.");
     }
 

@@ -19,6 +19,7 @@ export const workerFields = [
 
 export type Worker = Record<typeof workerCommands[number][0] | typeof workerFields[number][0], string>
   & Record<typeof workerLimits[number][0], number>
+  & { decisionProfile?: { id: 'adaptive.v1' | 'adaptive.v2'; decisionDigest: string; outcomeDigest: string } }
 export function newWorker(): Worker {
   return {
     bindingId: '', revision: 1, applicationSubject: '', workerKeyId: '', deliveryKeyId: '', deliveryUrl: '',
@@ -30,7 +31,14 @@ export function newWorker(): Worker {
 
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === 'object' && !Array.isArray(value))
 export function isWorker(value: unknown): value is Worker {
-  return record(value) && Object.keys(value).length === Object.keys(newWorker()).length
+  if (!record(value)) return false
+  if ('decisionProfile' in value) {
+    const profile = value.decisionProfile
+    if (!record(profile) || Object.keys(profile).length !== 3
+      || (profile.id !== 'adaptive.v1' && profile.id !== 'adaptive.v2')
+      || ![profile.decisionDigest, profile.outcomeDigest].every(d => typeof d === 'string' && /^sha256:[a-f0-9]{64}$/.test(d))) return false
+  }
+  return Object.keys(value).length === Object.keys(newWorker()).length + ('decisionProfile' in value ? 1 : 0)
     && [...workerCommands, ...workerFields].every(([key]) => typeof value[key] === 'string')
     && workerLimits.every(([key]) => typeof value[key] === 'number')
 }
@@ -79,6 +87,10 @@ export function validDeliveryUrl(url: string) {
 }
 
 export function workerError(worker: Worker, tools: WorkerTool[], enabled: boolean) {
+  if (worker.decisionProfile && (worker.maxSteers > 6 || worker.maxEvents <= worker.maxSteers))
+    return 'Adaptive reviews allow up to six steering commands and need one more event than commands.'
+  if (worker.decisionProfile?.id === 'adaptive.v2' && (worker.maxEventBytes < 8192 || worker.maxEventBytes > 32768))
+    return 'Adaptive discovery requires 8192 to 32768 bytes per event.'
   if (![worker.bindingId, worker.workerKeyId, worker.deliveryKeyId].every(id => /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id))
     || worker.workerKeyId === worker.deliveryKeyId) return 'A binding ID and two different signing key IDs are required.'
   if (!/^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,199}$/.test(worker.applicationSubject)) return 'An exact application subject is required.'

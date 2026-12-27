@@ -189,7 +189,11 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
             && (!s.has("terminalSequence") || s.path("wake").asInt() > snapshot.path("segmentWake").asInt());
     }
 
-    public Map<String,Object> directiveContext() {
+    public String externalManagerGuidance() {
+        return host.bundle.managerGuidance(host.profile.id());
+    }
+
+    @Override public Map<String,Object> directiveContext() {
         lease();
         var current = host.journal.read(ref);
         active(current);
@@ -204,7 +208,7 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
         observedThrough = latest.path("through").asInt();
         if (binding.has("decisionProfile") && needsManagerDecision(latest,binding)) {
             var data = AdaptiveReview.current(latest).required("data");
-            var offer = host.mapper.<ObjectNode>valueToTree(AdaptiveReview.offer(data).view());
+            var offer = host.mapper.<ObjectNode>valueToTree(AdaptiveReview.offer(latest, data).view());
             offer.set("evidenceRefs",data.required("evidenceRefs"));
             if (data.required("decisionOptions").valueStream().anyMatch(v -> "FINISH".equals(v.textValue()))) {
                 offer.putObject("finishParameters").put("option", "FINISH")
@@ -314,6 +318,8 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
             return "Use " + binding.path("steerAction").asText() + " with one offered option and evidenceRefs from decision. "
                 + "ADVANCE requires instruction for the next approved check. FOLLOW_UP requires an instruction "
                 + "about the current topic and resultRefs (one or two exact ref/revision pairs from decision.results). "
+                + (AdaptiveReview.offer(s, AdaptiveReview.current(s).required("data")).allowsDiscovery()
+                    ? "For same-topic investigation without revising a finding, explicitly use resultRefs: []. " : "")
                 + "For FINISH use exactly decision.finishParameters, with no instruction or resultRefs. "
                 + "Wait for actual coverage before COMPLETE.";
         if (needsManagerDecision(s,binding))

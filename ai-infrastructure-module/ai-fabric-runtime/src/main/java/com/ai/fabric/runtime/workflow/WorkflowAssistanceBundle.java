@@ -43,6 +43,7 @@ public final class WorkflowAssistanceBundle {
     private final JsonNode content;
     private final String hash;
     private final Map<String, Profile> profiles;
+    private final Map<String, String> managerGuidance = new LinkedHashMap<>();
     private final Map<String, String> bindings;
     private final String defaultProfile;
     public record Profile(String id, String name, SpecialistId specialist, Set<String> requiredScopes,
@@ -78,6 +79,10 @@ public final class WorkflowAssistanceBundle {
                 if (remote != item.has("external") || !remote && item.has("execution")
                     && !"INTERNAL".equals(item.path("execution").textValue())) throw invalid();
                 if (remote) external.put(id, item.path("external").deepCopy());
+                if (item.has("managerGuidance")) {
+                    if (!remote) throw invalid();
+                    managerGuidance.put(id, text(item, "managerGuidance", ConversationTeam.MAX_MANAGER_GUIDANCE));
+                }
                 var specialist = SpecialistId.parse(text(item, "specialistRef", 128));
                 var scopes = new LinkedHashSet<String>();
                 if (!item.path("requiredScopes").isArray() || item.path("requiredScopes").size() > 64) throw invalid();
@@ -196,6 +201,7 @@ public final class WorkflowAssistanceBundle {
     public boolean businessChat() { return BUSINESS_CHAT.equals(content.path("entryPoint").textValue()); }
     public boolean externalWorker() { return !external.isEmpty(); }
     public Set<String> externalIds() { return Set.copyOf(external.keySet()); }
+    public String managerGuidance(String id) { return managerGuidance.get(id); }
     public JsonNode worker(String id) {
         if (id == null || !external.containsKey(id)) throw invalid();
         return external.get(id).deepCopy();
@@ -234,8 +240,12 @@ public final class WorkflowAssistanceBundle {
         if (worker.get("retentionSeconds").intValue() < worker.get("gapSeconds").intValue()) throw invalid();
         if (worker.has("decisionProfile")) {
             var profile = worker.path("decisionProfile");
-            if (!profile.isObject() || profile.size() != 3 || !"adaptive.v1".equals(profile.path("id").textValue())
-                || !"sha256:2b16dbcd8d51fef21b2b7eaeb84a9bd4489dde819bc42da7a0d8d10edb9ff1f5".equals(profile.path("decisionDigest").textValue())
+            boolean discovery = "adaptive.v2".equals(profile.path("id").textValue());
+            String decision = discovery ? "sha256:0d8a5afa25abdf04806bcab06e6843e1aa35ea7dbc78fbf278380452a5e576c9"
+                : "sha256:2b16dbcd8d51fef21b2b7eaeb84a9bd4489dde819bc42da7a0d8d10edb9ff1f5";
+            if (!profile.isObject() || profile.size() != 3 || !discovery && !"adaptive.v1".equals(profile.path("id").textValue())
+                || discovery && (worker.path("maxEventBytes").asInt() < 8192 || worker.path("maxEventBytes").asInt() > 32768)
+                || !decision.equals(profile.path("decisionDigest").textValue())
                 || !"sha256:92627cf45f2b1de6169c65ffec5712cc08572ba44f1b90b126b6cd2237517198".equals(profile.path("outcomeDigest").textValue())
                 || worker.path("maxSteers").asInt() > 6 || worker.path("maxEvents").asInt() <= worker.path("maxSteers").asInt())
                 throw invalid();
@@ -319,7 +329,7 @@ public final class WorkflowAssistanceBundle {
             var instructions = registration.definition().instructions();
             if (external.containsKey(id))
                 return new ConversationTeam.Member(WorkflowDelegationProfile.external(id, hash + ":" + registration.contentHash(),
-                    instructions.promptOverlay()), instructions.objective());
+                    instructions.promptOverlay()), instructions.objective(), managerGuidance(id));
             return new ConversationTeam.Member(new WorkflowDelegationProfile(id, registration.contentHash(),
                 instructions.promptOverlay(), byId(id).allowedActions().stream().sorted().toList()), instructions.objective());
         }).toList();

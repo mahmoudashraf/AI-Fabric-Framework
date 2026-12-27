@@ -24,6 +24,10 @@ class AdaptiveReviewPairTest {
     @Test void chatFinish() throws Exception { replay("chat-finish"); }
     @Test void directFollow() throws Exception { replay("direct-follow"); }
     @Test void chatFollow() throws Exception { replay("chat-follow"); }
+    @Test void directDiscover() throws Exception { replay("direct-discover"); }
+    @Test void chatDiscover() throws Exception { replay("chat-discover"); }
+    @Test void directExpand() throws Exception { replay("direct-expand"); }
+    @Test void chatExpand() throws Exception { replay("chat-expand"); }
 
     private void replay(String name) throws Exception {
         var f=mapper.readTree(Files.readAllBytes(Path.of(System.getenv("PRODUS_ADAPTIVE_FIXTURES"),name+".json")));
@@ -39,7 +43,9 @@ class AdaptiveReviewPairTest {
         s.put("deadline",scope.required("executionCutoff").longValue())
                 .put("grantExpiry",scope.required("consentExpiry").longValue());
         s.set("scope",status.required("coverage"));
-        boolean follow=name.endsWith("follow");
+        boolean discover=name.endsWith("discover"), expand=name.endsWith("expand");
+        boolean follow=discover || expand || name.endsWith("follow");
+        assertEquals(discover || expand ? "adaptive.v2" : "adaptive.v1", scope.at("/decisionProfile/id").asText());
         int step=0;
         for (var body:status.required("eventBodies")) {
             step++;
@@ -56,12 +62,14 @@ class AdaptiveReviewPairTest {
                 if (step==2 || follow) params.put("instruction","Check the selected evidence.");
                 if (step==3 && follow) {
                     var current=AdaptiveReview.current(s).at("/data/results/0");
-                    params.putArray("resultRefs").addObject().put("ref",current.path("ref").asText())
+                    var targets=params.putArray("resultRefs");
+                    if (!discover) targets.addObject().put("ref",current.path("ref").asText())
                             .put("revision",current.path("revision").asInt());
                 }
                 var wire=mapper.createObjectNode().put("commandId",command);
                 AdaptiveReview.attachChoice(s,wire,mapper.convertValue(params,new com.fasterxml.jackson.core.type.TypeReference<>(){}),params);
                 assertEquals(step-1,wire.get("eventSeq").intValue());
+                assertEquals(params.get("resultRefs"),wire.get("resultRefs"));
                 assertEquals(AdaptiveReview.current(s).get("eventId"),wire.get("eventId"));
                 s.put("steers",step-1);
             }
@@ -83,11 +91,10 @@ class AdaptiveReviewPairTest {
         if (name.startsWith("chat")) s.put("handback","COMPLETED");
         else s.put("outcome","completed");
         var claims=AdaptiveReview.review(s).candidates();
-        assertEquals(1,claims.size());
-        var candidate=claims.getFirst();
-        assertEquals(follow?2:1,candidate.revision());
-        var decision=Map.of("outcome","completed","results",List.of(Map.of("ref",candidate.ref(),
-                "revision",java.math.BigInteger.valueOf(candidate.revision()),"decision","inconclusive","reason","No query log is available.")));
+        assertEquals(discover ? 3 : expand ? 4 : 1,claims.size());
+        assertEquals(follow && !discover ? 2 : 1,claims.getFirst().revision());
+        var decision=Map.of("outcome","completed","results",claims.stream().map(candidate -> Map.of("ref",candidate.ref(),
+                "revision",java.math.BigInteger.valueOf(candidate.revision()),"decision","inconclusive","reason","No query log is available.")).toList());
         var result=new WorkflowCheckpoint.Step("a","profile:review",false,Map.of(),"hash",
                 WorkflowCheckpoint.Effect.EXECUTED,Map.of("managerReview",decision),"WORKFLOW_ASSIGNMENT");
         var checkpoint=new WorkflowCheckpoint("w","a","b","c",Instant.ofEpochMilli(s.path("deadline").asLong()),1,

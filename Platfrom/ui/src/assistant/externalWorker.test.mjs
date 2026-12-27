@@ -28,6 +28,20 @@ const actions = ['one', 'two', 'three', 'four'].map(name => ({
 }))
 const tools = workerTools('brain', { actions }, [connection])
 
+test('preserves reviewed adaptive profiles and rejects malformed bindings and invalid event bounds', () => {
+  for (const id of ['adaptive.v1', 'adaptive.v2']) {
+    const decisionProfile = { id, decisionDigest: 'sha256:' + 'a'.repeat(64), outcomeDigest: 'sha256:' + 'b'.repeat(64) }
+    const pinned = { ...worker, decisionProfile }
+    assert.equal(isWorker(pinned), true)
+    assert.equal(workerError(pinned, tools, true), null)
+    for (const patch of [{ id: 'unknown' }, { decisionDigest: '' }, { other: true }])
+      assert.equal(isWorker({ ...worker, decisionProfile: { ...decisionProfile, ...patch } }), false)
+    assert.ok(workerError({ ...pinned, maxSteers: 7 }, tools, true))
+    for (const maxEventBytes of [8191, 32769])
+      assert.equal(Boolean(workerError({ ...pinned, maxEventBytes }, tools, true)), id === 'adaptive.v2')
+  }
+})
+
 test('maps exactly four commands on the reviewed business target and never adds native tools to the draft', () => {
   assert.equal(tools.length, 4)
   assert.equal(workerError(worker, tools, true), null)

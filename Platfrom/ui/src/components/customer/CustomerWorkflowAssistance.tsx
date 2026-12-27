@@ -16,7 +16,7 @@ import { mcpApi } from '../../mcp/api'
 import { stringifyExactJson } from '../../lib/losslessJson'
 import { effectiveQuickLimits, goalPolicyFields, newGoalPolicy, segmentPolicyFields, validGoalPolicy, type WorkflowGoalPolicy } from '../../assistant/workflowGoalPolicy'
 
-type Profile = { execution?: 'INTERNAL' | 'EXTERNAL'; external?: Worker; id: string; name: string; purpose: string; instructions: string; readActions: string[]; writeActions: string[]; delegatedProfiles?: string[]; [key: string]: unknown }
+type Profile = { execution?: 'INTERNAL' | 'EXTERNAL'; external?: Worker; id: string; name: string; purpose: string; instructions: string; managerGuidance?: string; readActions: string[]; writeActions: string[]; delegatedProfiles?: string[]; [key: string]: unknown }
 type Policy = { maxActionSteps: number; maxWriteSteps: number; maxModelCalls: number; maxCorrections: number; deadlineSeconds: number; [key: string]: unknown }
 type ManagedTeam = { version: 1; continuityMinutes: number; discovery: 'AUTOMATIC' | 'FULL'; workingMemory: boolean }
 const teamDefaults: ManagedTeam = { version: 1, continuityMinutes: 30, discovery: 'AUTOMATIC', workingMemory: true }
@@ -36,7 +36,8 @@ function read(behavior: unknown): Workflow | null {
   if (value.profiles.some(p => p.execution === 'EXTERNAL'
     ? value.entryPoint !== 'BUSINESS_CHAT' || p.id === value.defaultProfileId || !isWorker(p.external)
       || p.readActions.length || p.writeActions.length || p.delegatedProfiles?.length
-    : 'external' in p || p.execution !== undefined && p.execution !== 'INTERNAL'))
+      || 'managerGuidance' in p && (typeof p.managerGuidance !== 'string' || !p.managerGuidance.trim() || p.managerGuidance.length > 4000)
+    : 'external' in p || 'managerGuidance' in p || p.execution !== undefined && p.execution !== 'INTERNAL'))
     throw new Error('Invalid specialist execution settings. The draft has not been changed.')
   return structuredClone(value) as Workflow
 }
@@ -164,6 +165,10 @@ function WorkflowForm({ initial, workflow, canEdit, canAdmin, onCancel }: {
       || JSON.stringify(read(current.behaviorConfig)) !== JSON.stringify(baseline))
       throw new Error('The saved workflow changed. Reload before editing it again.')
     const proposed = structuredClone(value); delete proposed.compiled; delete proposed.contentHash
+    for (const item of proposed.profiles) {
+      if (!item.managerGuidance?.trim()) delete item.managerGuidance
+      if (!item.external) delete item.external
+    }
     const behavior = { ...(current.behaviorConfig as Record<string, unknown>), workflowAssistance: proposed }
     const updated = await updateDeploymentDraft(current.id, { behaviorConfig: external ? withSkillBindings(behavior, 'TASK', readSkillBindings(behavior)) : behavior })
     if (updated.deploymentId !== initial.deploymentId || updated.id !== current.id) throw new Error('The saved response has a different resource scope.')
@@ -186,7 +191,8 @@ function WorkflowForm({ initial, workflow, canEdit, canAdmin, onCancel }: {
     || !!value.managedTeam && (!Number.isInteger(value.managedTeam.continuityMinutes) || value.managedTeam.continuityMinutes < 0
       || value.managedTeam.continuityMinutes > 60 || value.policy.maxModelCalls < 3 || !value.goal?.enabled)
     || !!bindingError || !!remote.length && value.policy.maxWriteSteps < 1
-    || team && value.enabled && value.profiles.some(item => item.id !== value.defaultProfileId && !item.external && !item.readActions.length && !item.writeActions.length)
+    || team && value.enabled && value.profiles.some(item => item.id !== value.defaultProfileId && !item.external
+      && !(remote.length && item.execution === 'INTERNAL') && !item.readActions.length && !item.writeActions.length)
     || limitFields.some(([key, , min, max]) => !Number.isInteger(value.policy[key]) || value.policy[key] < min || value.policy[key] > max)
     || value.policy.maxWriteSteps > value.policy.maxActionSteps
     || !validGoalPolicy(value.goal)
@@ -299,7 +305,8 @@ function WorkflowForm({ initial, workflow, canEdit, canAdmin, onCancel }: {
           if (next === !!worker) return
           if ((worker || profile.readActions.length || profile.writeActions.length)
             && !window.confirm(next ? 'Remove the selected local tools from this specialist?' : 'Remove the external connection from this specialist?')) return
-          updateProfile({ execution: next ? 'EXTERNAL' : 'INTERNAL', external: next ? newWorker() : undefined, readActions: [], writeActions: [] })
+          updateProfile({ execution: next ? 'EXTERNAL' : 'INTERNAL', external: next ? newWorker() : undefined,
+            managerGuidance: undefined, readActions: [], writeActions: [] })
         }}>
         <MenuItem value="INTERNAL">Internal</MenuItem>
         <MenuItem value="EXTERNAL">External</MenuItem>
@@ -309,6 +316,10 @@ function WorkflowForm({ initial, workflow, canEdit, canAdmin, onCancel }: {
       <TextField label="Outcome" value={profile.purpose} disabled={disabled} inputProps={{ maxLength: 500 }} onChange={event => updateProfile({ purpose: event.target.value })} />
       <TextField multiline minRows={5} maxRows={14} label="Instructions" value={profile.instructions} disabled={disabled} inputProps={{ maxLength: 8000 }}
         helperText={`${profile.instructions.length} / 8000 characters`} onChange={event => updateProfile({ instructions: event.target.value })} />
+      {worker && <TextField multiline minRows={3} maxRows={12} label="Manager guidance (optional)"
+        value={profile.managerGuidance ?? ''} disabled={disabled} inputProps={{ maxLength: 4000 }}
+        helperText={`${profile.managerGuidance?.length ?? 0} / 4000 characters`}
+        onChange={event => updateProfile({ managerGuidance: event.target.value })} />}
       {!team && !worker && <TextField select size="small" label={value.goal && !value.goal.enabled ? 'Stored delegated profiles' : 'Delegated profiles'} value={profile.delegatedProfiles ?? []} disabled={disabled || !value.goal?.enabled && !profile.delegatedProfiles?.length}
         helperText={value.goal && !value.goal.enabled && profile.delegatedProfiles?.length ? 'Inactive in Quick edit.' : undefined}
         SelectProps={{ multiple: true, displayEmpty: true, renderValue: selected => (selected as string[]).map(id => value.profiles.find(item => item.id === id)?.name ?? id).join(', ') || 'None' }}

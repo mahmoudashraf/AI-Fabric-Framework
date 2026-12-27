@@ -56,6 +56,9 @@ class AdaptiveReviewTest {
         row.put("pending",cmd);
     }
     private void candidates() {
+        candidates(1);
+    }
+    private void candidates(int count) {
         store(event(1,"progress","start",1));
         var first = event(2,"observation","start",1);
         first.withObject("/data").putArray("decisionOptions").add("ADVANCE");
@@ -66,9 +69,99 @@ class AdaptiveReviewTest {
         ack("next",2);
         var result = event(3,"observation","next",2);
         result.withObject("/data").putArray("decisionOptions").add("FOLLOW_UP").add("FINISH");
-        result.withArray("/data/results").addObject().put("ref","r1").put("revision",1).put("summary","Query")
-            .putArray("contraryRefs");
+        for (int i=1; i<=count; i++) result(result, "r"+i, 1);
         store(result);
+    }
+    private void result(ObjectNode event, String ref, int revision) {
+        event.withArray("/data/results").addObject().put("ref",ref).put("revision",revision)
+            .put("summary","Query").putArray("contraryRefs");
+    }
+    private void follow(String... ids) {
+        command("check",Map.of("option","FOLLOW_UP","instruction","Check the current topic","evidenceRefs",List.of("e1"),
+            "resultRefs",Arrays.stream(ids).map(id -> Map.of("ref",id,"revision",1)).toList()));
+        ack("check",3);
+    }
+    private void discovery(int count) {
+        binding.withObject("/decisionProfile").put("id","adaptive.v2");
+        candidates(count);
+    }
+    @Test void expandedFollowUpHasOrderedRevisionsAndFreshIds() {
+        discovery(3);
+        follow("r3","r2");
+        var answer=event(4,"completed","check",3);
+        result(answer,"r3",2);
+        result(answer,"r2",2);
+        result(answer,"r4",1);
+        store(answer);
+        row.put("coveredThrough",4).put("segmentWake",4).putArray("coverage").add("e1");
+        assertEquals(4,AdaptiveReview.review(row).candidates().size());
+        assertEquals(3,row.at("/reviewIndex/r1/eventSeq").asInt());
+        for (String id : List.of("r2","r3","r4"))
+            assertEquals(row.at("/events/4/digest"),row.at("/reviewIndex/"+id+"/digest"));
+    }
+    @Test void zeroTargetsAreNotMissingTargetsOrNewAuthority() {
+        discovery(0);
+        assertThrows(AdaptiveReview.InvalidChoice.class, () -> command("attack",
+            Map.of("option","FOLLOW_UP","instruction","Inspect","evidenceRefs",List.of("e1"))));
+        assertThrows(AdaptiveReview.InvalidChoice.class, () -> command("attack",
+            Map.of("option","FOLLOW_UP","instruction","Inspect","evidenceRefs",List.of("other"),"resultRefs",List.of())));
+        follow();
+        assertTrue(row.at("/adaptiveCommands/check/resultRefs").isArray());
+        var answer=event(4,"completed","check",3);
+        for(int i=0;i<12;i++) result(answer,"fresh"+i,1);
+        store(answer);
+        assertEquals(12,row.path("reviewIndex").size());
+    }
+    @Test void discoveriesCannotReplaceTargetsExceedCapacityOrChangeOldIds() {
+        discovery(3);
+        follow("r1","r2");
+        var valid=event(4,"completed","check",3);
+        result(valid,"r1",2);
+        result(valid,"r2",2);
+        var bad=new ArrayList<ObjectNode>();
+        var swapped=event(4,"completed","check",3);
+        result(swapped,"r2",2);
+        result(swapped,"r1",2);
+        bad.add(swapped);
+        var missed=event(4,"completed","check",3);
+        result(missed,"fresh",1);
+        bad.add(missed);
+        for (String existing : List.of("r1","r3")) {
+            var duplicate=valid.deepCopy();
+            result(duplicate,existing,1);
+            bad.add(duplicate);
+        }
+        var jump=valid.deepCopy();
+        result(jump,"fresh",2);
+        bad.add(jump);
+        var contrary=valid.deepCopy();
+        result(contrary,"fresh",1);
+        contrary.withArray("/data/results/2/contraryRefs").add("r3");
+        bad.add(contrary);
+        var over=valid.deepCopy();
+        for (int i=0;i<10;i++) result(over,"new"+i,1);
+        bad.add(over);
+        for (var candidate : bad)
+            assertThrows(ResponseStatusException.class,()->accept(row.deepCopy(),candidate,binding,mapper.writeValueAsBytes(candidate)));
+    }
+    @Test void fullIndexAllowsRevisionsOnly() {
+        discovery(12);
+        assertThrows(AdaptiveReview.InvalidChoice.class, this::follow);
+        follow("r1");
+        var answer=event(4,"completed","check",3);
+        result(answer,"r1",2);
+        store(answer);
+        assertEquals(12,row.path("reviewIndex").size());
+    }
+    @Test void v1CannotGainDiscoveriesOrLargerObservations() {
+        assertThrows(ResponseStatusException.class, () -> new AdaptiveReviewTest().candidates(3));
+        candidates();
+        assertThrows(AdaptiveReview.InvalidChoice.class, this::follow);
+        follow("r1");
+        var answer=event(4,"completed","check",3);
+        result(answer,"r1",2);
+        result(answer,"new",1);
+        assertThrows(ResponseStatusException.class,()->store(answer));
     }
     @Test void finishWaitsForCommandAndStatusNotJustTerminal() {
         candidates();

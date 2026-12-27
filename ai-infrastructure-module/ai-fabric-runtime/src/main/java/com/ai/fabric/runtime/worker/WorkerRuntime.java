@@ -699,7 +699,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
             if (state == ExternalAssignmentHost.State.DECISION && binding.has("decisionProfile")) {
                 refs.clear();
                 refs.addAll(AdaptiveReview.strings(event.at("/data/evidenceRefs")));
-                offer = AdaptiveReview.offer(event.required("data"));
+                offer = AdaptiveReview.offer(row, event.required("data"));
             }
             if (state == ExternalAssignmentHost.State.DECISION && refs.isEmpty())
                 state = ExternalAssignmentHost.State.INPUT_REQUIRED;

@@ -17,6 +17,8 @@ public final class ExternalWorkerBinding {
     public static final String CAPABILITY = "external-worker-runs-v1";
     public static final String CAPABILITY_GRANTS = "external-specialists-v2";
     public static final String CAPABILITY_ADAPTIVE = "external-worker-adaptive-v1";
+    public static final String CAPABILITY_DISCOVERY = "external-worker-adaptive-v2";
+    public static final String CAPABILITY_GUIDANCE = "external-specialist-manager-guidance-v1";
     public static final String PROPOSAL = "worker_record_proposal";
     public static final String PINS = "workerActionPins";
     private static final List<String> COMMANDS = List.of("startAction", "steerAction", "statusAction", "cancelAction");
@@ -106,10 +108,15 @@ public final class ExternalWorkerBinding {
         positive(worker, "maxSteers", adaptive ? 6 : 1_000);
         if (adaptive) {
             var profile = worker.path("decisionProfile");
-            require(profile.isObject() && profile.size() == 3 && "adaptive.v1".equals(profile.path("id").textValue())
-                && "sha256:2b16dbcd8d51fef21b2b7eaeb84a9bd4489dde819bc42da7a0d8d10edb9ff1f5".equals(profile.path("decisionDigest").textValue())
+            boolean discovery = "adaptive.v2".equals(profile.path("id").textValue());
+            String decision = discovery ? "sha256:0d8a5afa25abdf04806bcab06e6843e1aa35ea7dbc78fbf278380452a5e576c9"
+                : "sha256:2b16dbcd8d51fef21b2b7eaeb84a9bd4489dde819bc42da7a0d8d10edb9ff1f5";
+            require(profile.isObject() && profile.size() == 3 && (discovery || "adaptive.v1".equals(profile.path("id").textValue()))
+                && decision.equals(profile.path("decisionDigest").textValue())
                 && "sha256:92627cf45f2b1de6169c65ffec5712cc08572ba44f1b90b126b6cd2237517198".equals(profile.path("outcomeDigest").textValue()),
                 "Review the decision and outcome schemas for this external worker.");
+            if (discovery) require(worker.path("maxEventBytes").asInt() >= 8192 && worker.path("maxEventBytes").asInt() <= 32768,
+                "Discovery requires a signed event size between 8192 and 32768 bytes.");
             require(worker.path("maxEvents").asInt() >= worker.path("maxSteers").asInt() + 1,
                 "Reserve room for the initial observation and all replies, including the terminal event.");
         }

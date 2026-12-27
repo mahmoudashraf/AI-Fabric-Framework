@@ -25,6 +25,8 @@ class RuntimeCapabilityManifestServiceTest {
             "conversational-autonomy-v1",
             "conversational-autonomy-600s-v1",
             "external-worker-adaptive-v1",
+            "external-worker-adaptive-v2",
+            "external-specialist-manager-guidance-v1",
             "specialist-chains",
             "jdbc-specialist-chain-state",
             "smart-brain-durable-operations",
@@ -69,7 +71,7 @@ class RuntimeCapabilityManifestServiceTest {
         assertThat(strings(manifest.path("capabilities"))).doesNotContain("runtime-cold-maintenance-generation-adoption-v1");
         Map<String, Object> projection = service.manifestProjection();
         assertThat(projection).containsEntry("schemaVersion", "loomai-runtime-capabilities-v1");
-        assertThat(projection).containsEntry("aiFabricVersion", "0.8.83");
+        assertThat(projection).containsEntry("aiFabricVersion", "0.8.84");
         assertThat(strings(manifest.path("capabilities"))).contains("background-application-task-v1", "conversation-delegation-v1", "managed-workflow-team-v1",
             "external-worker-runs-v1", "external-specialists-v2", "mcp-live-progress-v1");
         assertThat(strings(manifest.path("migrationIds"))).contains("external-worker-runs-v31");
