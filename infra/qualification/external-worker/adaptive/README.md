@@ -95,6 +95,34 @@ and the reconstructed manager outcome against the receiver's expected JSON.
 This is a simulated provider and transport, not a live model or MCP run.
 Receiver tests also cover rejected late decisions and oversized observations.
 
+## Durable completion checks
+
+Run these with the same private fixture directory as above:
+
+```sh
+mvn -B -ntp -f ai-infrastructure-module/pom.xml -pl ai-fabric-runtime -am \
+  -Dtest=WorkerJourneyTest,ReviewCheckpointStoreTest,AdaptiveReviewPairTest \
+  -Dsurefire.failIfNoSpecifiedTests=false test
+```
+
+- A direct FINISH has only the offered option and evidence references. If
+  the planner adds an instruction, repair the choice only before any command
+  intent exists. Never infer a failed dispatch from a missing acknowledgement.
+- In Framework 0.8.83 the final selection is part of the planner's view of
+  the last step. For direct and team goals the Runtime stores the selection
+  as a separate non-write entry in the same encrypted checkpoint transaction.
+  It does not edit the original action or assignment receipt. Verify both
+  reopening the completed checkpoint and rejecting a changed action receipt.
+- Signed delivery reads the committed selection and checks each latest
+  candidate revision. Durable JSON uses arbitrary-precision integers. Only
+  exact, positive revisions in range can be restored; never truncate or
+  coerce strings to obtain a match.
+- Distinguish worker completion, final manager disposition and delivery.
+  A saved finding or a FINISH receipt alone does not pass either route.
+  A signed negative settlement closes the attempt, not the qualification.
+  After a failure, preserve the findings, receipts and cumulative usage.
+  Require a new owner approval for another attempt.
+
 ## Before opening starts
 
 - Keep the existing fixed binding until both immutable images, schema pins,
@@ -152,3 +180,28 @@ Receiver tests also cover rejected late decisions and oversized observations.
    with a new verified release of the retained configuration and matching
    app and worker pins. Preserve additive tables, counters and receipts.
    Do not restart a drained writer or replay paid work.
+
+## Demo qualification, 2026-12-27 UTC
+
+Runtime source `afc1a1e35` with Framework 0.8.83 and the matching ProdUS
+receiver and SOURCE worker passed a one-topic, read-only review on both
+paths. The same published Brain configuration had a 600-second limit.
+The two runs used distinct owner approvals and separate worker sessions.
+Chat approval alone did not start work. Each session advanced from the
+overview to the selected topic and finished without a follow-up.
+
+| Route | Runtime elapsed | Manager calls | Commands / events | Reviewed findings |
+| --- | ---: | ---: | ---: | ---: |
+| Direct | 94 s | 8 | 3 / 3 | 2 |
+| Specialist chat | 107 s | 4 | 3 / 3 | 2 |
+
+Elapsed time is creation to terminal commit, not browser latency. Calls
+exclude the separate repository worker. These are individual observations,
+not a performance comparison. Both checkpoints contained the manager
+decision, and both signed outcomes were acknowledged with matching source
+event digests and latest revisions. Reopening the product preserved both
+successful reviews and kept the earlier expired and partial attempts separate.
+
+This verifies shadow delivery, not promotion or automatic assignment.
+The optional follow-up was exercised by the paired fixtures, not selected
+by either live run. No public starts were enabled by the qualification.
