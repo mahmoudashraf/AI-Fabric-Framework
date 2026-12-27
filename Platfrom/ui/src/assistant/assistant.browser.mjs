@@ -92,6 +92,7 @@ async function run(name, work, options = {}) {
     if (requestedSession) session = sessions.get(requestedSession)
     if (path === '/api/platform/auth/session') return send({ actorId: 'actor-37', customerId: 'customer-37', role: 'CUSTOMER_ADMIN', authenticationMode: 'SUPABASE', authenticated: true })
     if (workflowDraft && path === '/api/deployments/brain-37/workflow-actions') return send({ deploymentId: 'brain-37', readActions: options.background ? ['read_catalogue'] : ['authoring_get_context'], writeActions: options.background ? ['authoring_update_draft', 'save_catalogue'] : ['authoring_update_draft'] })
+    if (options.workerAdmin && path === '/api/deployments/brain-37/mcp-connections') return send({ deploymentId: 'brain-37', connections: [] })
     if (workflowDraft && path === '/api/deployments/brain-37/draft') return send(workflowDraft)
     if (workflowDraft && path === '/api/deployment-drafts/draft-same' && method === 'PUT') { workflowDraft = { ...workflowDraft, ...input }; return send(workflowDraft) }
     if (path === '/api/configuration-assistant/status') return send({ enabled: !options.unavailable, ready: !options.unavailable, engine: 'CONFIGURED_BRAIN', documentFetchEnabled: Boolean(options.url), unavailableReason: options.unavailable ? 'Authoring provider is not configured.' : '', ...(options.missingAutonomousAvailability ? {} : { autonomousEnabled, autonomousUnavailableReason }), validationFeedback: options.validationFeedback === null ? undefined : options.validationFeedback ?? { defaultEnabled: true, maxCorrections: 2 } })
@@ -103,7 +104,7 @@ async function run(name, work, options = {}) {
     if (path.endsWith('/target-profiles')) return send([{ id: 'target-stage', name: 'Customer staging', environmentName: 'staging', active: true }])
     if (path.endsWith('/releases') || path.endsWith('/versions')) return send([])
     if (path === '/api/deployments/brain-37/marketplace-installs') return send([])
-    if (path === '/api/deployments/brain-37/workspace') return send({ deployment: { id: 'brain-37', name: 'Customer knowledge', behaviorType: 'CONVERSATIONAL', binding: { customerId: 'customer-37' } }, access: { canEdit: true }, template: {} })
+    if (path === '/api/deployments/brain-37/workspace') return send({ deployment: { id: 'brain-37', name: 'Customer knowledge', behaviorType: 'CONVERSATIONAL', binding: { customerId: 'customer-37' } }, access: { canEdit: true, canAdmin: options.workerAdmin }, template: {} })
     if (path === '/api/deployments/brain-37/draft') return send({ id: 'draft-same', deploymentId: 'brain-37', revisionNumber: 1, entityConfig: {}, actionsConfig: options.aiWorkspace ? { actions: complete && session?.turns.at(-1)?.status === 'SAVED' ? options.aiWorkspace : [] } : undefined, providerConfig: { llmProvider: 'openai', embeddingProvider: 'openai', openaiModel: model }, behaviorConfig: { type: 'CONVERSATIONAL', executionExtensions: [], specialistAssistance: { enabled: false, areas: [], resolutions: [], limits: { maxDecisions: 4, maxWorkerInvocations: 2, maxParallelWorkers: 2, deadlineSeconds: 75 } } } })
     if (path.endsWith('/secret-usage')) return send({ secrets: [] })
     if (path.endsWith('/provider-connectivity')) return send({ managedVectorTargets: [], probes: [], effectiveSecretResolutions: [] })
@@ -1512,6 +1513,39 @@ try {
     await page.screenshot({ path: join(evidence, 'background-autonomy-390.png'), fullPage: true })
   }, { path: '/smart-brains/brain-37/responses?workflowForm&background', viewport: { width: 390, height: 844 },
     background: true, workflowDraft: { id: 'draft-same', deploymentId: 'brain-37', behaviorConfig: { type: 'CONVERSATIONAL', other: 'keep' } } })
+  const externalReview = {
+    id: 'review', name: 'Reviewer', execution: 'EXTERNAL', purpose: 'Review evidence.', instructions: 'Use approved observations.',
+    readActions: [], writeActions: [], managerGuidance: 'Check for gaps.',
+    external: { bindingId: 'review', revision: 4, applicationSubject: 'app:reviews', workerKeyId: 'worker', deliveryKeyId: 'app',
+      deliveryUrl: 'https://example.org/reviews/events', startAction: 'start', steerAction: 'steer', statusAction: 'status', cancelAction: 'cancel',
+      maxSteers: 4, maxCalls: 24, maxTokens: 500000, maxCostMicros: 100000, maxEvents: 500, maxEventBytes: 32768, gapSeconds: 60, retentionSeconds: 604800 },
+  }
+  for (const width of [390, 1440]) await run(`workflow execution guidance round-trip at ${width}`, async ({ page, calls }) => {
+    const section = page.getByRole('region', { name: 'Conversation team', exact: true })
+    const label = 'Execution guidance (optional)'
+    const field = section.getByLabel(label, { exact: true })
+    await section.getByRole('combobox', { name: /Specialist profile/ }).click()
+    assert.equal(await field.count(), 0)
+    await page.getByRole('option', { name: 'Reviewer', exact: true }).click()
+    assert.equal(await field.inputValue(), externalReview.managerGuidance)
+    const guidance = 'Investigate missing evidence on the same topic.'
+    await field.fill(guidance)
+    await section.getByRole('button', { name: 'Save workflow draft', exact: true }).click()
+    await section.getByText('Workflow draft saved. Publish and apply to update the assistant.', { exact: true }).waitFor()
+    const writes = calls.filter(call => call.method === 'PUT')
+    assert.equal(writes.length, 1)
+    const saved = writes[0].input.behaviorConfig.workflowAssistance
+    assert.deepEqual(saved.profiles[1], { ...externalReview, managerGuidance: guidance })
+    assert.equal('managerGuidance' in saved.profiles[0], false)
+    assert.equal(saved.enabled, false)
+    assert.equal(calls.filter(call => /publish|\/apply$|\/turns$/.test(call.path)).length, 0)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  }, { path: '/smart-brains/brain-37/responses?workflowForm', viewport: { width, height: 844 }, workerAdmin: true, workflowDraft: {
+    id: 'draft-same', deploymentId: 'brain-37', actionsConfig: { actions: [] }, behaviorConfig: { type: 'CONVERSATIONAL', workflowAssistance: {
+      entryPoint: 'BUSINESS_CHAT', enabled: false, defaultProfileId: 'manager', taskBindings: [],
+      profiles: [{ id: 'manager', name: 'Manager', purpose: 'Answer.', instructions: 'Check evidence.', readActions: [], writeActions: [], delegatedProfiles: ['review'] }, externalReview],
+      policy: { maxActionSteps: 8, maxWriteSteps: 3, maxModelCalls: 16, maxCorrections: 2, deadlineSeconds: 120 },
+    } } } })
   await run('workflow editor saves prompts, bounded limits and tool switches without dropping unknown configuration', async ({ page, calls }) => {
     const section = page.getByRole('region', { name: 'Configuration workflows', exact: true })
     await section.getByLabel('Instructions', { exact: true }).fill('Use the actual receipts and explain the saved draft changes.')

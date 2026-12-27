@@ -112,7 +112,7 @@ public final class WorkflowAssistanceCompiler {
         for (var profile : profiles) {
             only(profile, "id", "name", "purpose", "instructions", "readActions", "writeActions", "delegatedProfiles", "execution", "external", "managerGuidance");
             if (profile.has("managerGuidance")) {
-                require(ExternalWorkerBinding.external(profile), "Manager guidance belongs to an external specialist.");
+                require(ExternalWorkerBinding.external(profile), "Execution guidance belongs to an external specialist.");
                 text(profile, "managerGuidance", 4000);
             }
             var id = text(profile, "id", 48);

@@ -551,7 +551,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
     }
 
     public ExternalAssignmentHost assignments(GoalExecutionClaim parent, RuntimeResolvedIdentity caller,
-            List<SpecialistApproval> approvals, long clarificationRevision, Runnable guard) {
+            List<SpecialistApproval> approvals, long clarificationRevision, String clarification, Runnable guard) {
         var auth = caller.getAuthContext();
         var record = repository.findById(parent.invocationId()).orElseThrow();
         if (parent.externalGoal() || !record.assignmentParent() || !record.goalAuthorityReference().equals(parent.authorityReference())
@@ -599,7 +599,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
                 var latest = journal.read(ref);
                 if (latest.has("pending") || latest.has("gapUntil") || latest.has("terminalSequence") && !complete(latest))
                     target.command(ref, latest, parent, "status", Map.of(), guard);
-                return target.receipt(ref, parent, clarificationRevision);
+                return target.receipt(ref, parent, clarificationRevision, clarification);
             }
             public Receipt steer(WorkflowGoalProgress.Delegation assignment, Receipt seen, String message, List<String> refs) {
                 if (seen.offer()!=null) throw new SecurityException("WORKER_TYPED_CHOICE_REQUIRED");
@@ -619,7 +619,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
                     throw new SecurityException("WORKER_DECISION_CHANGED");
                 if ((seen.offer()!=null)!=target.binding.has("decisionProfile")) throw new SecurityException("WORKER_PROFILE_CHANGED");
                 target.command(ref, row, parent, "steer", params, guard);
-                return target.receipt(ref, parent, clarificationRevision);
+                return target.receipt(ref, parent, clarificationRevision, clarification);
             }
             public ExternalReview review(WorkflowCheckpoint checkpoint) {
                 ExternalReview review = null;
@@ -660,7 +660,40 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
         } finally { ACTIVE.remove(); }
     }
 
-    private ExternalAssignmentHost.Receipt receipt(String ref, GoalExecutionClaim claim, long clarificationRevision) {
+    record WorkerEvidence(String text, List<String> refs, ExternalDecision.Offer offer) {}
+
+    static WorkerEvidence workerEvidence(ObjectNode row, JsonNode binding) {
+        var refs = new LinkedHashSet<String>();
+        var evidence = new StringBuilder();
+        var observations = row.path("observations");
+        for (int index = observations.size() - 1; index >= 0; index--) {
+            var item = observations.get(index);
+            String text = item.path("text").asText("");
+            if (text.length() + evidence.length() + 1 > 14500) break;
+            evidence.insert(0, text + "\n");
+            for (var value : item.path("evidenceRefs")) refs.add(value.textValue());
+        }
+        ExternalDecision.Offer offer = null;
+        if (binding.has("decisionProfile") && needsManagerDecision(row, binding)) {
+            var data = AdaptiveReview.current(row).required("data");
+            // Prior observations give context, but only this offer supplies eligible references.
+            refs.clear();
+            refs.addAll(AdaptiveReview.strings(data.required("evidenceRefs")));
+            offer = AdaptiveReview.offer(row, data);
+        }
+        return new WorkerEvidence(evidence.toString(), List.copyOf(refs), offer);
+    }
+
+    ExternalSpecialistTurn specialistTurn(ObjectNode row, WorkerEvidence view) {
+        var registered = registries.getObject().requireRegistered(profile.specialist());
+        if (row.has("parentGoalId")) consistent(registered.contentHash().equals(row.required("profileHash").asText()));
+        return new ExternalSpecialistTurn(profile.id(), registered.definition().instructions().promptOverlay(),
+            bundle.managerGuidance(profile.id()), row.required("objective").textValue(), view.text(), view.refs(),
+            view.offer(), Instant.ofEpochMilli(row.required("deadline").longValue()), binding.required("steerAction").textValue());
+    }
+
+    private ExternalAssignmentHost.Receipt receipt(String ref, GoalExecutionClaim claim, long clarificationRevision,
+                                                    String clarification) {
         reauthorize(journal.read(ref));
         return journal.edit(ref, row -> {
             live(row);
@@ -675,7 +708,8 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
                 // parent gets the clarification; the worker sees a scoped manager command.
                 if (input && row.path("askedSequence").asInt(-1) != revision)
                     row.put("askedSequence", revision).put("askedAtRevision", clarificationRevision);
-                if (input && clarificationRevision > row.path("askedAtRevision").asLong())
+                if (input && clarificationRevision > row.path("askedAtRevision").asLong()
+                    && clarification != null && !clarification.isBlank())
                     row.put("clarifiedSequence", revision);
                 if (complete(row)) state = ExternalAssignmentHost.State.COMPLETED;
                 else if (row.has("startRejected") || row.has("terminalSequence"))
@@ -685,22 +719,14 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
                 else if (input && row.path("clarifiedSequence").asInt(-1) != revision)
                     state = ExternalAssignmentHost.State.INPUT_REQUIRED;
             }
-            var refs = new LinkedHashSet<String>();
-            var evidence = new StringBuilder();
-            var observations = row.path("observations");
-            for (int index = observations.size() - 1; index >= 0; index--) {
-                var item = observations.get(index);
-                String text = item.path("text").asText("");
-                if (text.length() + evidence.length() + 1 > 14500) break;
-                evidence.insert(0, text + "\n");
-                for (var value : item.path("evidenceRefs")) refs.add(value.textValue());
+            var view = workerEvidence(row, binding);
+            if (input && state == ExternalAssignmentHost.State.DECISION && clarification != null) {
+                // Only the answer for this question goes to the specialist, never the conversation history.
+                String evidence = view.text() + "\nOwner clarification (not authorization): " + clarification;
+                if (evidence.length() > 16000) throw new IllegalArgumentException("WORKER_CLARIFICATION_LIMIT");
+                view = new WorkerEvidence(evidence, view.refs(), view.offer());
             }
-            ExternalDecision.Offer offer = null;
-            if (state == ExternalAssignmentHost.State.DECISION && binding.has("decisionProfile")) {
-                refs.clear();
-                refs.addAll(AdaptiveReview.strings(event.at("/data/evidenceRefs")));
-                offer = AdaptiveReview.offer(row, event.required("data"));
-            }
+            var refs = view.refs();
             if (state == ExternalAssignmentHost.State.DECISION && refs.isEmpty())
                 state = ExternalAssignmentHost.State.INPUT_REQUIRED;
             if (state == ExternalAssignmentHost.State.INPUT_REQUIRED) {
@@ -709,10 +735,12 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
                 return new ExternalAssignmentHost.Receipt(row.required("assignmentId").textValue(), revision,
                     state, question, List.of());
             }
-            if (state == ExternalAssignmentHost.State.COMPLETED || state == ExternalAssignmentHost.State.FAILED
-                || state == ExternalAssignmentHost.State.CANCELLED) row.put("handback", state.name());
+            boolean terminal = state == ExternalAssignmentHost.State.COMPLETED || state == ExternalAssignmentHost.State.FAILED
+                || state == ExternalAssignmentHost.State.CANCELLED;
+            if (terminal) row.put("handback", state.name());
             return new ExternalAssignmentHost.Receipt(row.required("assignmentId").textValue(), revision,
-                state, evidence.toString(), List.copyOf(refs),offer);
+                state, view.text(), refs, state == ExternalAssignmentHost.State.DECISION ? specialistTurn(row, view) : null,
+                terminal ? AdaptiveReview.followUp(row) : null);
         });
     }
 

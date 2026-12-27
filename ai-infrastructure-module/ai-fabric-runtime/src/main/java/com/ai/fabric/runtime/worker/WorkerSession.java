@@ -46,6 +46,8 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
     private record SeenFinding(String id, int revision) {}
     private Map<String,SeenFinding> seen = Map.of();
     private int observedThrough;
+    private int decisionWake = -1;
+    private long decisionJobRevision = -1;
     private boolean promptedForReview;
     private boolean awaitingFirstObservation;
     private boolean checkedFinalCoverage;
@@ -193,6 +195,21 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
         return host.bundle.managerGuidance(host.profile.id());
     }
 
+    @Override public ExternalSpecialistTurn directSpecialistTurn() {
+        lease();
+        var row = host.journal.read(ref);
+        active(row);
+        if (row.has("parentGoalId")) throw new SecurityException("WORKER_EXECUTION_MISMATCH");
+        if (!needsManagerDecision(row, binding) || awaitingDecisionResult(row)) return null;
+        host.reauthorize(row);
+        var view = WorkerRuntime.workerEvidence(row, binding);
+        if (view.refs().isEmpty()) return null;
+        observedThrough = row.required("through").asInt();
+        decisionWake = row.required("wake").asInt();
+        decisionJobRevision = row.required("jobRevision").asLong();
+        return host.specialistTurn(row, view);
+    }
+
     @Override public Map<String,Object> directiveContext() {
         lease();
         var current = host.journal.read(ref);
@@ -200,6 +217,8 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
         var latest = reconcileFinalCoverage(current);
         active(latest);
         var directive = host.mapper.createObjectNode();
+        if (binding.has("decisionProfile") && latest.has("terminalSequence"))
+            directive.set("workerFollowUp", host.mapper.valueToTree(AdaptiveReview.followUp(latest).view()));
         for (String key : List.of("remoteState","input","coverage","scope","terminalSequence","gapUntil","through"))
             if (latest.has(key)) directive.set(key, latest.get(key));
         directive.put("started",latest.has("startIntent")).put("commandPending",latest.has("pending"));
@@ -548,6 +567,9 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
                     wire.set("evidenceScope",row.required("scope"));
                 }
                 case "steer" -> {
+                    if (decisionWake >= 0 && (decisionWake != row.path("wake").asInt()
+                        || decisionJobRevision != row.path("jobRevision").asLong() || !needsManagerDecision(row,binding)))
+                        return null;
                     if (assignmentGuard != null && (!snapshot.required("jobRevision").equals(row.path("jobRevision"))
                         || !snapshot.required("wake").equals(row.path("wake")) || !needsManagerDecision(row, binding)))
                         throw new SecurityException("WORKER_DECISION_STALE");

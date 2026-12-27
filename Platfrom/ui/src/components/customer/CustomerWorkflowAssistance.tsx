@@ -316,7 +316,7 @@ function WorkflowForm({ initial, workflow, canEdit, canAdmin, onCancel }: {
       <TextField label="Outcome" value={profile.purpose} disabled={disabled} inputProps={{ maxLength: 500 }} onChange={event => updateProfile({ purpose: event.target.value })} />
       <TextField multiline minRows={5} maxRows={14} label="Instructions" value={profile.instructions} disabled={disabled} inputProps={{ maxLength: 8000 }}
         helperText={`${profile.instructions.length} / 8000 characters`} onChange={event => updateProfile({ instructions: event.target.value })} />
-      {worker && <TextField multiline minRows={3} maxRows={12} label="Manager guidance (optional)"
+      {worker && <TextField multiline minRows={3} maxRows={12} label="Execution guidance (optional)"
         value={profile.managerGuidance ?? ''} disabled={disabled} inputProps={{ maxLength: 4000 }}
         helperText={`${profile.managerGuidance?.length ?? 0} / 4000 characters`}
         onChange={event => updateProfile({ managerGuidance: event.target.value })} />}

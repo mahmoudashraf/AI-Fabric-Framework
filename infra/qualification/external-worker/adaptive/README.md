@@ -11,10 +11,10 @@ the repository root (Node 20, JDK 21, Unix). Supply the Runtime test
 classpath through CR01_CLASSPATH, or use the current checkout's existing
 WorkerJsonTest Surefire report and xmllint. No downloads or service starts.
 
-## Manager guidance and discovery (Framework 0.8.84, Platform 1.1.24)
+## Execution guidance and discovery (Framework 0.8.85, Platform 1.1.25)
 
 In Console, open the Brain's **Conversation team** in Advanced, select an
-external specialist, and edit **Manager guidance (optional)**. Save the
+external specialist, and edit **Execution guidance (optional)**. Save the
 workflow draft, review it, publish and apply. This is a Brain administrator
 change. To remove the guidance clear the field. In the authored configuration
 it is a sibling of `instructions`, not a property of the connection:
@@ -26,14 +26,26 @@ it is a sibling of `instructions`, not a property of the connection:
 ```
 
 The field (`workflowAssistance.profiles[].managerGuidance`, up to 4000
-characters) is part of the published workflow hash. It is guidance for the
-existing manager, not a worker prompt or a new permission. At delegation only
-eligible approved external profiles supply guidance. Steering uses the active
-profile, and review uses the assigned profiles and their pinned definitions.
-Direct runs use the bound profile. Internal specialist calls do not receive it.
-It is not added to MCP parameters, grants or observation text. The manager
-still owns the answer. Brains without guidance require no new capability for
-this field; those with it require `external-specialist-manager-guidance-v1`.
+characters) is part of the published workflow hash. The Console label
+changed, not the stored field. Do not republish a draft merely to rename
+the field. Guidance grants no permission and is not added to MCP parameters,
+grants or observation text. Configured guidance still requires
+`external-specialist-manager-guidance-v1`.
+
+For either entry point, verify the running artifact advertises
+`external-specialist-shared-execution-v1`. The active external specialist
+uses its own published instructions and guidance to choose from the
+current offer. A direct call returns its specialist report to the application.
+In chat the manager delegates, then reviews the verified evidence and answers
+the user. It does not choose intermediate commands. Other specialists do not
+receive the active specialist's decision context.
+
+For a live follow-up, match the accepted command and its observation on the
+same job and thread. The internal `workerFollowUp` view separates
+`EXECUTED` (new results and revisions counted independently) from
+`UNCONFIRMED`, `NOT_REQUESTED` and `NOT_RUN`. Only a correlated observation
+can prove a follow-up ran, even when it returned no new findings. Check the
+signed review outcome independently of the conversation's completion status.
 
 The separate opt-in `adaptive.v2` profile requires `external-worker-adaptive-v2`,
 a reviewed worker binding and a matching receiver and worker. Do not change
@@ -48,8 +60,9 @@ not change.
   when offered with remaining capacity, explicit `resultRefs: []` asks for
   new evidence on this same topic. Omitting this field is not discovery.
 - The reply must increment each target exactly once in request order, then
-  may append unseen revision-1 IDs without contrary references. The manager
-  must assess every latest finding, up to 12 distinct IDs across the review.
+  may append unseen revision-1 IDs without contrary references. The direct
+  specialist or chat manager must assess every latest finding, up to 12
+  distinct IDs across the review.
   Keep the evidence scope, receipt correlation, deadline and cost checks;
   FINISH does not carry findings. No extra worker session or implicit retry.
 - Signed events must fit the binding's UTF-8 byte limit (8192 to 32768) and
@@ -58,7 +71,8 @@ not change.
 - For offline paired verification set `PRODUS_ADAPTIVE_FIXTURES` to the
   synthetic fixture directory containing `{direct,chat}-{finish,follow,discover,expand}.json`
   and run `AdaptiveReviewPairTest` against the matching Framework build.
-  The first two suffixes exercise v1 and the last two exercise v2. These
+  The first two suffixes exercise v1 and the last two exercise v2. Include
+  `chat-private-discover.json` for the private-chat simulation. These
   fixtures are not credentials or evidence of live activation.
 
 ## Paired verification

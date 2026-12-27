@@ -2,6 +2,7 @@ package com.ai.fabric.runtime.worker;
 
 import ai.fabric.execution.gateway.ExecutionHandleStatus;
 import ai.fabric.intent.orchestration.workflow.WorkflowAllowance;
+import ai.fabric.intent.orchestration.workflow.ExternalSpecialistTurn;
 import ai.fabric.intent.orchestration.workflow.WorkflowCheckpoint;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -28,6 +29,11 @@ class AdaptiveReviewPairTest {
     @Test void chatDiscover() throws Exception { replay("chat-discover"); }
     @Test void directExpand() throws Exception { replay("direct-expand"); }
     @Test void chatExpand() throws Exception { replay("chat-expand"); }
+    @Test void privateChatDiscover() throws Exception {
+        var file = Path.of(System.getenv("PRODUS_ADAPTIVE_FIXTURES"), "chat-private-discover.json");
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.isRegularFile(file), "Optional private-chat simulation not supplied");
+        replay("chat-private-discover");
+    }
 
     private void replay(String name) throws Exception {
         var f=mapper.readTree(Files.readAllBytes(Path.of(System.getenv("PRODUS_ADAPTIVE_FIXTURES"),name+".json")));
@@ -67,7 +73,13 @@ class AdaptiveReviewPairTest {
                             .put("revision",current.path("revision").asInt());
                 }
                 var wire=mapper.createObjectNode().put("commandId",command);
-                AdaptiveReview.attachChoice(s,wire,mapper.convertValue(params,new com.fasterxml.jackson.core.type.TypeReference<>(){}),params);
+                var view = WorkerRuntime.workerEvidence(s, root);
+                var turn = new ExternalSpecialistTurn("review","Review the authorized evidence",null,
+                    "Approved question",view.text(),view.refs(),view.offer(),Instant.ofEpochMilli(s.path("deadline").asLong()),"steer");
+                var choice = turn.validate(mapper.convertValue(params,new com.fasterxml.jackson.core.type.TypeReference<>(){})).choice();
+                assertEquals(params,mapper.valueToTree(choice.parameters()));
+                assertEquals(step == 2,turn.systemPrompt().contains("\"ADVANCE\""));
+                AdaptiveReview.attachChoice(s,wire,choice.parameters(),params);
                 assertEquals(step-1,wire.get("eventSeq").intValue());
                 assertEquals(params.get("resultRefs"),wire.get("resultRefs"));
                 assertEquals(AdaptiveReview.current(s).get("eventId"),wire.get("eventId"));
@@ -90,6 +102,10 @@ class AdaptiveReviewPairTest {
         s.put("segmentWake",step);
         if (name.startsWith("chat")) s.put("handback","COMPLETED");
         else s.put("outcome","completed");
+        var observed = AdaptiveReview.followUp(s);
+        assertEquals(follow ? "EXECUTED" : "NOT_REQUESTED",observed.status().name());
+        assertEquals(discover ? 3 : expand ? 1 : 0,observed.newResults());
+        assertEquals(follow && !discover ? 1 : 0,observed.revisions());
         var claims=AdaptiveReview.review(s).candidates();
         assertEquals(discover ? 3 : expand ? 4 : 1,claims.size());
         assertEquals(follow && !discover ? 2 : 1,claims.getFirst().revision());

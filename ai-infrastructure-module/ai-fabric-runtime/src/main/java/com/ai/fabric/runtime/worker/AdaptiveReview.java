@@ -1,6 +1,7 @@
 package com.ai.fabric.runtime.worker;
 
 import ai.fabric.intent.orchestration.workflow.ExternalDecision;
+import ai.fabric.intent.orchestration.workflow.ExternalAssignmentHost.FollowUp;
 import ai.fabric.intent.orchestration.workflow.ExternalReview;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -118,6 +119,25 @@ final class AdaptiveReview {
         }
         if ("FOLLOW_UP".equals(choice)) row.put("followedUp",true);
         row.withObject("/observedCommands").put(command,event.required("sequence").intValue());
+    }
+
+    static FollowUp followUp(JsonNode row) {
+        if (!row.has("decisionProfile")) return null;
+        for (var command : row.path("adaptiveCommands").properties()) {
+            if (!"FOLLOW_UP".equals(command.getValue().path("option").textValue())) continue;
+            var sequence = row.path("observedCommands").path(command.getKey());
+            if (!sequence.isIntegralNumber()) return new FollowUp(FollowUp.Status.UNCONFIRMED,0,0);
+            // index() already bound the authenticated observation to this applied command and job revision.
+            var data = row.required("events").required(sequence.asText()).required("event").required("data");
+            consistent(command.getKey().equals(data.required("respondingToCommandId").textValue()));
+            int added = 0, revised = 0;
+            for (var result : data.required("results")) {
+                if (result.required("revision").intValue() == 1) added++;
+                else revised++;
+            }
+            return new FollowUp(FollowUp.Status.EXECUTED,added,revised);
+        }
+        return new FollowUp(complete(row) ? FollowUp.Status.NOT_REQUESTED : FollowUp.Status.NOT_RUN,0,0);
     }
 
     private static ExternalReview.Candidate candidate(JsonNode n) {

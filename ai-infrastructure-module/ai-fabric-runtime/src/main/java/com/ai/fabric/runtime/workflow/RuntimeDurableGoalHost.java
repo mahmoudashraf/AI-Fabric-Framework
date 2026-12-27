@@ -309,7 +309,7 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
                     ApplicationTaskAuthority.verifyApprovals(bundle, platform.releaseId(), identity.getAuthContext(), root.conversationId(),
                         root.interactionKey(), mapper.valueToTree(persisted.input()).required("query").textValue(), root.application().approvals());
                 var remote = bundle.assignmentChat() ? workers.getObject().assignments(claim, identity, root.application().approvals(),
-                    root.application().clarificationRevision(), budget::verifyBeforeOrchestration) : null;
+                    root.application().clarificationRevision(), root.application().clarification(), budget::verifyBeforeOrchestration) : null;
                 try (var installed = dispatcher.installSegment(work, identity, turn, context, segmentDeadline, profile, claim, remote)) {
                     var auth = identity.getAuthContext();
                     var liveCaller = new ExecutionCallerIdentity(auth.getSubjectType().name(), auth.getAuthMode().name(), auth.getCallerType().name(),

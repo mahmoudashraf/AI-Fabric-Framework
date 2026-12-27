@@ -19,6 +19,7 @@ public final class ExternalWorkerBinding {
     public static final String CAPABILITY_ADAPTIVE = "external-worker-adaptive-v1";
     public static final String CAPABILITY_DISCOVERY = "external-worker-adaptive-v2";
     public static final String CAPABILITY_GUIDANCE = "external-specialist-manager-guidance-v1";
+    public static final String CAPABILITY_EXECUTION = "external-specialist-shared-execution-v1";
     public static final String PROPOSAL = "worker_record_proposal";
     public static final String PINS = "workerActionPins";
     private static final List<String> COMMANDS = List.of("startAction", "steerAction", "statusAction", "cancelAction");

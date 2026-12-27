@@ -1,6 +1,6 @@
 {
   "schemaVersion": "loomai-runtime-capabilities-v1",
-  "aiFabricVersion": "0.8.84",
+  "aiFabricVersion": "0.8.85",
   "supportedBehaviorTypes": [
     "AGENTIC_SPECIALIST_TEAM",
     "CONVERSATIONAL",
@@ -39,6 +39,7 @@
     "external-worker-adaptive-v1",
     "external-worker-adaptive-v2",
     "external-specialist-manager-guidance-v1",
+    "external-specialist-shared-execution-v1",
     "mcp-live-progress-v1",
     "workflow-bundle-capacity-v2",
     "goal-driven-workflow-assistance",

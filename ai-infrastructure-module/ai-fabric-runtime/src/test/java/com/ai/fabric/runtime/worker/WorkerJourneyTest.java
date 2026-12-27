@@ -262,6 +262,7 @@ class WorkerJourneyTest {
         var definition = mock(SpecialistDefinition.class, RETURNS_DEEP_STUBS);
         when(definition.id()).thenReturn(specialist);
         when(definition.executionProfile().mode()).thenReturn("workflow");
+        when(definition.instructions().promptOverlay()).thenReturn("Check approved evidence only.");
         var registered = new RegisteredSpecialist(definition,SpecialistDefinitionSource.MANIFEST,"a".repeat(64),"test",Map.of());
         when(specialists.requireRegistered(specialist)).thenReturn(registered);
         when(record.specialistContentHash()).thenReturn(registered.contentHash());
@@ -341,7 +342,7 @@ class WorkerJourneyTest {
                 .authMode(RuntimeAuthMode.PRIVATE_RUNTIME_BACKEND_MEDIATED).callerType(RuntimeAuthCallerType.TRUSTED_BACKEND)
                 .issuer("issuer").audiences(List.of("test")).expiresAt(deadline).build()).build();
             var approvals = List.of(new SpecialistApproval("review","grant-chat","snapshot","Approved task"));
-            var port = host.assignments(parent, user, approvals, 0, () -> {});
+            var port = host.assignments(parent, user, approvals, 0, null, () -> {});
             var delegation = new WorkflowGoalProgress.Delegation("parent:step:2",
                 new WorkflowDelegation("review","Not approved for transfer",null,null), "artifact:" + "a".repeat(64));
             assertThat(port.advance(delegation).state()).isEqualTo(ExternalAssignmentHost.State.PENDING);
@@ -353,9 +354,12 @@ class WorkerJourneyTest {
             host.member("review").event(question);
             assertThat(port.advance(delegation).state()).isEqualTo(ExternalAssignmentHost.State.INPUT_REQUIRED);
             assertThat(port.advance(delegation).state()).isEqualTo(ExternalAssignmentHost.State.INPUT_REQUIRED);
-            var resumed = host.assignments(parent, user, approvals, 2, () -> {});
+            var resumed = host.assignments(parent, user, approvals, 2, "Use approved evidence", () -> {});
             var decision = resumed.advance(delegation);
             assertThat(decision.state()).isEqualTo(ExternalAssignmentHost.State.DECISION);
+            assertThat(decision.turn().objective()).isEqualTo("Approved task");
+            assertThat(decision.turn().evidence()).contains("Use approved evidence").doesNotContain("Not approved for transfer");
+            assertThat(decision.turn().systemPrompt()).contains("Check approved evidence only.").doesNotContain("Use approved evidence");
             assertThat(resumed.steer(delegation, decision, "Use approved evidence", List.of("e1")).state())
                 .isEqualTo(ExternalAssignmentHost.State.PENDING);
             assertThatThrownBy(() -> resumed.steer(delegation, decision, "Replay", List.of("e1")))
@@ -1028,6 +1032,11 @@ class WorkerJourneyTest {
             overview.withObject("/data").putArray("decisionOptions").add("ADVANCE");
             runtime.event(overview,overview.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             segment(2,false,AIExecutionStatus.WAITING_EXTERNAL,s -> {
+                cleanupTools((action,args) -> { throw new AssertionError("unexpected command"); });
+                var direct = s.directSpecialistTurn();
+                assertThat(direct.profileId()).isEqualTo("review");
+                assertThat(direct.evidenceRefs()).containsExactly("e1");
+                assertThat(direct.systemPrompt()).contains("ADVANCE").doesNotContain("FOLLOW_UP","FINISH");
                 s.directiveContext();
                 s.execute("steer",ActionAccessMode.WRITE_ONLY,Map.of("option","ADVANCE","instruction","Check load",
                     "evidenceRefs",List.of("e1")),action(2),(id,args) -> reply(args,"applied",2));
@@ -1038,6 +1047,7 @@ class WorkerJourneyTest {
                 .put("summary","Query cost").putArray("contraryRefs");
             runtime.event(result,result.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             segment(3,false,AIExecutionStatus.WAITING_EXTERNAL,s -> {
+                assertThat(s.directSpecialistTurn().systemPrompt()).contains("FOLLOW_UP","FINISH").doesNotContain("ADVANCE");
                 var finish = Map.<String,Object>of("option","FINISH","evidenceRefs",List.of("e1"));
                 var view = mapper.valueToTree(s.directiveContext());
                 assertThat(view.at("/decision/finishParameters")).isEqualTo(mapper.valueToTree(finish));

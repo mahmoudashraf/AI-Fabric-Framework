@@ -85,6 +85,30 @@ class AdaptiveReviewTest {
         binding.withObject("/decisionProfile").put("id","adaptive.v2");
         candidates(count);
     }
+    @Test void fourResultsAndDecisionTimeoutAreNotAnExecutedDiscovery() {
+        discovery(4);
+        store(event(4,"failed","next",2));
+        assertEquals(Map.of("status","NOT_RUN"),AdaptiveReview.followUp(row).view());
+        assertEquals(4,row.path("reviewIndex").size());
+        assertFalse(complete(row));
+    }
+    @Test void confirmedZeroIsDistinctFromAnUnconfirmedFollowUp() {
+        discovery(4);
+        follow();
+        assertEquals(Map.of("status","UNCONFIRMED"),AdaptiveReview.followUp(row).view());
+        store(event(4,"completed","check",3));
+        assertEquals(Map.of("status","EXECUTED","newResults",0,"revisions",0),AdaptiveReview.followUp(row).view());
+        assertEquals(4,row.path("reviewIndex").size());
+    }
+    @Test void earnedDiscoveryIsCountedOnceEvenOnReplay() {
+        discovery(3);
+        follow();
+        var answer=event(4,"completed","check",3);
+        result(answer,"r4",1);
+        assertEquals(store(answer),store(answer));
+        assertEquals(Map.of("status","EXECUTED","newResults",1,"revisions",0),AdaptiveReview.followUp(row).view());
+        assertEquals(4,row.path("reviewIndex").size());
+    }
     @Test void expandedFollowUpHasOrderedRevisionsAndFreshIds() {
         discovery(3);
         follow("r3","r2");
@@ -95,6 +119,7 @@ class AdaptiveReviewTest {
         store(answer);
         row.put("coveredThrough",4).put("segmentWake",4).putArray("coverage").add("e1");
         assertEquals(4,AdaptiveReview.review(row).candidates().size());
+        assertEquals(Map.of("status","EXECUTED","newResults",1,"revisions",2),AdaptiveReview.followUp(row).view());
         assertEquals(3,row.at("/reviewIndex/r1/eventSeq").asInt());
         for (String id : List.of("r2","r3","r4"))
             assertEquals(row.at("/events/4/digest"),row.at("/reviewIndex/"+id+"/digest"));

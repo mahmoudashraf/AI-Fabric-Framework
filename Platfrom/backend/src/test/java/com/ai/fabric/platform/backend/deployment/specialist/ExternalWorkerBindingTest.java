@@ -172,7 +172,7 @@ public class ExternalWorkerBindingTest {
         var bundle = after.at("/workflowAssistance/compiled");
         assertThat(bundle.at("/profiles/1/managerGuidance")).isEqualTo(member.get("managerGuidance"));
         assertThat(new DeploymentBehaviorCatalogService(mapper).releaseRequirements(after).capabilities())
-            .contains(ExternalWorkerBinding.CAPABILITY_GUIDANCE);
+            .contains(ExternalWorkerBinding.CAPABILITY_GUIDANCE, ExternalWorkerBinding.CAPABILITY_EXECUTION);
         assertThat(after.at("/workflowAssistance/contentHash")).isNotEqualTo(before.at("/workflowAssistance/contentHash"));
         var stripped = (ObjectNode) bundle.deepCopy();
         ((ObjectNode)stripped.at("/profiles/1")).remove("managerGuidance");
