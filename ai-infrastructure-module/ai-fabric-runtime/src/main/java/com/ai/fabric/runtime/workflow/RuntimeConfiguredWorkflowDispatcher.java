@@ -247,7 +247,8 @@ public final class RuntimeConfiguredWorkflowDispatcher implements WorkflowExecut
             record = claimed;
         }
         if (!invocation.owner().equals(record.leaseOwner())) throw new IllegalStateException("WORKFLOW_EXECUTION_BUSY");
-        var store = new DurableWorkflowCheckpointStore(repository, security, mapper, clock, record);
+        var store = ReviewCheckpointStore.forReviews(
+            new DurableWorkflowCheckpointStore(repository, security, mapper, clock, record));
         var published = definition.executionProfile().workflowPolicy();
         if (invocation.work().maxCorrections() < 0 || invocation.work().maxCorrections() > published.maxCorrections())
             throw new IllegalArgumentException("WORKFLOW_CORRECTION_ALLOWANCE_INVALID");

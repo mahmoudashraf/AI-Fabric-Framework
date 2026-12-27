@@ -2,6 +2,7 @@ package com.ai.fabric.runtime.worker;
 
 import ai.fabric.execution.gateway.ExecutionHandleStatus;
 import ai.fabric.intent.orchestration.workflow.WorkflowCheckpoint;
+import com.ai.fabric.runtime.workflow.ReviewCheckpointStore;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -37,8 +38,7 @@ final class ReviewDelivery {
         boolean timely = committed.toEpochMilli()<row.required("deadline").longValue();
         boolean completed = terminal==ExecutionHandleStatus.SUCCEEDED && timely && complete(row)
             && (chat ? "COMPLETED".equals(row.path("handback").textValue()) : "completed".equals(row.path("outcome").textValue()));
-        Object selection = checkpoint!=null && checkpoint.state()==WorkflowCheckpoint.State.COMPLETE && !checkpoint.steps().isEmpty()
-            ? checkpoint.steps().getLast().observation().get("managerReview") : null;
+        Object selection = ReviewCheckpointStore.managerReview(checkpoint);
         if (completed && AdaptiveReview.review(row).accepts(selection)) {
             payload.put("kind","reviewed-outcome.v1").put("outcome","completed")
                 .set("terminalSequence",row.required("terminalSequence"));

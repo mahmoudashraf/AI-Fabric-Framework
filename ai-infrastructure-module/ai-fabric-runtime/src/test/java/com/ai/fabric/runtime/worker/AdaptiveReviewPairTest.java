@@ -87,7 +87,7 @@ class AdaptiveReviewPairTest {
         var candidate=claims.getFirst();
         assertEquals(follow?2:1,candidate.revision());
         var decision=Map.of("outcome","completed","results",List.of(Map.of("ref",candidate.ref(),
-                "revision",candidate.revision(),"decision","inconclusive","reason","No query log is available.")));
+                "revision",java.math.BigInteger.valueOf(candidate.revision()),"decision","inconclusive","reason","No query log is available.")));
         var result=new WorkflowCheckpoint.Step("a","profile:review",false,Map.of(),"hash",
                 WorkflowCheckpoint.Effect.EXECUTED,Map.of("managerReview",decision),"WORKFLOW_ASSIGNMENT");
         var checkpoint=new WorkflowCheckpoint("w","a","b","c",Instant.ofEpochMilli(s.path("deadline").asLong()),1,

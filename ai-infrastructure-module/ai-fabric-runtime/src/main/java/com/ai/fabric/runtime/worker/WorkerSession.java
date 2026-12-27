@@ -14,6 +14,7 @@ import ai.fabric.intent.orchestration.request.OrchestrationRequest;
 import ai.fabric.intent.orchestration.request.OrchestrationRequestPurpose;
 import ai.fabric.intent.orchestration.workflow.*;
 import com.ai.fabric.runtime.mcp.RuntimeMcpCallScope;
+import com.ai.fabric.runtime.workflow.ReviewCheckpointStore;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -40,7 +41,7 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
     private OrchestrationContext context;
     private AIExecutionRequest<?> request;
     private SpecialistDefinition<?,?> definition;
-    private DurableWorkflowCheckpointStore store;
+    private WorkflowCheckpointStore store;
     OrchestrationTurnGuard guard;
     private record SeenFinding(String id, int revision) {}
     private Map<String,SeenFinding> seen = Map.of();
@@ -137,7 +138,8 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
         this.request = request;
         this.definition = definition;
         context.setOrchestrationTurnGuard(guard);
-        store = new DurableWorkflowCheckpointStore(host.repository, host.security, host.mapper, Clock.systemUTC(), record);
+        store = ReviewCheckpointStore.forReviews(
+            new DurableWorkflowCheckpointStore(host.repository, host.security, host.mapper, Clock.systemUTC(), record));
         var root = new BoundedWorkflowRunner.Request(run,record.requestFingerprint(),record.accessFingerprint(),
             record.specialistContentHash(),record.deadline(),false);
         return new WorkflowExecution(root, definition.executionProfile().workflowPolicy(), new WorkflowCheckpointStore() {
