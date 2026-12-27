@@ -204,6 +204,10 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
             var data = AdaptiveReview.current(latest).required("data");
             var offer = host.mapper.<ObjectNode>valueToTree(AdaptiveReview.offer(data).view());
             offer.set("evidenceRefs",data.required("evidenceRefs"));
+            if (data.required("decisionOptions").valueStream().anyMatch(v -> "FINISH".equals(v.textValue()))) {
+                offer.putObject("finishParameters").put("option", "FINISH")
+                    .set("evidenceRefs", data.required("evidenceRefs"));
+            }
             directive.set("decision",offer);
         }
         var review = pendingReview(latest);
@@ -308,7 +312,8 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
             return "Use " + binding.path("steerAction").asText() + " with one offered option and evidenceRefs from decision. "
                 + "ADVANCE requires instruction for the next approved check. FOLLOW_UP requires an instruction "
                 + "about the current topic and resultRefs (one or two exact ref/revision pairs from decision.results). "
-                + "FINISH closes the worker without inference; omit instruction and resultRefs. Wait for actual coverage before COMPLETE.";
+                + "For FINISH use exactly decision.finishParameters, with no instruction or resultRefs. "
+                + "Wait for actual coverage before COMPLETE.";
         if (needsManagerDecision(s,binding))
             return "The worker is waiting for your decision. No result is pending. WAIT_EXTERNAL cannot advance the job. "
                 + "Use " + binding.path("steerAction").asText() + " now for the next authorized check with observed evidenceRefs. "
@@ -501,7 +506,23 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
         String op = cleanup ? context.orchestrationContext().getWorkflowOperationId()
             : read ? UUID.randomUUID().toString() : operation(context);
         if (cleanup && !read && !cleanupCommand().equals(op)) throw new SecurityException("WORKER_CLEANUP_COMMAND");
-        ObjectNode args = host.journal.edit(ref, row -> {
+        ObjectNode args;
+        try {
+            args = prepareCommand(action, kind, params, cleanup, read, op);
+        } catch (AdaptiveReview.InvalidChoice invalid) {
+            if (assignmentGuard != null || cleanup || !"steer".equals(kind)) throw invalid;
+            return ActionResult.builder().success(false).errorCode("WORKER_DECISION_INVALID")
+                .data(ActionPayload.object(Map.of("committed", false, "repair",
+                    "Use one offered choice. For FINISH copy only option and evidenceRefs from decision.finishParameters. "
+                    + "For FOLLOW_UP include instruction and exact resultRefs. For ADVANCE include instruction only with option and evidenceRefs.")))
+                .build();
+        }
+        return dispatchCommand(kind, cleanup, read, op, args, call);
+    }
+
+    private ObjectNode prepareCommand(String action, String kind, Map<String,Object> params,
+                                      boolean cleanup, boolean read, String op) {
+        return host.journal.edit(ref, row -> {
             if (cleanup) {
                 host.checkCleanup(row, snapshot);
                 consistent(action.equals(cleanupAction(row)));
@@ -558,6 +579,10 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
             if (!read && !"start".equals(kind)) recordIntent(row,op,kind,wire);
             return wire;
         });
+    }
+
+    private ActionResult dispatchCommand(String kind, boolean cleanup, boolean read, String op,
+                                         ObjectNode args, BiFunction<String,Map<String,Object>,ActionResult> call) {
         if (args == null) return ActionResult.builder().success(false).errorCode("WORKER_STEER_CLOSED")
             .data(ActionPayload.object(Map.of("committed",false,"steeringAllowed",false))).build();
         if (!cleanup) {
@@ -690,7 +715,8 @@ public final class WorkerSession implements RuntimeMcpCallScope.Interceptor, Wor
                 || "WORKER_SELECT_FINDING".equals(result.getErrorCode())
                 || "WORKER_AWAITING_EVIDENCE".equals(result.getErrorCode());
         if (!binding.path("steerAction").asText().equals(metadata.getName())
-            || !"WORKER_STEER_CLOSED".equals(result.getErrorCode())) return false;
+            || !("WORKER_STEER_CLOSED".equals(result.getErrorCode())
+                || binding.has("decisionProfile") && "WORKER_DECISION_INVALID".equals(result.getErrorCode()))) return false;
         // A remote failure must not be able to claim it was refused before dispatch.
         return !host.journal.read(ref).path("commandKinds").has(operation(ctx));
     }

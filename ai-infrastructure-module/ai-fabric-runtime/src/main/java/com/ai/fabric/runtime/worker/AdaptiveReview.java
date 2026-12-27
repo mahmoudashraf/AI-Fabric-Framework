@@ -33,10 +33,22 @@ final class AdaptiveReview {
         return new ExternalDecision.Offer(options, results);
     }
 
+    static final class InvalidChoice extends IllegalArgumentException {
+        InvalidChoice() { super("WORKER_DECISION_INVALID"); }
+    }
+
     static void attachChoice(ObjectNode s, ObjectNode wire, Map<String,Object> params, JsonNode input) {
         var event = current(s);
         var data = event.required("data");
-        var decision = offer(data).select(params,strings(data.required("evidenceRefs")));
+        var allowed = offer(data);
+        var evidence = strings(data.required("evidenceRefs"));
+        ExternalDecision decision;
+        try {
+            decision = allowed.select(params, evidence);
+        } catch (IllegalArgumentException badParameters) {
+            // Only a model choice rejected before intent creation is repairable, never an unknown remote effect.
+            throw new InvalidChoice();
+        }
         wire.put("eventId",id(event,"eventId")).put("eventSeq",event.required("sequence").intValue())
             .put("respondingToCommandId",id(data,"respondingToCommandId"))
             .put("option",decision.option().name());

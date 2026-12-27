@@ -1019,6 +1019,51 @@ class WorkerJourneyTest {
         });
     }
 
+    @Test void extraFinishInstructionIsCorrectableOnlyBeforeAnyIntent() {
+        binding.put("revision",3).putObject("decisionProfile").put("id","adaptive.v1");
+        withStartedWorker(() -> {
+            remoteStart(true);
+            var overview = decision(1,"run:step:1");
+            overview.withObject("/data").put("jobRevision",1).putArray("results");
+            overview.withObject("/data").putArray("decisionOptions").add("ADVANCE");
+            runtime.event(overview,overview.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            segment(2,false,AIExecutionStatus.WAITING_EXTERNAL,s -> {
+                s.directiveContext();
+                s.execute("steer",ActionAccessMode.WRITE_ONLY,Map.of("option","ADVANCE","instruction","Check load",
+                    "evidenceRefs",List.of("e1")),action(2),(id,args) -> reply(args,"applied",2));
+            });
+            var result = decision(2,"run:step:2");
+            result.withObject("/data").put("jobRevision",2).putArray("decisionOptions").add("FOLLOW_UP").add("FINISH");
+            result.withObject("/data").putArray("results").addObject().put("ref","r1").put("revision",1)
+                .put("summary","Query cost").putArray("contraryRefs");
+            runtime.event(result,result.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            segment(3,false,AIExecutionStatus.WAITING_EXTERNAL,s -> {
+                var finish = Map.<String,Object>of("option","FINISH","evidenceRefs",List.of("e1"));
+                var view = mapper.valueToTree(s.directiveContext());
+                assertThat(view.at("/decision/finishParameters")).isEqualTo(mapper.valueToTree(finish));
+                var malformed = new LinkedHashMap<>(finish);
+                malformed.put("instruction","x".repeat(256));
+                var refusal = s.execute("steer",ActionAccessMode.WRITE_ONLY,malformed,action(3),
+                    (id,args) -> { throw new AssertionError("malformed choice reached worker"); });
+                var meta = AIActionMetaData.builder().name("steer").build();
+                var outcome = new GovernedActionInvocationOutcome(GovernedActionInvocationStatus.FAILED,refusal,null);
+                assertThat(s.isCorrectableNoncommittedFailure(meta,action(3),outcome)).isTrue();
+                assertThat(s.observation(meta,action(3),outcome)).containsEntry("committed",false).containsKey("repair");
+                var before = runtime.journal.read(goal.get().authorityReference());
+                assertThat(before.has("pending") || before.has("pendingDecision")).isFalse();
+                assertThat(before.path("steers").asInt()).isOne();
+                assertThat(before.path("commandKinds").size()).isEqualTo(2);
+                var accepted = s.execute("steer",ActionAccessMode.WRITE_ONLY,finish,action(4),(id,args) -> {
+                    assertThat(args).containsEntry("option","FINISH").containsEntry("eventSeq",2)
+                        .containsEntry("expectedJobRevision",2).doesNotContainKeys("instruction","resultRefs");
+                    return reply(args,"applied",3);
+                });
+                assertThat(accepted.isSuccess()).isTrue();
+                assertThat(s.isCorrectableNoncommittedFailure(meta,action(4),outcome)).isFalse();
+            });
+        });
+    }
+
     @Test void decisionCannotOverrideGapsTerminalStateOrUnrelatedCommands() {
         withStartedWorker(() -> {
             remoteStart(true);
