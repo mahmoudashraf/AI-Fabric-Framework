@@ -1,0 +1,107 @@
+package com.ai.fabric.platform.backend.deployment.service;
+
+import com.ai.fabric.platform.backend.deployment.entity.DeploymentProviderResourceHandleEntity;
+import com.ai.fabric.platform.backend.deployment.entity.DeploymentReleaseEntity;
+import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType;
+import com.ai.fabric.platform.backend.deployment.repository.DeploymentProviderResourceHandleRepository;
+import com.ai.fabric.platform.backend.deployment.repository.DeploymentReleaseRepository;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Component;
+
+import static com.ai.fabric.platform.backend.deployment.service.FleetReleaseTrust.require;
+
+/** A verified in-place conversion belongs to one existing application, never the whole target. */
+@Component
+@RequiredArgsConstructor
+final class FleetEmbeddedContinuation {
+    private final FleetLedger ledger;
+    private final DeploymentReleaseRepository releases;
+    private final DeploymentProviderResourceHandleRepository handles;
+    private final ObjectMapper mapper;
+    private static final String DRIFT = "FLEET_PLACEMENT_DRIFT";
+
+    record Pin(String handle, String application, String campaign) {
+        void check(DeploymentProviderResourceHandleEntity current) {
+            require(current != null && handle.equals(current.getId())
+                && application.equals(current.getProviderResourceUuid()), DRIFT);
+        }
+
+        CoolifyApplicationRuntimeSettings settings(CoolifyApplicationRuntimeSettings runtime) {
+            var approved = FleetPlacement.limits(true);
+            return new CoolifyApplicationRuntimeSettings(runtime.healthCheckIntervalSeconds(),
+                runtime.healthCheckTimeoutSeconds(), runtime.healthCheckRetries(), runtime.healthCheckStartPeriodSeconds(),
+                approved.limitsMemory(), approved.limitsMemorySwap(), approved.limitsMemoryReservation(),
+                approved.limitsCpus(), runtime.limitsCpuSet());
+        }
+    }
+
+    static Pin checkTarget(FleetEmbeddedContinuation continuity, String brain, String target,
+                           JsonNode defaults, String artifact) {
+        if (continuity != null && defaults != null && defaults.isObject()
+                && !defaults.has("allowEmbeddedConnector") && artifact != null && !artifact.isBlank()) {
+            var handle = continuity.handles.findFirstByDeploymentIdAndTargetProfileIdAndResourceKindOrderByUpdatedAtDesc(
+                brain, target, "APPLICATION").orElse(null);
+            if (handle != null) {
+                var metadata = continuity.read(handle.getMetadataJson());
+                if (metadata.has("fleetPlacement")) return continuity.verify(brain, target, handle, metadata);
+            }
+        }
+        ConnectorPlacement.EMBEDDED.requireTarget(defaults, artifact);
+        return null;
+    }
+
+    private Pin verify(String brain, String target, DeploymentProviderResourceHandleEntity handle, JsonNode metadata) {
+        String campaign = metadata.path("fleetPlacement").asText("");
+        require(campaign.matches("fleet-[a-f0-9-]{36}") && brain.equals(handle.getDeploymentId())
+            && target.equals(handle.getTargetProfileId()) && "APPLICATION".equals(handle.getResourceKind())
+            && handle.getProviderType() == DeploymentProviderType.COOLIFY
+            && handle.getProviderResourceUuid() != null && !handle.getProviderResourceUuid().isBlank()
+            && handle.getReleaseId() != null && "EMBEDDED".equals(metadata.path("connectorPlacement").asText())
+            && ConnectorPlacement.CAPABILITY.equals(metadata.path("connectorContract").asText()), DRIFT);
+        var report = ledger.read(campaign, false);
+        require(campaign.equals(report.run().id()) && report.run().approvedBy() != null
+            && "VERIFIED".equals(report.run().state()) && report.items().size() == 1, DRIFT);
+        var item = report.items().getFirst();
+        require(FleetPlacement.MODE.equals(item.mode()) && "VERIFIED".equals(item.state())
+            && brain.equals(item.deploymentId()) && target.equals(item.targetId()), DRIFT);
+        var pin = new Pin(handle.getId(), handle.getProviderResourceUuid(), campaign);
+        var source = releases.findById(item.sourceRelease()).orElseThrow(() -> FleetReleaseTrust.denied(DRIFT));
+        checkRelease(source, brain, target, pin);
+        require(item.sourceVersion().equals(source.getDeploymentVersionId())
+            && item.sourceArtifact().equals(source.getSourceArtifactId())
+            && FleetPlacement.effective(source, null, mapper) == ConnectorPlacement.EMBEDDED, DRIFT);
+        var receipt = read(source.getProvisioningDetailsJson()).path("fleetPlacement");
+        require(campaign.equals(receipt.path("campaign").asText()) && report.evidence().stream().anyMatch(e ->
+            item.id().equals(e.itemId()) && "EMBED_VERIFY".equals(e.phase()) && "VERIFIED".equals(e.outcome())
+            && ("sha256:" + e.digest()).equals(receipt.path("evidence").asText())), DRIFT);
+        var active = releases.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc(brain, target).stream()
+            .filter(r -> "ACTIVE".equals(r.getProvisioningStatus())).findFirst()
+            .orElseThrow(() -> FleetReleaseTrust.denied(DRIFT));
+        require(active.getId().equals(handle.getReleaseId()), DRIFT);
+        checkRelease(active, brain, target, pin);
+        return pin;
+    }
+
+    private void checkRelease(DeploymentReleaseEntity release, String brain, String target, Pin pin) {
+        var details = read(release.getProvisioningDetailsJson());
+        require(brain.equals(release.getDeploymentId()) && target.equals(release.getTargetProfileId())
+            && release.getProviderType() == DeploymentProviderType.COOLIFY
+            && "APPLIED_VERIFIED".equals(release.getStatus()) && "PASSED".equals(release.getVerificationStatus())
+            && pin.handle().equals(release.getProviderResourceHandleId())
+            && pin.application().equals(details.path("runtimeApplicationUuid").asText())
+            && "EMBEDDED".equals(details.path("connectorPlacement").asText())
+            && ConnectorPlacement.CAPABILITY.equals(details.path("connectorContract").asText()), DRIFT);
+    }
+
+    private JsonNode read(String json) {
+        try {
+            var value = mapper.readTree(json == null ? "{}" : json);
+            require(value != null && value.isObject(), DRIFT);
+            return value;
+        } catch (java.io.IOException invalid) {
+            throw FleetReleaseTrust.denied(DRIFT);
+        }
+    }
+}

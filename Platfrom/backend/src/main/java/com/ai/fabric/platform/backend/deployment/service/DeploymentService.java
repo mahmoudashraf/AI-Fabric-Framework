@@ -113,6 +113,8 @@ public class DeploymentService {
     private ProductionRecoveryReview productionRecovery;
     @Autowired
     private FleetLedger fleetLedger;
+    @Autowired
+    private FleetEmbeddedContinuation embeddedContinuation;
 
     @Autowired
     private CustomerEnvironmentQuotaService environmentQuota;
@@ -2043,7 +2045,8 @@ public class DeploymentService {
         if (placement == ConnectorPlacement.EMBEDDED) {
             if (targetProfile.getProviderType() != com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType.COOLIFY)
                 throw ConnectorPlacement.conflict("EMBEDDED_CONNECTOR_REQUIRES_COOLIFY_OR_CUSTOMER_BUNDLE");
-            placement.requireTarget(readJson(targetProfile.getResourceDefaultsJson()), sourceArtifactId);
+            FleetEmbeddedContinuation.checkTarget(embeddedContinuation, deploymentId, targetProfile.getId(),
+                readJson(targetProfile.getResourceDefaultsJson()), sourceArtifactId);
             placement.requireCompatible(version, deploymentSourceArtifactService.require(sourceArtifactId),
                 readJson(version.getSecurityConfigJson()), objectMapper);
         }

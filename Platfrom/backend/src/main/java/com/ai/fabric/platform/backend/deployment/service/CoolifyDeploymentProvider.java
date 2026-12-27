@@ -142,6 +142,8 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
     private PlatformManagedProductProvisioningService platformManagedProductProvisioningService;
     @Autowired
     private com.ai.fabric.platform.backend.mcp.runtime.McpConnectionReadiness mcpReadiness;
+    @Autowired
+    private FleetEmbeddedContinuation embeddedContinuation;
     private DeploymentRuntimeAuthorityService deploymentRuntimeAuthorityService;
     private CustomerOfferDeploymentRepository customerOfferDeploymentRepository;
     private DeploymentAiStateStorageBindingService aiStateStorageBindings;
@@ -311,8 +313,9 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
         CoolifyRuntimeDatabaseBinding externalAiState = validateAiStateStorageBeforeEffects(deployment, version, release, profile);
         ConnectorPlacement placement = ConnectorPlacement.from(readJson(version.getProviderConfigJson()));
         boolean embedded = placement == ConnectorPlacement.EMBEDDED;
+        var converted = embedded ? FleetEmbeddedContinuation.checkTarget(embeddedContinuation, deployment.getId(),
+            profile.getId(), resourceDefaults, release.getSourceArtifactId()) : null;
         if (embedded) {
-            placement.requireTarget(resourceDefaults, release.getSourceArtifactId());
             if (!"IMAGE_SOURCE".equals(resolveSourceStrategy(profile, resourceDefaults)))
                 throw ConnectorPlacement.conflict("EMBEDDED_CONNECTOR_REQUIRES_COMPATIBLE_RUNTIME_IMAGE");
             placement.requireCompatible(version, resolveSourceArtifact(release, resourceDefaults),
@@ -328,6 +331,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
             )
             .filter(handle -> StringUtils.hasText(handle.getProviderResourceUuid()));
         boolean replacingRuntime = existingRuntime.isPresent();
+        if (converted != null) converted.check(existingRuntime.orElse(null));
         var transition = productionReview==null ? null : productionReview.fleetDocuments(deployment.getId(),profile.getId());
         var retryImage = productionReview==null ? null : transition==null
             ? productionReview.documentRetryForDispatch(release) : productionReview.fleetPublication(release);
@@ -462,7 +466,8 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
         );
         boolean healthCheckEnabled = booleanValue(resourceDefaults, "healthCheckEnabled", StringUtils.hasText(runtimeHealthCheckPath));
         String runtimeAppName = resolveApplicationName(deployment, resourceDefaults, source, source.runtimePlan(), SERVICE_ROLE_RUNTIME);
-        CoolifyApplicationRuntimeSettings runtimeSettings = embedded ? ConnectorPlacement.combine(runtimeRole, connectorSettings) : runtimeRole;
+        CoolifyApplicationRuntimeSettings runtimeSettings = converted != null ? converted.settings(runtimeRole)
+            : embedded ? ConnectorPlacement.combine(runtimeRole, connectorSettings) : runtimeRole;
 
         CoolifyApplicationSummary runtimeApplication = tracked(
             progressTracker,
@@ -477,6 +482,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                 profile,
                 RESOURCE_KIND_APPLICATION,
                 runtimeAppName,
+                converted,
                 source,
                 source.runtimePlan(),
                 source.baseDirectory(),
@@ -576,6 +582,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                     profile,
                     RESOURCE_KIND_CONNECTOR_APPLICATION,
                     connectorAppName,
+                    null,
                     source,
                     source.connectorPlan(),
                     connectorBaseDirectory,
@@ -649,6 +656,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                     profile,
                     RESOURCE_KIND_VECTORIZATION_RUNNER_APPLICATION,
                     runnerAppName,
+                    null,
                     source,
                     vectorizationRunnerPlan,
                     runnerBaseDirectory,
@@ -1649,6 +1657,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                                                           DeploymentTargetProfileEntity profile,
                                                           String resourceKind,
                                                           String appName,
+                                                          FleetEmbeddedContinuation.Pin converted,
                                                           CoolifyProvisioningSource source,
                                                           RailwayServicePlanSummary servicePlan,
                                                           String baseDirectory,
@@ -1685,6 +1694,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                 profile,
                 resourceKind,
                 appName,
+                converted,
                 () -> createPublicApplication(connection, request),
                 uuid -> coolifyApiClient.updatePublicApplication(connection, uuid, request)
             );
@@ -1711,6 +1721,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
             profile,
             resourceKind,
             appName,
+            converted,
             () -> createDockerImageApplication(connection, request),
             uuid -> coolifyApiClient.updateDockerImageApplication(connection, uuid, request)
         );
@@ -1722,6 +1733,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                                                           DeploymentTargetProfileEntity profile,
                                                           String resourceKind,
                                                           String appName,
+                                                          FleetEmbeddedContinuation.Pin converted,
                                                           Supplier<CoolifyApplicationSummary> creator,
                                                           Consumer<String> updater) {
         CoolifyResourceOwnership ownership = requireResourceOwnership();
@@ -1734,10 +1746,15 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                 resourceKind
             )
             .orElse(null);
+        if (converted != null) converted.check(existingHandle);
         if (existingHandle != null) {
             ownership.requireHandle(ownerScope, location, resourceKind, appName, existingHandle);
             String uuid = existingHandle.getProviderResourceUuid();
-            requireLiveApplication(connection, location, appName, uuid);
+            var current = requireLiveApplication(connection, location, appName, uuid);
+            if (converted != null) {
+                FleetReleaseTrust.require("running:healthy".equals(current.status()), "FLEET_PLACEMENT_DRIFT");
+                CoolifyApplicationCapacity.requireReadback(current, FleetPlacement.limits(true), "FLEET_CAPACITY_DRIFT");
+            }
             updater.accept(uuid);
             return requireLiveApplication(connection, location, appName, uuid);
         }
@@ -2272,6 +2289,10 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
         CoolifyActionResponse deployResponse
     ) {
         Instant now = Instant.now();
+        String priorCampaign = RESOURCE_KIND_APPLICATION.equals(resourceKind)
+            && source.placement() == ConnectorPlacement.EMBEDDED
+            && application.uuid().equals(handle.getProviderResourceUuid())
+            ? readJson(handle.getMetadataJson()).path("fleetPlacement").asText(null) : null;
         handle.setDeploymentId(deployment.getId());
         handle.setReleaseId(release.getId());
         handle.setTargetProfileId(profile.getId());
@@ -2285,7 +2306,9 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
         handle.setStatus(applicationReady(application) ? "ACTIVE" : "DEPLOY_REQUESTED");
         handle.setLastObservedStatus(application.status());
         handle.setLastObservedAt(now);
-        handle.setMetadataJson(withOwnershipReceipt(handleMetadata(application, source, scope, serviceRole, envCount, deployResponse),
+        String metadata = handleMetadata(application, source, scope, serviceRole, envCount, deployResponse);
+        if (priorCampaign != null) metadata = ((ObjectNode) readJson(metadata)).put("fleetPlacement", priorCampaign).toString();
+        handle.setMetadataJson(withOwnershipReceipt(metadata,
             deployment, profile, scope, config, resourceKind, application.name(), application.uuid()));
         handle.setUpdatedAt(now);
         return resourceHandleRepository.save(handle);
