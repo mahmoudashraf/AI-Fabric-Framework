@@ -408,7 +408,7 @@ public class FleetCoordinator {
         if ("MOUNT_RECHECK".equals(phase)) checks.addAll(List.of("readOnlyMount","noDispatch"));
         var proof = trust.proof(request.observation(),report.run().scopeHash(),phase,report.run().environment(),
             item.deploymentId(),item.targetId(),release,image,checks);
-        if ("FORCED".equals(phase)) {
+        if ("FORCE_STOP".equals(item.state()) || "FORCED".equals(phase)) {
             var authorization = report.evidence().stream().filter(e -> item.id().equals(e.itemId())
                 && e.phase().startsWith("FORCE_")).findFirst().orElseThrow(() -> denied("FLEET_FORCE_NOT_APPROVED"));
             require(proof.observedAt()>authorization.at().getEpochSecond()

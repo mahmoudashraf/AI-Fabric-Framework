@@ -148,6 +148,15 @@ For a managed Coolify Runtime with a dedicated PostgreSQL database:
    verification. If recovering the original writer instead, REOPENED also
    requires the same authorization digest. Never restore abandoned work.
 
+For a previously converted embedded writer, dispatch checks the exact active
+claim and ordered Force and Apply receipts. Only that replacement expects a
+stopped application. If its initial placement check refused the stopped
+writer before the provider update, an operator can submit one fresh FORCED
+observation to the item's /recheck command while still APPLYING. The original
+actor, candidate, verification, authority and execution key must match. This
+does not apply to unknown outcomes, provider updates or failed deployments
+after the placement check. Keep the original failure evidence.
+
 ### Stop work for upgrade
 
 Normal drain remains the default. For an approved Fleet canary in DRAINING,

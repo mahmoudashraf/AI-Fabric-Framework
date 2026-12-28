@@ -197,6 +197,12 @@ class FleetCoordinatorTest {
             oldImage,digest,Instant.now().getEpochSecond(),1000,500,10,checks));
         assertThatThrownBy(()->tx.execute(status->step(forced,Op.APPLY,normal))).hasMessageContaining("FLEET_FRESH_PROOF_REQUIRED");
         ledger.requirePlacement(forced.items().getFirst());
+        var reopenChecks=new HashSet<>(checks);
+        reopenChecks.addAll(Set.of("originalWriter","clients","readback","isolation"));
+        var reopen=sign("observation",new Proof("staging","brain","worker","old",run.scopeHash(),"REOPENED",
+            oldImage,digest,Instant.now().getEpochSecond(),1000,500,10,reopenChecks));
+        assertThatThrownBy(()->tx.execute(status->step(forced,Op.RELEASE,reopen))).hasMessageContaining("FLEET_POST_STOP_PROOF_REQUIRED");
+        ledger.requirePlacement(forced.items().getFirst());
         var evidence=forced.evidence().getLast();
         assertThat(evidence.phase()).isEqualTo("FORCE_RECOVERY");
         var verified=new HashSet<>(checks);
