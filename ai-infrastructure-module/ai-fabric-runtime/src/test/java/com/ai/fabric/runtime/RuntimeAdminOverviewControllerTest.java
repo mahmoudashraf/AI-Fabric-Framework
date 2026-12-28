@@ -127,8 +127,8 @@ class RuntimeAdminOverviewControllerTest {
                 "version", "24", "description", "release scoped retirement", "state", "SUCCESS"));
             assertThat((List<String>) after.get("appliedMigrationIds")).contains("reranking-budget-binding-v1")
                 .contains("provider-pricing-amendment-v30", "external-worker-runs-v31")
-                .contains("provider-budget-task-pool-v1")
-                .hasSize(((List<?>) before.get("appliedMigrationIds")).size() + 12);
+                .contains("provider-budget-task-pool-v1", "provider-budget-exercise-v33")
+                .hasSize(((List<?>) before.get("appliedMigrationIds")).size() + 13);
         }
     }
 

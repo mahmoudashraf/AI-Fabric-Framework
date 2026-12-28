@@ -184,9 +184,12 @@ class RuntimeProviderBudgetPostgresMigrationTest {
 
         var current = Flyway.configure().dataSource(source).schemas(schema).defaultSchema(schema)
             .locations("classpath:db/runtime-migration").load();
-        assertThat(current.migrate().migrationsExecuted).isEqualTo(2);
+        assertThat(current.migrate().migrationsExecuted).isEqualTo(3);
         current.validate();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM loomai_worker_run", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM provider_budget_exercise", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM provider_budget_attempt WHERE exercise_ingress_id IS NOT NULL",
+            Integer.class)).isZero();
         assertThat(reloaded.pricingAmendment()).contains(receipt);
         for (int i = 0; i < tables.size(); i++) {
             var after = jdbc.queryForList("SELECT * FROM " + tables.get(i));
