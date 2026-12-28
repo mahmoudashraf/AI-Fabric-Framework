@@ -129,9 +129,10 @@ abstract class ProviderUsageValidityExtensionContract extends ProviderUsageAllow
             Map.of("releases", jdbc.queryForList("SELECT * FROM platform_deployment_releases ORDER BY id")));
     }
 
-    @Test void extensionAckPermitsOnlyExistingAllocationAfterOriginalExpiryAndNeverChangesFinancialRows() {
+    @Test void extensionAckAloneChangesValidityAndReinstallPreservesTheExpiredActiveStore() {
         var before = finances(); var request = request("extension-one");
-        assertThatThrownBy(() -> instance(time).prepareForAuthorizedRelease("release-deployment")).hasMessageContaining("ALLOWANCE_EXPIRED");
+        assertThat(instance(time).prepareForAuthorizedRelease("release-deployment")).isEqualTo(active);
+        assertThat(finances()).isEqualTo(before);
         var plan = extensions.plan(request);
         assertThat(plan.financialMutationPerformed()).isFalse(); assertThat(posts).hasValue(0);
         assertThat(extensions.read(request.extensionId()).status()).isEqualTo(Status.REVIEWED);
@@ -168,7 +169,8 @@ abstract class ProviderUsageValidityExtensionContract extends ProviderUsageAllow
         assertThat(extensions.execute(request.extensionId(), plan.command()).status()).isEqualTo(Status.UNKNOWN);
         extensions = extensionService(time);
         assertThat(extensions.execute(request.extensionId(), plan.command()).status()).isEqualTo(Status.UNKNOWN);
-        assertThatThrownBy(() -> instance(time).prepareForAuthorizedRelease("release-deployment")).hasMessageContaining("ALLOWANCE_EXPIRED");
+        assertThatThrownBy(() -> instance(time).prepareForAuthorizedRelease("release-deployment"))
+            .hasMessageContaining("EXTENSION_RECONCILIATION_REQUIRED");
         assertThat(extensions.reconcile(request.extensionId()).status()).isEqualTo(Status.ACKNOWLEDGED);
         assertThat(posts).hasValue(1); assertThat(finances()).isEqualTo(before);
         verify(runtime, times(1)).readValidityExtension(anyString(), eq(request.extensionId()), anyMap());

@@ -92,9 +92,13 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
 
     /** Open on the inference worker itself; never borrow a customer-serving chat scope. */
     public Turn openAuthoring(RuntimeResolvedIdentity verifiedIdentity) {
+        return openAuthoring(verifiedIdentity, null);
+    }
+
+    public Turn openAuthoring(RuntimeResolvedIdentity verifiedIdentity, OrchestrationTurnGuard guard) {
         requireNoScope();
         try {
-            return open(budgets.recordVerifiedAuthoringIngress(verifiedIdentity), null);
+            return open(budgets.recordVerifiedAuthoringIngress(verifiedIdentity), guard);
         } catch (BudgetException denied) {
             throw control(denied);
         } catch (RuntimeBudgetBindingException denied) {
@@ -130,7 +134,7 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
             if (rootReceipt.trackedTurn() == null) budgets.requireActive();
             else {
                 boolean application = com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle.APPLICATION_SCOPE.equals(requiredScope);
-                if (!application && !"worker:start".equals(requiredScope))
+                if (!application && !"worker:start".equals(requiredScope) && !"configuration:author".equals(requiredScope))
                     throw new BudgetException(BudgetException.Code.SCOPE_MISMATCH);
                 budgets.requireTrackedTurn(rootReceipt.trackedTurn(), auth, application ? "chat:query" : requiredScope);
             }

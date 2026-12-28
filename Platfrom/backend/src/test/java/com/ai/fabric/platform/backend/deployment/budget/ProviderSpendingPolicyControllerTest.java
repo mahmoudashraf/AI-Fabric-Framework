@@ -1,6 +1,8 @@
 package com.ai.fabric.platform.backend.deployment.budget;
 
 import com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService;
+import com.ai.fabric.platform.backend.assistant.ManagedAssistantRuntime;
+import org.springframework.beans.factory.ObjectProvider;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentReleaseEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity;
@@ -28,8 +30,9 @@ class ProviderSpendingPolicyControllerTest {
     private final ProviderUsageRuntimeClient runtime = mock(ProviderUsageRuntimeClient.class);
     private final ProviderUsageRuntimeArtifactGate artifacts = mock(ProviderUsageRuntimeArtifactGate.class);
     private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectProvider<ManagedAssistantRuntime> assistants = mock(ObjectProvider.class);
     private final ProviderSpendingPolicyController controller = new ProviderSpendingPolicyController(
-        targets, allowances, authority, artifacts, runtime, mapper);
+        targets, allowances, authority, artifacts, runtime, mapper, assistants);
     private final UUID store = UUID.randomUUID();
     private final Change command = new Change(UUID.randomUUID(),"release",store,"approval","fp",0L,Mode.TRACK_ONLY,true);
     private final Totals totals = new Totals(0,0,0,0,0,0,0);
@@ -76,6 +79,26 @@ class ProviderSpendingPolicyControllerTest {
             assertThatThrownBy(() -> controller.update("brain","target",invalid)).isInstanceOf(ProviderUsageAllowanceFailure.class);
         }
         verifyNoInteractions(runtime,authority);
+    }
+
+    @Test void mountedAuthoringUsesOnlyItsOwnVerifiedStoreAndRelease() throws Exception {
+        var assistant = mock(ManagedAssistantRuntime.class);
+        when(assistants.getIfAvailable()).thenReturn(assistant);
+        var release = new DeploymentReleaseEntity();
+        release.setId("release"); release.setStatus("APPLIED_VERIFIED"); release.setRuntimeAuthorityFingerprint("authority");
+        when(assistant.spendingTarget("author","target")).thenReturn(Optional.of(
+            new ManagedAssistantRuntime.SpendingTarget(release,BASE,store,"approval","fp")));
+        var headers = Map.of("test","verified");
+        when(authority.issuePlatformProxyHeaders(eq("author"),eq("target"),eq("release"),eq("authority"),
+            eq(List.of("runtime:admin:provider-budget:spending-policy")),any())).thenReturn(headers);
+        var changed = new Status("release",store,"approval","fp",1,Mode.TRACK_ONLY,command.changeId(),totals);
+        when(runtime.spendingPolicy(BASE,headers,command)).thenReturn(changed);
+        var body = mapper.writeValueAsString(command);
+        assertThatThrownBy(() -> controller.update("author","target",body.replace("approval","foreign")))
+            .isInstanceOf(ProviderUsageAllowanceFailure.class);
+        verifyNoInteractions(runtime,authority);
+        assertThat(controller.update("author","target",body)).isEqualTo(changed);
+        verifyNoInteractions(targets,allowances);
     }
 
     @Test void unsupportedRuntimeCannotReceivePolicyCredentials() throws Exception {

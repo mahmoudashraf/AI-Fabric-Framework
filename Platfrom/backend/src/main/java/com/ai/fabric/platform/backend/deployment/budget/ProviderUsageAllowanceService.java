@@ -221,9 +221,9 @@ public class ProviderUsageAllowanceService {
                 if (!terms.caps().equals(command.caps()) || !terms.binding().equals(command.binding())
                     || !terms.pricingReference().equals(command.rateCardReference()) || !terms.credentialSha256().equals(credentialSha))
                     throw conflict("PROVIDER_USAGE_ALLOCATION_IMMUTABLE");
-                if (!clock.instant().isBefore(projection(previous).effectiveExpiresAt()))
-                    throw conflict("PROVIDER_USAGE_ALLOWANCE_EXPIRED");
-                return projection(previous);
+                var existingStore = projection(previous);
+                requireReusable(existingStore);
+                return existingStore;
             }
             if (!clock.instant().isBefore(grant.expiresAt())) throw conflict("PROVIDER_USAGE_GRANT_EXPIRED");
             Limits next = add(row.allocated(), command.caps());
@@ -417,8 +417,7 @@ public class ProviderUsageAllowanceService {
                 || !source.grant().targetProfileId().equals(authorized.profile().getId())
                 || !source.grant().environment().equals(authorized.profile().getEnvironmentName()))
                 throw conflict("PROVIDER_USAGE_ALLOCATION_IMMUTABLE");
-            if (!clock.instant().isBefore(projection(allocation).effectiveExpiresAt()))
-                throw conflict("PROVIDER_USAGE_ALLOWANCE_EXPIRED");
+            requireReusable(projection(allocation));
             return source;
         }
         var grants = jdbc.query("SELECT id FROM provider_usage_grants WHERE customer_id=? AND target_profile_id=? AND environment_name=? AND lifecycle_status='ACTIVE' ORDER BY id",
@@ -567,6 +566,16 @@ public class ProviderUsageAllowanceService {
             || jdbc.queryForObject("SELECT count(*) FROM provider_usage_grant_void_receipts WHERE grant_id=?", Long.class, id) != 0)
             throw conflict("PROVIDER_USAGE_GRANT_VOID_UNUSED");
         return row;
+    }
+
+    // Reinstalling an active store is not a new grant. Runtime enforces expiry at paid admission.
+    private void requireReusable(SafeAllowanceProjection existing) {
+        if (existing.state() == InitializationState.ACTIVE && existing.storeUuid() != null
+            && existing.runtimeAllocationFingerprint().equals(existing.initializationFingerprint())) {
+            ProviderUsageValidityExtensionStore.requireSettled(jdbc, codec, existing.approvalId());
+        } else if (!clock.instant().isBefore(existing.effectiveExpiresAt())) {
+            throw conflict("PROVIDER_USAGE_ALLOWANCE_EXPIRED");
+        }
     }
 
     private AllocationRow requireAllocation(String id) { return allocation(id, true); }

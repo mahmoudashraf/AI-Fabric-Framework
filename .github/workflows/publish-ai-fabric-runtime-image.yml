@@ -55,7 +55,7 @@ jobs:
           docker info --format '{{.ServerVersion}}'
           echo 'JAVA_TOOL_OPTIONS=-Dapi.version=1.44' >> "$GITHUB_ENV"
           mvn -B -ntp -f Platfrom/backend/pom.xml \
-            -Dtest=ProdusJourneyPublicationTest,ExternalWorkerReleaseTest,ExternalWorkerBindingTest,TaskClientPropertiesTest test
+            -Dtest=ProdusJourneyPublicationTest,ExternalWorkerReleaseTest,ExternalWorkerBindingTest,TaskClientPropertiesTest,ProviderUsageValidityExtensionPostgresTest,ProviderUsageReleaseCoordinatorTest,ProviderSpendingPolicyControllerTest,ManagedAssistantRuntimeTest,MountedAssistantUpdateTest test
 
       - name: Verify and install private provider accounting modules
         run: mvn -B -ntp -f ai-fabric-product/pom.xml -pl ai-fabric-provider-budget-openai -am install

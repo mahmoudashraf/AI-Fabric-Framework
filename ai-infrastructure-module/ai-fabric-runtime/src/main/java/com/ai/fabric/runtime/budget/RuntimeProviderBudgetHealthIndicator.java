@@ -9,6 +9,8 @@ public final class RuntimeProviderBudgetHealthIndicator implements HealthIndicat
     public RuntimeProviderBudgetHealthIndicator(RuntimeBudgetBindingService budgets) { this.budgets = budgets; }
     @Override public Health health() {
         var status = budgets.readiness();
-        return (status.ready() ? Health.up() : Health.down()).withDetail("budgetState", status.code()).build();
+        // Expiry blocks spending, not process availability. Broken stores and explicit stops still fail.
+        var available = status.ready() || "EXPIRED".equals(status.code());
+        return (available ? Health.up() : Health.down()).withDetail("budgetState", status.code()).build();
     }
 }

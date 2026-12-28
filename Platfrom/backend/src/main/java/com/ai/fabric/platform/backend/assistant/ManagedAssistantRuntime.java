@@ -77,6 +77,29 @@ public class ManagedAssistantRuntime {
         if (local != null && local.usesLocalLifecycle(deployment)) return false;
         return true;
     }
+    public record SpendingTarget(DeploymentReleaseEntity release, String endpoint, UUID store, String approval, String fingerprint) {}
+
+    /** A mounted assistant's original wallet belongs to its service handle, not a customer allocation. */
+    public Optional<SpendingTarget> spendingTarget(String deployment, String target) {
+        if (!properties.getDeploymentId().equals(deployment)) return Optional.empty();
+        var release = releaseRows.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc(deployment, target).stream()
+            .filter(r -> "ACTIVE".equals(r.getProvisioningStatus())).findFirst().orElseThrow(ManagedAssistantRuntime::changed);
+        var profile = targets.requireActiveProfile(target);
+        var handle = binding(release);
+        if (!"ACTIVE".equals(handle.getStatus()) || !release.getId().equals(handle.getReleaseId())
+            || !handle.getId().equals(release.getProviderResourceHandleId()) || !"PASSED".equals(release.getVerificationStatus())
+            || !deployment.equals(handle.getDeploymentId()) || !target.equals(handle.getTargetProfileId())
+            || !target.equals("configuration-authoring-" + profile.getEnvironmentName()))
+            throw changed();
+        var budget = metadata(handle).path("budget");
+        requireBudgetScope(budget, target);
+        if (!profile.getEnvironmentName().equals(budget.path("environment").asText())
+            || budget.path("approvalId").asText().isBlank()
+            || !budget.path("runtimeFingerprint").asText().matches("[a-f0-9]{64}")) throw changed();
+        return Optional.of(new SpendingTarget(release, runtimeBaseUri(handle.getFqdn()).toString(),
+            UUID.fromString(budget.path("storeUuid").asText()),budget.path("approvalId").asText(),budget.path("runtimeFingerprint").asText()));
+    }
+
     public void requireProvisioningTarget(DeploymentEntity deployment, DeploymentReleaseEntity release) {
         var local = localBootstrap == null ? null : localBootstrap.getIfAvailable();
         if (local != null) local.requireProvisioningTarget(deployment, release);
@@ -201,6 +224,7 @@ public class ManagedAssistantRuntime {
         if (update != null) {
             runtimeEnvironment = new LinkedHashMap<>(authority.releaseEnvironmentPlanForProvisioning(deployment, version, release).runtime());
             runtimeEnvironment.put("LOOMAI_RUNTIME_RELEASE_ID", release.getId());
+            runtimeEnvironment.put("PLATFORM_DEPLOYMENT_RELEASE_ID", release.getId());
             runtimeEnvironment.put("PLATFORM_DEPLOYMENT_VERSION_ID", version.getId());
             runtimeEnvironment.put("AI_FABRIC_FRAMEWORK_VERSION", version.getAiFabricFrameworkVersion());
             runtimeEnvironment.put("LOOMAI_WORKFLOW_ASSISTANCE_BUNDLE_HASH", update.workflow());

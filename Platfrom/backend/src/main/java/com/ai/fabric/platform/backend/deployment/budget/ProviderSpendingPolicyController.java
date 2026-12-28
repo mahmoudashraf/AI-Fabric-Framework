@@ -1,6 +1,8 @@
 package com.ai.fabric.platform.backend.deployment.budget;
 
 import com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService;
+import com.ai.fabric.platform.backend.assistant.ManagedAssistantRuntime;
+import org.springframework.beans.factory.ObjectProvider;
 import com.ai.fabric.platform.backend.deployment.service.DeploymentTargetContextService;
 import com.ai.fabric.platform.backend.security.PlatformRole;
 import com.ai.fabric.platform.backend.security.PlatformSecurityContext;
@@ -34,10 +36,12 @@ public class ProviderSpendingPolicyController {
     private final DeploymentRuntimeAuthorityService authority;
     private final ProviderUsageRuntimeClient runtime;
     private final ObjectMapper strict;
+    private final ObjectProvider<ManagedAssistantRuntime> assistants;
 
     public ProviderSpendingPolicyController(DeploymentTargetContextService targets, ProviderUsageAllowanceService allowances,
         DeploymentRuntimeAuthorityService authority, ProviderUsageRuntimeArtifactGate artifacts,
-        ProviderUsageRuntimeClient runtime, ObjectMapper mapper) {
+        ProviderUsageRuntimeClient runtime, ObjectMapper mapper, ObjectProvider<ManagedAssistantRuntime> assistants) {
+        this.assistants = assistants;
         this.targets = targets;
         this.allowances = allowances;
         this.authority = authority;
@@ -67,6 +71,15 @@ public class ProviderSpendingPolicyController {
         var principal = PlatformSecurityContext.currentPrincipal();
         if (principal == null || principal.role() != PlatformRole.PLATFORM_ADMIN)
             throw denied("PROVIDER_USAGE_ADMIN_REVIEW_REQUIRED");
+        var assistant = assistants.getIfAvailable();
+        if (assistant != null) {
+            var managed = assistant.spendingTarget(brain, target);
+            if (managed.isPresent()) {
+                var installed = managed.get();
+                return send(brain, target, command, installed.release(), installed.endpoint(), installed.store(),
+                    installed.approval(), installed.fingerprint());
+            }
+        }
         var context = targets.resolveCurrent(brain, target, command != null);
         var allocation = allowances.findForDeployment(brain, target)
             .orElseThrow(() -> missing("PROVIDER_USAGE_ALLOCATION_REQUIRED"));
@@ -77,19 +90,26 @@ public class ProviderSpendingPolicyController {
             || !context.deployment().getCustomerId().equals(scope.customerId())
             || !context.target().getEnvironmentName().equals(scope.environment()))
             throw conflict("PROVIDER_USAGE_TARGET_CHANGED");
-        if (command != null && (!allocation.storeUuid().equals(command.storeUuid)
-            || !allocation.runtimeAllocationFingerprint().equals(command.runtimeFingerprint)
-            || !allocation.approvalId().equals(command.approvalId) || !release.getId().equals(command.releaseId)))
+        return send(brain, target, command, release, context.runtimeBaseUrl(), allocation.storeUuid(),
+            allocation.approvalId(), allocation.runtimeAllocationFingerprint());
+    }
+
+    private Status send(String brain, String target, Change command,
+        com.ai.fabric.platform.backend.deployment.entity.DeploymentReleaseEntity release, String endpoint,
+        UUID store, String approval, String fingerprint) {
+        if (!"APPLIED_VERIFIED".equals(release.getStatus()) || command != null && (!store.equals(command.storeUuid)
+            || !fingerprint.equals(command.runtimeFingerprint)
+            || !approval.equals(command.approvalId) || !release.getId().equals(command.releaseId)))
             throw conflict("PROVIDER_USAGE_TARGET_CHANGED");
         artifacts.requireSpendingPolicy(release);
         var headers = authority.issuePlatformProxyHeaders(brain, target, release.getId(), release.getRuntimeAuthorityFingerprint(),
             List.of(command == null ? "runtime:admin:overview" : "runtime:admin:provider-budget:spending-policy"), Duration.ofMinutes(2));
         Status result;
-        try { result = runtime.spendingPolicy(context.runtimeBaseUrl(), headers, command); }
+        try { result = runtime.spendingPolicy(endpoint, headers, command); }
         catch (IllegalStateException unavailable) { throw conflict("SPENDING_POLICY_READBACK_REQUIRED"); }
-        if (result == null || !allocation.storeUuid().equals(result.storeUuid) || !release.getId().equals(result.releaseId)
-            || !allocation.approvalId().equals(result.approvalId) || result.mode == null || result.tracked == null
-            || !allocation.runtimeAllocationFingerprint().equals(result.runtimeFingerprint)
+        if (result == null || !store.equals(result.storeUuid) || !release.getId().equals(result.releaseId)
+            || !approval.equals(result.approvalId) || result.mode == null || result.tracked == null
+            || !fingerprint.equals(result.runtimeFingerprint)
             || command != null && (!command.changeId.equals(result.changeId) || result.mode != command.mode
                 || result.revision != command.expectedRevision + 1)) throw conflict("SPENDING_POLICY_READBACK_REQUIRED");
         return result;

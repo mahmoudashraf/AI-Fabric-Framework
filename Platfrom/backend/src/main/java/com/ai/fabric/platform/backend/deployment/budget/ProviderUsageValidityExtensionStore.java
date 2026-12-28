@@ -122,6 +122,10 @@ final class ProviderUsageValidityExtensionStore {
             (rs, i) -> rs.getString(1), approvalId).stream().map(this::read).toList();
     }
 
+    static void requireSettled(JdbcTemplate jdbc, ProviderUsageAllowanceCodec codec, String approvalId) {
+        new ProviderUsageValidityExtensionStore(jdbc, codec).noPending(approvalId);
+    }
+
     void noPending(String approvalId) {
         for (var review : reviews(approvalId)) {
             if (event(review, "INTENT") != null && event(review, "ACK") == null)

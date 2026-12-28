@@ -131,10 +131,16 @@ class ProviderUsageReleaseCoordinatorTest {
         verify(authority, never()).issueProviderBudgetProvisioningHeaders(any(), any(), any());
     }
 
-    @Test void continuationDoesNotResurrectAnExpiredAllowance() {
-        when(allowances.findForAuthorizedRelease("rel-1")).thenReturn(Optional.of(allocation(InitializationState.ACTIVE, store)));
-        assertThatThrownBy(() -> coordinator.verifyActive(deployment, version, release)).isInstanceOf(IllegalStateException.class);
-        verifyNoInteractions(runtime, authority);
+    @Test void continuationChecksAnExpiredStoreWithoutReactivatingOrExtendingIt() {
+        var old = allocation(InitializationState.ACTIVE, store);
+        when(allowances.findForAuthorizedRelease("rel-1")).thenReturn(Optional.of(old));
+        when(authority.issueReleaseVerificationHeaders(deployment, release, false)).thenReturn(headers);
+        when(runtime.read(deployment.getRuntimeBaseUrl(), headers)).thenReturn(new Readback("ACTIVE", store,
+            old.approvalId(), old.runtimeAllocationFingerprint(), "customer-1", "dep-1", "target-1", "staging",
+            RATE_CARD, old.caps(), old.expiresAt(), 7L, 11L, new Usage(12000, 3000, 456789), false));
+        coordinator.verifyActive(deployment, version, release);
+        verify(runtime).read(deployment.getRuntimeBaseUrl(), headers);
+        verifyNoMoreInteractions(runtime);
     }
 
     @Test void continuationUsesAcknowledgedEffectiveValidityButStillRequiresImmutableOriginalExpiry() {

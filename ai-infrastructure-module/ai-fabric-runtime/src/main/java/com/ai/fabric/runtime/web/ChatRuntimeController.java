@@ -318,6 +318,8 @@ public class ChatRuntimeController {
                 budgetTurn = providerBudgetTurns == null ? null
                     : request.getApplicationTask() != null && durableGoals != null
                     ? durableGoals.openAssignmentTurn(providerBudgetTurns, request, identity, context.getOrchestrationTurnGuard())
+                    : request.getConfigurationWork() != null && request.getApplicationTask() == null
+                    ? providerBudgetTurns.openAuthoring(identity, context.getOrchestrationTurnGuard())
                     : providerBudgetTurns.openChat(identity, context.getOrchestrationTurnGuard());
             } catch (OrchestrationControlException denied) {
                 return okWithAuthHeaders(ChatQueryResponse.builder()

@@ -133,8 +133,8 @@ public class ProviderUsageReleaseCoordinator {
     private void verifyAccount(DeploymentEntity deployment, DeploymentReleaseEntity release, ProviderUsagePurpose purpose) {
         requireArtifact(release, purpose);
         var allocation = required(release, purpose);
-        if (allocation.state() != InitializationState.ACTIVE || allocation.storeUuid() == null
-            || !allocation.effectiveExpiresAt().isAfter(java.time.Instant.now())) fail();
+        // Verify the installed binding, not the right to spend against it.
+        if (allocation.state() != InitializationState.ACTIVE || allocation.storeUuid() == null) fail();
         var observed = read(deployment.getRuntimeBaseUrl(), authority.issueReleaseVerificationHeaders(deployment, release, false), purpose);
         verifyScope(observed, allocation); verifyReceipt(observed.receipt(), allocation, allocation.storeUuid());
         if (!"ACTIVE".equals(observed.state()) || !Boolean.FALSE.equals(observed.stopped())

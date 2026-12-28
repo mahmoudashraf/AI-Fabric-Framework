@@ -22,7 +22,7 @@ record MountedAssistantUpdate(String environment, String platform, String target
         try {
             var review = mapper.readValue(json, MountedAssistantUpdate.class);
             require(review.reviewUntil.isAfter(now) && !review.reviewUntil.isAfter(now.plusSeconds(14400))
-                && review.effectiveExpiry.isAfter(now) && review.generation > 0
+                && review.effectiveExpiry != null && review.generation > 0
                 && review.digest.matches("sha256:[a-f0-9]{64}") && review.workflow.matches("sha256:[a-f0-9]{64}")
                 && review.fingerprint.matches("[a-f0-9]{64}") && !review.store.isBlank()
                 && List.of("staging", "production").contains(review.environment)

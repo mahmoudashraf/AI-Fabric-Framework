@@ -135,6 +135,38 @@ class RuntimeSpendingPolicyTest extends RuntimeBudgetFixture.TestScope {
             .isInstanceOf(ResponseStatusException.class);
     }
 
+    @Test void expiryKeepsServiceAvailableAndTrackedAuthoringRequiresTheSameVerifiedScope() throws Exception {
+        var later = Clock.offset(clock, Duration.ofSeconds(10));
+        var restored = service(RELEASE, later);
+        var health = new RuntimeProviderBudgetHealthIndicator(restored);
+        assertThat(health.health().getStatus().getCode()).isEqualTo("UP");
+        assertThat(health.health().getDetails()).containsEntry("budgetState", "EXPIRED");
+        var author = RuntimeResolvedIdentity.builder().authContext(caller("owner","session",ASSIGNMENT)
+            .getAuthContext().toBuilder().grantedScopes(List.of("chat:query","configuration:author")).build()).build();
+        assertThatThrownBy(() -> restored.recordVerifiedAuthoringIngress(author))
+            .isInstanceOf(BudgetException.class).hasMessage("EXPIRED");
+        restored.setSpendingPolicy(command(0,TRACK_ONLY),"admin");
+        var turns = new RuntimeBudgetTurnScopes(restored);
+        var guard = mock(OrchestrationTurnGuard.class);
+        ChatReceipt receipt;
+        try (var turn = turns.openAuthoring(author,guard)) { receipt = turn.chatReceipt().orElseThrow(); }
+        assertThat(receipt.trackedTurn()).isNotNull();
+        try (var turn = turns.openGoalSegment(author,receipt,guard)) {
+            turn.verifyBeforeOrchestration();
+            assertThat(turns.capture(OpenAiBudgetInvocation.Operation.CHAT_COMPLETION).trackedTurn())
+                .isEqualTo(receipt.trackedTurn());
+        }
+        var other = RuntimeResolvedIdentity.builder().authContext(author.getAuthContext().toBuilder().sessionId("other").build()).build();
+        assertThatThrownBy(() -> turns.openGoalSegment(other,receipt,guard)).isInstanceOf(OrchestrationControlException.class);
+        var chat = restored.recordVerifiedChatIngress(author);
+        assertThatThrownBy(() -> turns.openGoalSegment(author,chat,guard)).isInstanceOf(OrchestrationControlException.class);
+        var expired = RuntimeResolvedIdentity.builder().authContext(author.getAuthContext().toBuilder().expiresAt(now).build()).build();
+        assertThatThrownBy(() -> turns.openAuthoring(expired,guard)).isInstanceOf(ResponseStatusException.class);
+        assertThat(restored.readCurrent().chatAttempts()).isZero();
+        ledger.stop("test", SCOPE, "operator");
+        assertThat(health.health().getStatus().getCode()).isEqualTo("DOWN");
+    }
+
     @Test void plainChatAndWorkerAreIndependentAndTasksStayEnforced() {
         service.setSpendingPolicy(command(0,TRACK_ONLY),"admin");
         var owner = caller("owner","session",ASSIGNMENT).getAuthContext().toBuilder();

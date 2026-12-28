@@ -379,7 +379,8 @@ public final class RuntimeBudgetBindingService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "RUNTIME_BUDGET_INTERACTIVE_SCOPE_REQUIRED");
         }
         var store = readStore();
-        if (spending != null && usable(store) && (requiredScope.equals("chat:query") || requiredScope.equals("chat:suggestions"))) {
+        if (spending != null && usable(store) && (requiredScope.equals("chat:query")
+            || requiredScope.equals("chat:suggestions") || requiredScope.equals("configuration:author"))) {
             var tracked = spending.admit(store.binding(), auth, requiredScope);
             if (tracked != null) return tracked;
         }

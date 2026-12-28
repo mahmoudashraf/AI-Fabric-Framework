@@ -29,6 +29,15 @@ class MountedAssistantUpdateTest {
             .isInstanceOf(ResponseStatusException.class);
     }
 
+    @Test void signedReviewWindowIsIndependentOfHistoricalFinancialExpiry() {
+        var input = (com.fasterxml.jackson.databind.node.ObjectNode)mapper.valueToTree(review);
+        var past = now.minusSeconds(3600);
+        input.put("effectiveExpiry",past.toString());
+        assertThat(MountedAssistantUpdate.decode(input.toString(),mapper,now).effectiveExpiry()).isEqualTo(past);
+        assertThatThrownBy(() -> MountedAssistantUpdate.decode(input.toString(),mapper,review.reviewUntil()))
+            .isInstanceOf(ResponseStatusException.class);
+    }
+
     @Test void onlyTheExactReviewedExpiryCanChangeOnTheOriginalLedger() {
         var original = mapper.createObjectNode().put("storeUuid", "store").put("runtimeFingerprint", fingerprint)
             .put("effectiveExpiresAt", now.toString()).put("chatAttempts", 25);
