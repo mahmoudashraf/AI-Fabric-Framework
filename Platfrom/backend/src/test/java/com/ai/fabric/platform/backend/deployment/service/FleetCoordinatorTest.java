@@ -214,11 +214,16 @@ class FleetCoordinatorTest {
             new Force(id("op"),run.revision()-1,run.scopeHash(),"brain","old","dsa-new",request.reason()))) {
             assertThatThrownBy(()->service.force(run.id(),item,bad)).isInstanceOf(ResponseStatusException.class);
         }
+        assertThatThrownBy(()->service.force(run.id(),item,request)).hasMessageContaining("FLEET_ARTIFACT_INCOMPATIBLE");
+        verify(inspection,never()).forceStop(any());
+        when(deployments.compatibleFleetCandidate(same(old.brain()),same(old.desired()),eq("dsa-new"))).thenReturn(true);
         tx.executeWithoutResult(status->{service.force(run.id(),item,request);status.setRollbackOnly();});
         verifyNoInteractions(stop);
         var forced=tx.execute(status->service.force(run.id(),item,request));
         assertThat(forced.items().getFirst().state()).isEqualTo("FORCE_STOP");
         assertThat(service.force(run.id(),item,request).run().revision()).isEqualTo(forced.run().revision());
+        verify(deployments,never()).listCompatibleSourceArtifacts(anyString(),anyString());
+        verify(versions,never()).saveAndFlush(any());
         verify(stop,times(1)).run();
         assertThatThrownBy(()->step(forced,Op.CANCEL,null)).hasMessageContaining("FLEET_RECONCILE_FIRST");
         when(inspection.stopped(any(),any())).thenReturn(old);

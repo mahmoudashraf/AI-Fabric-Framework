@@ -402,8 +402,19 @@ public class DeploymentService {
         deploymentAccessService.requireDeploymentOperatorAccess(deployment);
         DeploymentVersionEntity version = versionRepository.findById(versionId)
             .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "Version not found: " + versionId));
+        return compatibleSourceArtifacts(deployment,version,retainedArtifact);
+    }
+
+    boolean compatibleFleetCandidate(DeploymentEntity deployment, DeploymentVersionEntity version, String artifact) {
+        deploymentAccessService.requireDeploymentOperatorAccess(deployment);
+        return compatibleSourceArtifacts(deployment,version,null).stream().anyMatch(a -> artifact.equals(a.id()));
+    }
+
+    private List<DeploymentSourceArtifactSummary> compatibleSourceArtifacts(DeploymentEntity deployment,
+                                                                          DeploymentVersionEntity version,
+                                                                          String retainedArtifact) {
         if (!deployment.getId().equals(version.getDeploymentId())) {
-            throw new ResponseStatusException(BAD_REQUEST, "Version does not belong to deployment: " + deploymentId);
+            throw new ResponseStatusException(BAD_REQUEST, "Version does not belong to deployment: " + deployment.getId());
         }
         JsonNode behaviorConfig = readJson(version.getBehaviorConfigJson());
         DeploymentBehaviorCatalogService.Validation validation = deploymentBehaviorCatalogService.validate(

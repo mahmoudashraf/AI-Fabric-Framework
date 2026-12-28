@@ -150,7 +150,9 @@ public class FleetCoordinator {
             && manifest.runtimeArtifact().equals(request.runtimeArtifact()),"FLEET_FORCE_CONFIRMATION_REQUIRED");
         require(!deployments.isRecoveryDestination(item.targetId()) && "ai-fabric-runtime".equals(manifest.service())
             && !item.sourceImage().equals(manifest.runtime().index()),"FLEET_FORCE_NOT_SUPPORTED");
-        compatible(item,item.desiredVersion(),manifest.runtimeArtifact());
+        // A framework upgrade reserves the version ID at preview but persists it only at APPLY.
+        require(deployments.compatibleFleetCandidate(target.source().brain(),target.source().desired(),manifest.runtimeArtifact()),
+            "FLEET_ARTIFACT_INCOMPATIBLE");
         var stop = inspection.forceStop(target.source());
         // Commit the exclusive claim and authorization before requesting any provider effect.
         ledger.reservePlacement(item);
