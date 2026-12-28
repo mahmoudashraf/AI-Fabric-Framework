@@ -203,6 +203,18 @@ public class FleetCoordinator {
                         state="APPLYING";
                     }
                     case RECHECK -> {
+                        if (pending && "APPLYING".equals(run.state()) && "APPLYING".equals(current.state())
+                                && current.rollbackRelease()==null && "EMBEDDED".equals(current.mode())) {
+                            require(ledger.forcedDispatch(current.deploymentId(),current.targetId(),current.sourceRelease(),
+                                current.newRelease(),current.desiredVersion(),report.manifest().runtimeArtifact())
+                                && report.evidence().stream().noneMatch(e -> itemId.equals(e.itemId()) && "RECHECK".equals(e.phase())),
+                                "FLEET_RECHECK_NOT_REQUESTED");
+                            proof=proof(report,current,request,"FORCED",current.sourceRelease(),current.sourceImage());
+                            deployments.recheckStoppedWriter(new Replacement(current),report.manifest().runtimeArtifact(),
+                                ledger.applyKey(itemId,actor));
+                            state=run.state();
+                            break;
+                        }
                         boolean mount="MOUNT_CHECK_REQUIRED".equals(current.reason());
                         require(pending && current.rollbackRelease()==null && "VERIFYING".equals(run.state())
                             && "VERIFYING".equals(current.state()) && (mount || "INDEX_CHECK_REQUIRED".equals(current.reason())),
@@ -396,7 +408,7 @@ public class FleetCoordinator {
         if ("MOUNT_RECHECK".equals(phase)) checks.addAll(List.of("readOnlyMount","noDispatch"));
         var proof = trust.proof(request.observation(),report.run().scopeHash(),phase,report.run().environment(),
             item.deploymentId(),item.targetId(),release,image,checks);
-        if ("FORCE_STOP".equals(item.state())) {
+        if ("FORCED".equals(phase)) {
             var authorization = report.evidence().stream().filter(e -> item.id().equals(e.itemId())
                 && e.phase().startsWith("FORCE_")).findFirst().orElseThrow(() -> denied("FLEET_FORCE_NOT_APPROVED"));
             require(proof.observedAt()>authorization.at().getEpochSecond()

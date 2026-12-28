@@ -87,6 +87,56 @@ class FleetEmbeddedContinuationTest {
     }
 
     @Test
+    void onlyForcedDispatchUsesTheStoppedPlacement() {
+        var pin=check();
+        pin.requireWriter("running:healthy",false);
+        assertThatThrownBy(()->pin.requireWriter("exited:unhealthy",true)).hasMessageContaining("FLEET_PLACEMENT_DRIFT");
+        var next=new DeploymentReleaseEntity();
+        next.setId("next");
+        next.setDeploymentId("brain");
+        next.setTargetProfileId("worker");
+        next.setDeploymentVersionId("version");
+        next.setSourceArtifactId("candidate");
+        when(ledger.forcedDispatch("brain","worker","rel","next","version","candidate")).thenReturn(true);
+        var authorized=service.forDispatch(pin,next,handle);
+        authorized.requireWriter("exited:unhealthy",true);
+        assertThatThrownBy(()->authorized.requireWriter("running:healthy",false)).hasMessageContaining("FLEET_PLACEMENT_DRIFT");
+        next.setId("other");
+        assertThatThrownBy(()->service.forDispatch(pin,next,handle).requireWriter("stopped",true))
+            .hasMessageContaining("FLEET_PLACEMENT_DRIFT");
+    }
+
+    @Test
+    void onlyPlacementFailureBeforeUpdateCanBeRechecked() {
+        release.setStatus("FAILED");
+        release.setProvisioningStatus("FAILED");
+        release.setVerificationStatus("SKIPPED");
+        release.setCurrentStepKey("apply_failed");
+        release.setProviderResourceHandleId(null);
+        release.setErrorMessage("409 CONFLICT \"FLEET_PLACEMENT_DRIFT\"");
+        var details=mapper.createObjectNode();
+        var steps=details.putObject("progress").putArray("steps");
+        for (var key:List.of("queue_release","preflight_verification","prepare_apply","coolify_preflight",
+                "ensure_deployment_execution_secrets","verify_mcp_connections","resolve_coolify_source",
+                "resolve_coolify_customer_scope","reconcile_coolify_runtime_application","apply_failed")) {
+            steps.addObject().put("key",key).put("status",switch(key) {
+                case "queue_release" -> "QUEUED";
+                case "prepare_apply" -> "RUNNING";
+                case "reconcile_coolify_runtime_application","apply_failed" -> "FAILED";
+                default -> "COMPLETED";
+            });
+        }
+        FleetEmbeddedContinuation.requireStoppedWriterFailure(release,details);
+        details.put("forceRecheck","already");
+        assertThatThrownBy(()->FleetEmbeddedContinuation.requireStoppedWriterFailure(release,details))
+            .hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+        details.remove("forceRecheck");
+        steps.addObject().put("key","record_coolify_runtime_handle_provisional");
+        assertThatThrownBy(()->FleetEmbeddedContinuation.requireStoppedWriterFailure(release,details))
+            .hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+    }
+
+    @Test
     void cannotOverrideDenialAbsenceOrMissingImage() {
         var defaults = mapper.createObjectNode();
         assertThatThrownBy(() -> FleetEmbeddedContinuation.checkTarget(service, "brain", "other", defaults, "next"))

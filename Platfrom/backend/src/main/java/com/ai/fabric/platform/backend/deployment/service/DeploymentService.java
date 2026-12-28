@@ -2205,6 +2205,41 @@ public class DeploymentService {
         requeueIndexPreflight(deployment,version,target,image,operationKey,approval);
     }
 
+    @Transactional
+    void recheckStoppedWriter(FleetCoordinator.Replacement permit,String artifact,String operationKey) {
+        FleetInventory.actor();
+        var item=permit.item();
+        var deployment=deploymentRepository.findByIdForUpdate(item.deploymentId()).orElseThrow();
+        deploymentAccessService.requireDeploymentOperatorAccess(deployment);
+        var version=versionRepository.findById(item.desiredVersion()).orElseThrow();
+        var release=releaseRepository.findByIdForUpdate(item.newRelease()).orElseThrow();
+        var latest=releaseRepository.findTopByDeploymentIdOrderByCreatedAtDesc(item.deploymentId()).orElseThrow();
+        var run=verificationRunRepository.findById(release.getVerificationRunId()).orElseThrow();
+        var target=deploymentProvisioningService.selectedTargetProfile(item.targetId());
+        DeploymentEnvironmentPolicyGuard.requireAllowed(deployment,target);
+        FleetReleaseTrust.require(!isRecoveryDestination(item.targetId()) && "APPLY_FAILED".equals(deployment.getStatus())
+            && item.sourceVersion().equals(deployment.getActiveVersionId()) && item.deploymentId().equals(version.getDeploymentId())
+            && "PUBLISHED".equals(version.getStatus()) && latest.getId().equals(release.getId())
+            && item.targetId().equals(release.getTargetProfileId()) && version.getId().equals(release.getDeploymentVersionId())
+            && artifact.equals(release.getSourceArtifactId()) && !deploymentReleaseExecutionService.isApplyExecuting(release.getId())
+            && "PRE_APPLY".equals(run.getVerificationType()) && "PASSED".equals(run.getStatus())
+            && release.getId().equals(run.getReleaseId()) && version.getId().equals(run.getDeploymentVersionId())
+            && deployment.getId().equals(run.getDeploymentId()),"FLEET_RECHECK_NOT_REQUESTED");
+        var details=(ObjectNode)readJson(release.getProvisioningDetailsJson());
+        FleetEmbeddedContinuation.requireStoppedWriterFailure(release,details);
+        var auth=deploymentOperations.require(deployment,version,release);
+        FleetReleaseTrust.require(operationKey.equals(auth.operationKey()) && PlatformSecurityContext.actorIdOrSystem().equals(auth.actorId()),
+            "FLEET_APPLY_RECEIPT_MISSING");
+        runtimeAuthorityService.requireReleaseUnchangedForProvisioning(deployment,version,release);
+        details.put("forceRecheck",run.getId());
+        details.set("previousForceProgress",details.remove("progress"));
+        release.setProvisioningDetailsJson(details.toString());
+        queueReviewedRetry(deployment,release,"Stopped writer recheck queued.");
+        platformAuditService.record("FLEET_FORCE_RECHECK_REQUESTED","DEPLOYMENT_RELEASE",release.getId(),
+            java.util.Map.of("deploymentId",deployment.getId(),"previousVerification",run.getId(),"itemId",item.id()));
+        scheduleApplyAfterCommit(deployment.getId(),version.getId(),release.getId());
+    }
+
     // Re-enter the normal queue only before any provider effects. Preserve the original
     // operation, frozen authority, failed verification and authorization instead of issuing new ones.
     private DeploymentReleaseSummary requeueIndexPreflight(DeploymentEntity deployment, DeploymentVersionEntity version,
@@ -2236,21 +2271,25 @@ public class DeploymentService {
             details.set("previousMountProgress",details.remove("progress"));
         } else details.put("indexRecheck",run.getId());
         release.setProvisioningDetailsJson(details.toString());
+        queueReviewedRetry(deployment,release,"Private index recheck queued.");
+        platformAuditService.record(remount?"FLEET_MOUNT_RECHECK_REQUESTED":"REBUILD_INDEX_RECHECK_REQUESTED","DEPLOYMENT_RELEASE",release.getId(),
+            java.util.Map.of("deploymentId",deployment.getId(),"previousVerification",run.getId(),"probe",proof.message()));
+        scheduleApplyAfterCommit(deployment.getId(),version.getId(),release.getId());
+        return toReleaseSummary(release);
+    }
+
+    private void queueReviewedRetry(DeploymentEntity deployment,DeploymentReleaseEntity release,String description) {
         release.setStatus("APPLY_REQUESTED");
         release.setProvisioningStatus("QUEUED");
         release.setVerificationStatus("PENDING");
         release.setCurrentStepKey("queue_release");
-        release.setCurrentStepDescription("Private index recheck queued.");
+        release.setCurrentStepDescription(description);
         release.setErrorMessage(null);
         release.setUpdatedAt(Instant.now());
         deployment.setStatus("APPLY_REQUESTED");
         deployment.setUpdatedAt(release.getUpdatedAt());
         deploymentRepository.save(deployment);
         releaseRepository.saveAndFlush(release);
-        platformAuditService.record(remount?"FLEET_MOUNT_RECHECK_REQUESTED":"REBUILD_INDEX_RECHECK_REQUESTED","DEPLOYMENT_RELEASE",release.getId(),
-            java.util.Map.of("deploymentId",deployment.getId(),"previousVerification",run.getId(),"probe",proof.message()));
-        scheduleApplyAfterCommit(deployment.getId(),version.getId(),release.getId());
-        return toReleaseSummary(release);
     }
 
     private RuntimeAuthorityBinding.Snapshot freezeRuntimeAuthorityCandidateIfRequired(

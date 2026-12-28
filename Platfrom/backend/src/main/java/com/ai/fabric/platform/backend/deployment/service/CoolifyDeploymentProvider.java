@@ -313,7 +313,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
         CoolifyRuntimeDatabaseBinding externalAiState = validateAiStateStorageBeforeEffects(deployment, version, release, profile);
         ConnectorPlacement placement = ConnectorPlacement.from(readJson(version.getProviderConfigJson()));
         boolean embedded = placement == ConnectorPlacement.EMBEDDED;
-        var converted = embedded ? FleetEmbeddedContinuation.checkTarget(embeddedContinuation, deployment.getId(),
+        var placementPin = embedded ? FleetEmbeddedContinuation.checkTarget(embeddedContinuation, deployment.getId(),
             profile.getId(), resourceDefaults, release.getSourceArtifactId()) : null;
         if (embedded) {
             if (!"IMAGE_SOURCE".equals(resolveSourceStrategy(profile, resourceDefaults)))
@@ -331,7 +331,8 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
             )
             .filter(handle -> StringUtils.hasText(handle.getProviderResourceUuid()));
         boolean replacingRuntime = existingRuntime.isPresent();
-        if (converted != null) converted.check(existingRuntime.orElse(null));
+        var converted = placementPin == null ? null
+            : embeddedContinuation.forDispatch(placementPin, release, existingRuntime.orElse(null));
         var transition = productionReview==null ? null : productionReview.fleetDocuments(deployment.getId(),profile.getId());
         var retryImage = productionReview==null ? null : transition==null
             ? productionReview.documentRetryForDispatch(release) : productionReview.fleetPublication(release);
@@ -1752,7 +1753,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
             String uuid = existingHandle.getProviderResourceUuid();
             var current = requireLiveApplication(connection, location, appName, uuid);
             if (converted != null) {
-                FleetReleaseTrust.require("running:healthy".equals(current.status()), "FLEET_PLACEMENT_DRIFT");
+                converted.requireWriter(current.status(), applicationStopped(current));
                 CoolifyApplicationCapacity.requireReadback(current, FleetPlacement.limits(true), "FLEET_CAPACITY_DRIFT");
             }
             updater.accept(uuid);

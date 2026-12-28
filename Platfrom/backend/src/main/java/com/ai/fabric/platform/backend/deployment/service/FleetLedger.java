@@ -115,6 +115,27 @@ public class FleetLedger {
 
     record Handover(Item item, Manifest manifest, boolean rollback) {}
 
+    // The provider runs after commit, so use the active claim and ordered receipts,
+    // not a caller-supplied force flag or a prior campaign for the same Brain.
+    boolean forcedDispatch(String brain, String target, String source, String release, String version, String artifact) {
+        var ids = db.queryForList("""
+            select i.run_id from platform_fleet_gate g
+            join platform_fleet_run r on r.id=g.active_run and r.approved_by is not null
+            join platform_fleet_item i on i.run_id=r.id and i.deployment_id=? and i.target_id=?
+            join platform_fleet_claim c on c.item_id=i.id and c.deployment_id=i.deployment_id
+            join platform_fleet_evidence f on f.run_id=r.id and f.item_id=i.id
+            join platform_fleet_evidence a on a.run_id=r.id and a.item_id=i.id
+            where g.slot=1 and c.release_id=? and i.new_release=c.release_id and i.source_release=?
+              and i.desired_version=? and i.rollback_release is null and i.state in ('APPLYING','VERIFYING')
+              and f.phase in ('FORCE_MAINTENANCE','FORCE_RECOVERY','FORCE_SECURITY')
+              and a.phase='APPLY' and a.revision>f.revision
+            """,String.class,brain,target,release,source,version);
+        if (ids.isEmpty()) return false;
+        require(ids.size()==1 && read(ids.getFirst(),true).manifest().runtimeArtifact().equals(artifact),
+            "FLEET_FORCE_SCOPE_DRIFT");
+        return true;
+    }
+
     // Only a previously verified installation is eligible. This signature is historical
     // provenance, not authorization for a new release or for a placement change.
     Report installed(String brain, String target, String release) {

@@ -7,6 +7,7 @@ import com.ai.fabric.platform.backend.deployment.repository.DeploymentProviderRe
 import com.ai.fabric.platform.backend.deployment.repository.DeploymentReleaseRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -22,7 +23,10 @@ final class FleetEmbeddedContinuation {
     private final ObjectMapper mapper;
     private static final String DRIFT = "FLEET_PLACEMENT_DRIFT";
 
-    record Pin(String handle, String application, String campaign) {
+    record Pin(String handle, String application, String campaign, boolean stopped) {
+        void requireWriter(String status, boolean providerStopped) {
+            require(stopped ? providerStopped : "running:healthy".equals(status), DRIFT);
+        }
         void check(DeploymentProviderResourceHandleEntity current) {
             require(current != null && handle.equals(current.getId())
                 && application.equals(current.getProviderResourceUuid()), DRIFT);
@@ -52,6 +56,31 @@ final class FleetEmbeddedContinuation {
         return null;
     }
 
+    Pin forDispatch(Pin pin, DeploymentReleaseEntity release, DeploymentProviderResourceHandleEntity handle) {
+        pin.check(handle);
+        boolean forced = ledger.forcedDispatch(release.getDeploymentId(), release.getTargetProfileId(),
+            handle.getReleaseId(), release.getId(), release.getDeploymentVersionId(), release.getSourceArtifactId());
+        return new Pin(pin.handle(), pin.application(), pin.campaign(), forced);
+    }
+
+    // Only the pre-update placement guard is safe to retry. Never requeue a failed
+    // deploy, an unknown provider response, or anything after an application update.
+    static void requireStoppedWriterFailure(DeploymentReleaseEntity release, JsonNode details) {
+        var steps=details.at("/progress/steps");
+        var order=List.of("queue_release","preflight_verification","prepare_apply","coolify_preflight",
+            "ensure_deployment_execution_secrets","verify_mcp_connections","resolve_coolify_source",
+            "resolve_coolify_customer_scope","reconcile_coolify_runtime_application","apply_failed");
+        require("FAILED".equals(release.getStatus()) && "FAILED".equals(release.getProvisioningStatus())
+            && "SKIPPED".equals(release.getVerificationStatus()) && "apply_failed".equals(release.getCurrentStepKey())
+            && release.getProviderResourceHandleId()==null && "409 CONFLICT \"FLEET_PLACEMENT_DRIFT\"".equals(release.getErrorMessage())
+            && !details.has("forceRecheck") && steps.isArray() && steps.size()==order.size(),"FLEET_RECHECK_NOT_REQUESTED");
+        for (int n=0;n<order.size();n++) {
+            String status=switch(n) {case 0 -> "QUEUED"; case 2 -> "RUNNING"; case 8,9 -> "FAILED"; default -> "COMPLETED";};
+            require(order.get(n).equals(steps.get(n).path("key").asText())
+                && status.equals(steps.get(n).path("status").asText()),"FLEET_RECHECK_NOT_REQUESTED");
+        }
+    }
+
     private Pin verify(String brain, String target, DeploymentProviderResourceHandleEntity handle, JsonNode metadata) {
         String campaign = metadata.path("fleetPlacement").asText("");
         require(campaign.matches("fleet-[a-f0-9-]{36}") && brain.equals(handle.getDeploymentId())
@@ -66,7 +95,7 @@ final class FleetEmbeddedContinuation {
         var item = report.items().getFirst();
         require(FleetPlacement.MODE.equals(item.mode()) && "VERIFIED".equals(item.state())
             && brain.equals(item.deploymentId()) && target.equals(item.targetId()), DRIFT);
-        var pin = new Pin(handle.getId(), handle.getProviderResourceUuid(), campaign);
+        var pin = new Pin(handle.getId(), handle.getProviderResourceUuid(), campaign, false);
         var source = releases.findById(item.sourceRelease()).orElseThrow(() -> FleetReleaseTrust.denied(DRIFT));
         checkRelease(source, brain, target, pin);
         require(item.sourceVersion().equals(source.getDeploymentVersionId())

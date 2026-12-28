@@ -215,6 +215,16 @@ class FleetCoordinatorTest {
         var queued=tx.execute(status->step(forced,Op.APPLY,proof));
         assertThat(queued.items().getFirst().newRelease()).isEqualTo("new");
         verify(deployments,never()).applyVersion(any(),any(),any(),any(),any(),any());
+        var version=queued.items().getFirst().desiredVersion();
+        assertThat(ledger.forcedDispatch("brain","worker","old","new",version,"dsa-new")).isTrue();
+        assertThat(ledger.forcedDispatch("brain","worker","other","new",version,"dsa-new")).isFalse();
+        assertThat(ledger.forcedDispatch("brain","worker","old","other",version,"dsa-new")).isFalse();
+        assertThatThrownBy(()->ledger.forcedDispatch("brain","worker","old","new",version,"wrong"))
+            .hasMessageContaining("FLEET_FORCE_SCOPE_DRIFT");
+        assertThatThrownBy(()->step(queued,Op.RECHECK,normal)).hasMessageContaining("FLEET_FRESH_PROOF_REQUIRED");
+        var retried=step(queued,Op.RECHECK,proof);
+        verify(deployments).recheckStoppedWriter(any(),eq("dsa-new"),anyString());
+        assertThatThrownBy(()->step(retried,Op.RECHECK,proof)).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
     }
 
     @Test void workStopRequiresPreparedCanaryAndOneExplicitConfirmationWithoutApplying() throws Exception {
