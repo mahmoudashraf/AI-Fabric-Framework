@@ -163,6 +163,35 @@ class FleetCoordinatorTest {
         return step(step(service.preview(plan),Op.APPROVE,null),Op.START,null);
     }
 
+    @Test void singleApprovalIsAtomicReplayableAndStillRequiresIndependentProof() throws Exception {
+        var tx = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        var preview = service.preview(plan);
+        var run = preview.run();
+        var launch = command(preview,null);
+        assertThatThrownBy(() -> service.execute(run.id(),new Command(id("op"),1,"wrong",null)))
+            .hasMessageContaining("FLEET_STALE_REVIEW");
+        assertThatThrownBy(() -> service.execute(run.id(),command(preview,proof(preview,"PREPARE","old",0))))
+            .hasMessageContaining("FLEET_COMMAND_REQUIRED");
+        tx.executeWithoutResult(status -> {
+            service.execute(run.id(),launch);
+            status.setRollbackOnly();
+        });
+        assertThat(service.status(run.id()).run()).isEqualTo(run);
+        assertThat(ledger.lock()).isNull();
+        var executing = tx.execute(status -> service.execute(run.id(),launch));
+        assertThat(executing.run().state()).isEqualTo("RUNNING");
+        assertThat(executing.run().approvedBy()).isEqualTo("tester");
+        assertThat(executing.evidence()).extracting(Evidence::phase)
+            .containsExactly("PLAN","APPROVE","START","EXECUTE");
+        assertThat(service.execute(run.id(),launch).run().revision()).isEqualTo(4);
+        assertThatThrownBy(() -> service.execute(run.id(),command(preview,null)))
+            .hasMessageContaining("FLEET_BUSY_OR_UNAPPROVED");
+        assertThatThrownBy(() -> step(executing,Op.DRAIN,null)).isInstanceOf(ResponseStatusException.class);
+        assertThat(step(executing,Op.DRAIN,proof(executing,"PREPARE","old",0)).items().getFirst().state())
+            .isEqualTo("DRAINING");
+        verify(deployments,never()).applyVersion(any(),any(),any(),any(),any(),any());
+    }
+
     @Test void forceStopsOnlyTheConfirmedCanaryAndCannotUseOrdinaryDrainProof() throws Exception {
         var tx=new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
         var oldImage="sha256:"+"c".repeat(64);

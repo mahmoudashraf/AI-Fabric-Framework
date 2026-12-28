@@ -23,6 +23,20 @@ final class FleetEmbeddedContinuation {
     private final ObjectMapper mapper;
     private static final String DRIFT = "FLEET_PLACEMENT_DRIFT";
 
+    // An expired recovery window can never seed a new placement. The existing
+    // handle must still trace back to an independently verified conversion.
+    boolean installed(String brain, String target, String release) {
+        var handle = handles.findFirstByDeploymentIdAndTargetProfileIdAndResourceKindOrderByUpdatedAtDesc(
+            brain, target, "APPLICATION").orElse(null);
+        if (handle == null || release == null || !release.equals(handle.getReleaseId())) return false;
+        try {
+            verify(brain, target, handle, read(handle.getMetadataJson()));
+            return true;
+        } catch (org.springframework.web.server.ResponseStatusException drift) {
+            return false;
+        }
+    }
+
     record Pin(String handle, String application, String campaign, boolean stopped) {
         void requireWriter(String status, boolean providerStopped) {
             require(stopped ? providerStopped : "running:healthy".equals(status), DRIFT);

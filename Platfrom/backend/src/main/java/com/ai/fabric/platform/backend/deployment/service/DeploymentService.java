@@ -2013,7 +2013,8 @@ public class DeploymentService {
                 throw new ResponseStatusException(CONFLICT, "This destination is reserved for reviewed recovery.");
             var handover = fleetLedger.handover(deploymentId,targetProfile.getId(),versionId,sourceArtifactId,
                 fleetItem,null,original!=null);
-            requireRecoveredCandidate(deployment,targetProfile,handover.item().sourceRelease(),handover.manifest());
+            FleetInventory.actor();
+            productionRecovery.requireFleet(deployment,targetProfile,handover);
             transition = fleetDocuments(deploymentId,targetProfile.getId());
             if (transition!=null) transition.requireHandover(objectMapper,handover,version);
         }

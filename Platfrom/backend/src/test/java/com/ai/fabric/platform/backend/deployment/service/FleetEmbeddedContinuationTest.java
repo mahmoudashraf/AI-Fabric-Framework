@@ -137,6 +137,18 @@ class FleetEmbeddedContinuationTest {
     }
 
     @Test
+    void installedOnlyRecognizesTheVerifiedApplicationOnItsCurrentRelease() {
+        assertThat(service.installed("brain","worker","rel")).isTrue();
+        assertThat(service.installed("brain","worker","another")).isFalse();
+        assertThat(service.installed("brain","elsewhere","rel")).isFalse();
+        handle.setProviderResourceUuid("substituted");
+        assertThat(service.installed("brain","worker","rel")).isFalse();
+        handle.setProviderResourceUuid("app");
+        when(ledger.read(CAMPAIGN, false)).thenReturn(report("ROLLED_BACK", DIGEST));
+        assertThat(service.installed("brain","worker","rel")).isFalse();
+    }
+
+    @Test
     void cannotOverrideDenialAbsenceOrMissingImage() {
         var defaults = mapper.createObjectNode();
         assertThatThrownBy(() -> FleetEmbeddedContinuation.checkTarget(service, "brain", "other", defaults, "next"))

@@ -42,8 +42,7 @@ public class DeploymentProvisioningService {
             FleetReleaseTrust.require(deployment.getId().equals(release.getDeploymentId())
                 && deployment.getId().equals(version.getDeploymentId()) && version.getId().equals(release.getDeploymentVersionId())
                 && manifest.framework().equals(deploymentConfigCompiler.frameworkVersion()),"FLEET_RECOVERY_SCOPE_DRIFT");
-            productionRecovery.requireFleet(deployment,targetProfile,approval.item().sourceRelease(),
-                manifest.runtimeArtifact(),manifest.runtime().index(),manifest.framework());
+            productionRecovery.requireFleet(deployment,targetProfile,approval);
             productionRecovery.requireFleetHandover(approval,version,release);
         }
         if ((!reviewed || handover) && fleetRollback != null

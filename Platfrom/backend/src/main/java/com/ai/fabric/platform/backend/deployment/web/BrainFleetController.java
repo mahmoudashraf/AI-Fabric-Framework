@@ -81,6 +81,11 @@ public class BrainFleetController {
         return coordinator.status(id);
     }
 
+    @PostMapping("/plans/{id}/execute")
+    public FleetLedger.Report execute(@PathVariable String id,@RequestBody FleetCoordinator.Command command) {
+        return coordinator.execute(id,command);
+    }
+
     @PostMapping("/plans/{id}/approve")
     public FleetLedger.Report approve(@PathVariable String id,@RequestBody FleetCoordinator.Command command) {
         return coordinator.move(id,null,FleetCoordinator.Op.APPROVE,command);

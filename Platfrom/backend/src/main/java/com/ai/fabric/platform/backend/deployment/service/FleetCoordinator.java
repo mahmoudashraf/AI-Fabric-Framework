@@ -164,6 +164,25 @@ public class FleetCoordinator {
         return status(id);
     }
 
+    /** Both events commit together. An observer may continue only this explicitly opted-in run. */
+    public Report execute(String id,Command request) {
+        long started = System.nanoTime();
+        String actor = FleetInventory.actor();
+        require(request!=null && request.observation()==null,"FLEET_COMMAND_REQUIRED");
+        String active = ledger.lock();
+        String hash = inspection.hash(List.of(id,"EXECUTE",request));
+        String replay = ledger.replay(request.operationKey(),hash,actor);
+        if (replay!=null) return status(replay);
+        require(active==null,"FLEET_BUSY_OR_UNAPPROVED");
+        var approved = move(id,null,Op.APPROVE,
+            new Command(id("approve"),request.revision(),request.scopeHash(),null));
+        var run = move(id,null,Op.START,
+            new Command(id("start"),approved.run().revision(),request.scopeHash(),null)).run();
+        ledger.event(id,run.revision(),null,request.operationKey(),hash,actor,"EXECUTE",run.state(),
+            hash,null,started);
+        return status(id);
+    }
+
     public Report move(String id,String itemId,Op op,Command request) {
         long started = System.nanoTime();
         String actor = FleetInventory.actor();

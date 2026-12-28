@@ -25,10 +25,10 @@ const browser = await chromium.launch()
 try {
   for (const width of [1366, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 820 } })
-    const run = { id: 'campaign', revision: 3, scopeHash: 'scope', environment: 'staging',
-      state: 'RUNNING', updatedAt: new Date().toISOString() }
+    const run = { id: 'campaign', revision: 1, scopeHash: 'scope', environment: 'staging',
+      state: 'PREFLIGHT', updatedAt: new Date().toISOString() }
     const item = { id: 'item', deploymentId: 'dep-fixture', targetId: 'target', sourceRelease: 'source',
-      desiredVersion: 'candidate', state: 'DRAINING', mode: 'EMBEDDED' }
+      desiredVersion: 'candidate', state: 'PREFLIGHT', mode: 'EMBEDDED' }
     const requests = []
     let blocked = true
     await page.route('**/*', async route => {
@@ -37,6 +37,11 @@ try {
       if (path === '/') return route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' })
       if (path.endsWith('/inventory')) return route.fulfill({ json: { targets: [], signingConfigured: true, runs: [run] } })
       if (req.method() === 'POST') requests.push({ path, body: req.postDataJSON() })
+      if (path.endsWith('/plans/campaign/execute')) {
+        run.revision = 5
+        run.state = 'RUNNING'
+        item.state = 'DRAINING'
+      }
       if (path.endsWith('/stop-work/preview')) return route.fulfill({ json: {
         operationId: blocked ? null : 'one-use', releaseId: 'source', expiresAt: Date.now()+120000, draining: true,
         work: [{ reference: 'one', route: 'DIRECT', action: blocked ? 'UNRESOLVED' : 'REQUEST_CANCEL' },
@@ -56,9 +61,19 @@ try {
     await page.goto('https://fleet.test/')
     await page.addScriptTag({ content: app.outputFiles[0].text })
     await page.getByRole('combobox', { name: 'Campaign' }).click()
-    await page.getByRole('option', { name: /running/ }).click()
-    await page.getByRole('button', { name: 'Stop work for upgrade' }).click()
+    await page.getByRole('option', { name: /preflight/ }).click()
     const dialog = page.getByRole('dialog')
+    await page.getByRole('button', { name: 'Approve and start' }).click()
+    await dialog.getByText(/Force stop is not authorized/).waitFor()
+    assert.equal(requests.length, 0)
+    await dialog.getByRole('button', { name: 'Approve and start' }).click()
+    const stop = page.getByRole('button', { name: 'Stop work for upgrade' })
+    await stop.waitFor()
+    assert.equal(requests.length, 1)
+    const launch = requests.shift()
+    assert.equal(launch.path, '/api/platform/brain-upgrades/plans/campaign/execute')
+    assert.deepEqual(launch.body, { operationKey: launch.body.operationKey, revision: 1, scopeHash: 'scope' })
+    await stop.click()
     await dialog.getByText(/unknown outcome/).waitFor()
     const submit = dialog.getByRole('button', { name: 'Confirm stop' })
     assert.equal(await submit.count(), 0)
@@ -75,7 +90,7 @@ try {
     await page.getByText(/Cancellation requests: 1/).waitFor()
     assert.deepEqual(requests.map(r => r.path.split('/').at(-1)), ['preview','preview','confirm'])
     assert.deepEqual(requests.at(-1).body, { operationId: 'one-use', confirmDeploymentId: 'dep-fixture',
-      reason: 'RECOVERY', review: { revision: 3, scopeHash: 'scope' } })
+      reason: 'RECOVERY', review: { revision: 5, scopeHash: 'scope' } })
     assert.equal(await page.getByRole('button', { name: 'Normal upgrade' }).isEnabled(), false)
     await page.getByRole('button', { name: 'Force upgrade' }).click()
     const force = dialog.getByRole('button', { name: 'Force upgrade' })

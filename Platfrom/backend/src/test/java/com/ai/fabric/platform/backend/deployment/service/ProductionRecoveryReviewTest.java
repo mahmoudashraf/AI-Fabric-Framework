@@ -75,6 +75,41 @@ class ProductionRecoveryReviewTest {
         when(releases.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc("brain","old")).thenReturn(List.of(source));
     }
 
+    @Test void onlyAnExpiredDisarmedReviewCanContinueAnInstalledFleetPlacement() throws Exception {
+        var embedded = mock(FleetEmbeddedContinuation.class);
+        when(embedded.installed("brain","new","current")).thenReturn(true);
+        for (var blocked : List.of(review(null,expiry), review("release",1))) {
+            org.springframework.test.util.ReflectionTestUtils.setField(blocked,"embedded",embedded);
+            assertThat(blocked.fleetCandidate("brain","current")).isFalse();
+        }
+        var complete = review(null,1);
+        org.springframework.test.util.ReflectionTestUtils.setField(complete,"embedded",embedded);
+        assertThat(complete.fleetCandidate("brain","current")).isTrue();
+        assertThat(complete.fleetCandidate("brain","another")).isFalse();
+        assertThat(complete.fleetCandidate("another","current")).isFalse();
+        image.setServiceName("ai-fabric-runtime");
+        image.setArtifactRole("RUNTIME");
+        Runnable check = () -> complete.requireFleet(brain,to,"current","artifact",pin.image(),"1.0.1");
+        check.run();
+        var item = mock(FleetLedger.Item.class);
+        when(item.sourceRelease()).thenReturn("old");
+        when(item.newRelease()).thenReturn("current");
+        var manifest = mock(FleetReleaseTrust.Manifest.class);
+        when(manifest.runtimeArtifact()).thenReturn("artifact");
+        when(manifest.runtime()).thenReturn(new FleetReleaseTrust.Image(pin.image(),null,null));
+        complete.requireFleet(brain,to,new FleetLedger.Handover(item,manifest,true));
+        assertThatThrownBy(() -> complete.requireFleet(brain,to,new FleetLedger.Handover(item,manifest,false)))
+            .isInstanceOf(ResponseStatusException.class);
+        when(item.newRelease()).thenReturn("other");
+        assertThatThrownBy(() -> complete.requireFleet(brain,to,new FleetLedger.Handover(item,manifest,true)))
+            .isInstanceOf(ResponseStatusException.class);
+        brain.setCustomerId("another");
+        assertThatThrownBy(check::run).isInstanceOf(ResponseStatusException.class);
+        brain.setCustomerId("owner");
+        to.setPlatformServicesAllowed(true);
+        assertThatThrownBy(check::run).isInstanceOf(ResponseStatusException.class);
+    }
+
     @Test void retainedImageRequiresAnExactReceiptAndCurrentPinsAtDispatch() throws Exception {
         var r = review("release",expiry);
         var next = new DeploymentReleaseEntity();

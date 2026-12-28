@@ -66,6 +66,8 @@ public class ProductionRecoveryReview {
     private final DeploymentRuntimeAuthorityService authorities;
     private final CoolifyTargetProfileResolver coolify;
     private final PlatformAuditEventRepository events;
+    @org.springframework.beans.factory.annotation.Autowired
+    private FleetEmbeddedContinuation embedded;
     @jakarta.persistence.PersistenceContext
     private jakarta.persistence.EntityManager entityManager;
 
@@ -154,11 +156,21 @@ public class ProductionRecoveryReview {
 
     boolean fleetCandidate(String brain, String recovered) {
         var w = review.fleet();
-        return w != null && w.recovered().equals(recovered) && match(brain,w.source()) != null;
+        if (w != null) return w.recovered().equals(recovered) && match(brain,w.source()) != null;
+        return completedRecovery(brain) != null && embedded != null
+            && embedded.installed(brain, destination(), recovered);
+    }
+
+    private Pin completedRecovery(String brain) {
+        if (review.armed() != null || review.documentImage() != null || review.fleet() != null
+            || java.time.Instant.now().getEpochSecond() < review.until()) return null;
+        return review.pins().stream().filter(p -> p.brain().equals(brain) && !"authoring".equals(p.kind()))
+            .findFirst().orElse(null);
     }
 
     boolean fleetCandidateForDispatch(String brain) {
-        return review.fleet()!=null && fleetCandidate(brain,review.fleet().recovered());
+        // Dispatch must take the Fleet claim path, including the immutable APPLY receipt.
+        return completedRecovery(brain) != null || review.fleet()!=null && fleetCandidate(brain,review.fleet().recovered());
     }
 
     // Inspection must still recognize a drained predecessor after the window expires.
@@ -191,14 +203,32 @@ public class ProductionRecoveryReview {
         check(fleetPublication(release)!=null);
     }
 
+    void requireFleet(DeploymentEntity brain, DeploymentTargetProfileEntity target, FleetLedger.Handover approval) {
+        var item = approval.item();
+        var manifest = approval.manifest();
+        String installed = item.sourceRelease();
+        // A verified replacement may already own the handle when its application journey fails.
+        if (approval.rollback() && item.newRelease()!=null && completedRecovery(brain.getId())!=null
+            && fleetCandidate(brain.getId(),item.newRelease())) installed = item.newRelease();
+        requireFleet(brain,target,installed,manifest.runtimeArtifact(),manifest.runtime().index(),manifest.framework());
+    }
+
     // The recovery receipt and the independently pinned replacement limit Fleet to
     // an existing installation. Neither a target reservation nor an offer suffices.
     void requireFleet(DeploymentEntity brain, DeploymentTargetProfileEntity target, String recovered,
                       String artifact, String image, String framework) {
         check(fleetCandidate(brain.getId(), recovered));
+        requireDestination(mapper,review,target);
+        var installed = completedRecovery(brain.getId());
+        if (installed != null) {
+            check(target.isActive() && installed.customer().equals(brain.getCustomerId())
+                && installed.tenant().equals(brain.getTenantId()) && brain.getArchivedAt() == null
+                && !StringUtils.hasText(brain.getDeletionStatus()));
+            requireFleetArtifact(artifact,image);
+            return;
+        }
         var w = review.fleet();
         var p = match(brain.getId(), w.source());
-        requireDestination(mapper,review,target);
         check(p!=null && target.isActive() && p.customer().equals(brain.getCustomerId())
             && p.tenant().equals(brain.getTenantId()) && brain.getArchivedAt()==null
             && !StringUtils.hasText(brain.getDeletionStatus())
@@ -233,6 +263,10 @@ public class ProductionRecoveryReview {
             if (w.documents()!=null) w.documents().requirePredecessor(mapper,prior,receipt);
         } catch (java.io.IOException | IllegalArgumentException invalid) { throw blocked(); }
         retained(p);
+        requireFleetArtifact(artifact,image);
+    }
+
+    private void requireFleetArtifact(String artifact, String image) {
         var next = artifacts.require(artifact);
         check("ai-fabric-runtime".equals(next.getServiceName()) && "RUNTIME".equals(next.getArtifactRole())
             && image.equals(next.getImageDigest()) && "production".equals(next.getPromotionChannel())

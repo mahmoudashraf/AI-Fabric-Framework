@@ -1,10 +1,45 @@
 # 010.89 | Brain Fleet Upgrade
 
-Status: completed on Platform 1.1.14 (V11), 26 December 2026.
-All six active placements use Framework 0.8.82. Section 23 is the final
+Historical milestone: Platform 1.1.14 (V11), 26 December 2026.
+All six active placements then used Framework 0.8.82. Section 23 records that
 inventory. Earlier sections record design, intermediate states and failures;
 they are not instructions to repeat a completed operation. No customer data
 or credentials belong in this document.
+
+### Combined approval (Platform 1.1.33)
+
+For a reviewed, signed plan use **Approve and start**. The admin endpoint
+`POST /api/platform/brain-upgrades/plans/{id}/execute` takes the operation
+key, revision and scope hash. Approval, gate acquisition, start and the
+automation opt-in receipt commit together. Retrying the identical command
+reads the record. Approve only and manual start do not opt in.
+
+The independent workstation can watch that exact preview before approval:
+
+    node infra/platform-database/tools/fleet-runner.mjs /absolute/private/adapter.mjs RUN_ID SCOPE_HASH
+
+The adapter is an operator-installed, owner-only module, not supplied by the
+plan. It exports two functions:
+
+* `request(path, body?)` uses the installation's authenticated admin transport
+  for GET or POST and returns a decoded report. Reject redirects, non-success
+  and timeouts. Do not retry a mutation on an unknown result.
+* `observe({ report, item, actions, operationKey })` returns `{action:'wait'}`
+  or `{action, observation:{payload,signature}}` from real, independent
+  checks. Use the local release reviewer and section 6. Consult current
+  release and client state before each step. Never mark an absent check
+  successful. Use the supplied operation key when signing a client binding.
+
+The adapter must support PREPARE for drain, DRAINED for apply, consumer
+receipts for each required bind, and VERIFIED only after authenticated
+readback. A failed journey needs FAILED evidence. A confirmed failure
+needs ROLLBACK evidence for restoration, followed by client checks and
+RESTORED. A rollback is not campaign success. The runner does not authorize
+force, stop work, edit funding, accept unsigned evidence or change placement.
+Pauses, manual intervention, ambiguous outcomes and document work requiring
+separate review stop the runner. Only a VERIFIED campaign exits successfully.
+Without a configured observer, use the manual signed steps. A Console launch
+alone is not evidence of a completed or unattended deployment.
 
 ## 1. Why this is needed
 

@@ -19,7 +19,7 @@ const root = '/api/platform/brain-upgrades'
 const label = (s: string) => s.replace(/^FLEET_/, '').toLowerCase().replace(/_/g, ' ')
 const date = (s: string) => new Date(s).toLocaleString()
 const line = { direction: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 1 } as const
-const control: Record<string,string> = { approve: 'Approve plan', start: 'Start canary', pause: 'Pause', cancel: 'Cancel plan',
+const control: Record<string,string> = { execute: 'Approve and start', approve: 'Approve only', start: 'Start canary', pause: 'Pause', cancel: 'Cancel plan',
   fail: 'Record failed check', release: 'Confirm original restored', reindex: 'Reindex approved documents',
   recheck: 'Recheck and restart upgrade',
   resume: 'Resume', drain: 'Prepare drain', apply: 'Normal upgrade', force: 'Force upgrade',
@@ -158,12 +158,17 @@ export function BrainFleetPage() {
   const inventory = useQuery({ queryKey: ['fleet', session?.actorId], gcTime: 0, retry: false,
     queryFn: ({ signal }) => platformRequest<Inventory>(root + '/inventory', { signal }) })
   const report = useQuery<Report>({ queryKey: ['fleet-report', session?.actorId, runId], gcTime: 0, retry: false, enabled: !!runId,
-    refetchInterval: query => ['AWAITING_HOST','AWAITING_CHECKS','RESTORING'].includes(query.state.data?.run.state ?? '') ? 5000 : false,
+    refetchInterval: query => ['AWAITING_HOST','AWAITING_CHECKS','RESTORING','RUNNING','APPLYING','VERIFYING',
+      'ROLLING_BACK'].includes(query.state.data?.run.state ?? '') ? 5000 : false,
     queryFn: ({ signal }) => platformRequest<Report>(root + '/runs/' + encodeURIComponent(runId), { signal }) })
   const refresh = () => { void inventory.refetch(); if (runId) void report.refetch() }
   const open = (id: string) => { setRunId(id); setSigned(undefined); setError(''); setSelected([]); setConfirm('') }
   const plan = report.data
   const run = plan?.run
+  useEffect(() => {
+    setConfirm('')
+    setSigned(undefined)
+  }, [run?.id, run?.revision])
   const next = plan?.items.find(item => item.state !== 'VERIFIED')
   const running = run?.state === 'RUNNING'
   const pending = !!next?.newRelease
@@ -173,7 +178,7 @@ export function BrainFleetPage() {
   const placement = plan?.items[0]?.mode === 'SEPARATE_TO_EMBEDDED'
   if (placement && run?.state === 'AWAITING_HOST') actions.push('cancel')
   if (!placement && run && next && !['VERIFIED', 'CANCELLED', 'ROLLED_BACK'].includes(run.state)) {
-    if (run.state === 'PREFLIGHT') actions.push('approve')
+    if (run.state === 'PREFLIGHT') actions.push('execute', 'approve')
     if (run.state === 'APPROVED') actions.push('start')
     if (running && next.state === 'PREFLIGHT') actions.push('drain')
     if (running && (next.state === 'DRAINING' || forced)) actions.push('apply')
@@ -204,7 +209,7 @@ export function BrainFleetPage() {
     setBusy(true); setError(''); setConfirm('')
     const perItem = itemActions.includes(op) || op === 'force'
     const path = target ? '/placements' : placement && op === 'cancel' ? '/placements/' + runId + '/cancel'
-      : op === 'preview' ? '/plans' : op === 'approve' ? '/plans/' + runId + '/approve'
+      : op === 'preview' ? '/plans' : ['approve', 'execute'].includes(op) ? '/plans/' + runId + '/' + op
       : '/runs/' + runId + (perItem ? '/items/' + next?.id : '') + '/' + op
     const command = target ? { deploymentId: target.deploymentId, targetId: target.targetId, releaseId: target.releaseId }
       : op === 'preview'
@@ -269,8 +274,8 @@ export function BrainFleetPage() {
         stopped and unfinished work cannot replay.</Alert>}
       <Stack {...line}>{actions.some(a => itemActions.includes(a)) && filePicker}
         {actions.map(op => <Button key={op} disabled={busy || (!signed && itemActions.includes(op) && op !== 'verify')}
-          variant={['cancel','pause'].includes(op) ? 'outlined' : 'contained'}
-          onClick={() => ['apply','recheck','reindex','rollback','cancel','approve'].includes(op) ? setConfirm(op) : void send(op)}>{title(op)}</Button>)}
+          variant={['cancel','pause','approve'].includes(op) ? 'outlined' : 'contained'}
+          onClick={() => ['apply','recheck','reindex','rollback','cancel','approve','execute'].includes(op) ? setConfirm(op) : void send(op)}>{title(op)}</Button>)}
         {running && !placement && !pending && next?.state === 'DRAINING' && plan.manifest.service === 'ai-fabric-runtime' &&
           <Button color="error" variant="contained" disabled={busy || !signingConfigured}
             onClick={() => { setForceId(''); setForceReason(''); setConfirm('force') }}>Force upgrade</Button>}
@@ -319,8 +324,12 @@ export function BrainFleetPage() {
     </>}
     <Dialog open={!!confirm} onClose={() => setConfirm('')}>
       <DialogTitle>{title(confirm)}</DialogTitle>
-      <DialogContent sx={{ overflowWrap: 'anywhere' }}>{run?.environment} · {plan?.manifest.framework} · {confirm === 'approve' ?
+      <DialogContent sx={{ overflowWrap: 'anywhere' }}>{run?.environment} · {plan?.manifest.framework} · {['approve','execute'].includes(confirm) ?
         plan?.items.map(i => i.deploymentId).join(', ') : next?.deploymentId}
+        {confirm === 'execute' && <Alert severity="info" sx={{ mt: 2 }}>
+          A connected operator can upgrade these Brains in order and restore a failed release.
+          Without signed checks the upgrade waits. Force stop is not authorized.
+        </Alert>}
         {confirm === 'force' && next && <Stack spacing={2} mt={2}>
           <Typography variant="body2">{next.targetId} · {next.sourceRelease} → {plan?.manifest.runtimeArtifact}</Typography>
           <Alert severity="warning">This stops the current Runtime and abandons unfinished work without waiting for
