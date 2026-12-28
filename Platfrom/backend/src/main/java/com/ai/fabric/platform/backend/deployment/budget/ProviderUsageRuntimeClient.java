@@ -38,6 +38,11 @@ public class ProviderUsageRuntimeClient {
         return exchange(baseUrl, PATH, null, headers, Readback.class);
     }
 
+    ProviderSpendingPolicyController.Status spendingPolicy(String baseUrl, Map<String, String> headers,
+                                                          ProviderSpendingPolicyController.Change change) {
+        return exchange(baseUrl, PATH + "/spending-policy", change, headers, ProviderSpendingPolicyController.Status.class);
+    }
+
     Readback read(String baseUrl, Map<String, String> headers, ProviderUsagePurpose purpose) {
         return purpose == ProviderUsagePurpose.GENERATION ? read(baseUrl, headers)
             : exchange(baseUrl, path(purpose), null, headers, Readback.class);

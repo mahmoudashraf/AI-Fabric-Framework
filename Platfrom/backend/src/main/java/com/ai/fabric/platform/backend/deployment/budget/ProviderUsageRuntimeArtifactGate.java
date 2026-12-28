@@ -22,6 +22,14 @@ public class ProviderUsageRuntimeArtifactGate {
         requireArtifact(release);
     }
 
+    public void requireSpendingPolicy(DeploymentReleaseEntity release) {
+        var artifact = requireArtifact(release);
+        var manifest = manifests.normalize(manifests.read(artifact.getCapabilityManifestJson())).manifest();
+        if (!contains(manifest.path("capabilities"), "deployment-local-spending-policy-v1")
+            || !contains(manifest.path("migrationIds"), "brain-spending-policy-v34"))
+            throw ProviderUsageAllowanceFailure.conflict("SPENDING_POLICY_RUNTIME_REQUIRED");
+    }
+
     public void requireReranking(DeploymentReleaseEntity release) {
         var artifact = requireArtifact(release);
         var manifest = manifests.normalize(manifests.read(artifact.getCapabilityManifestJson())).manifest();

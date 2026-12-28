@@ -95,13 +95,29 @@ class WorkerJourneyTest {
         }
     }
 
-    @Test void scopedChatReadinessNeverAuthorizesADirectStart() {
+    @Test void directTrackingUsesOneReceiptAndRechecksItBeforeResumption() {
+        var ingress = UUID.randomUUID();
+        var receipt = new ChatReceipt(ingress,1,true,new TrackedTurn(ingress,"release"));
+        var approval = new Approval("test",new Scope("customer","deployment","target","staging","test","none"),
+            new Limits(0,0,0),Instant.now().minusSeconds(10));
+        when(budget.trackWorkerIfEnabled(owner)).thenReturn(Optional.of(receipt));
+        when(budget.requireTrackedWorker(eq(receipt),any())).thenReturn(approval);
         withStartedWorker(() -> {
-            when(budget.requireActive()).thenReturn(null);
+            verify(budget,times(1)).trackWorkerIfEnabled(owner);
+            verify(budget,never()).recordVerifiedWorkerIngress(any());
+            assertThat(runtime.prepareSubmission(goal.get())).isEqualTo(goal.get().request());
+            when(budget.requireTrackedWorker(eq(receipt),any())).thenThrow(new SecurityException("policy changed"));
+            assertThatThrownBy(() -> runtime.prepareSubmission(goal.get())).isInstanceOf(SecurityException.class);
+        });
+    }
+
+    @Test void trackingDoesNotReplaceWorkerAuthorizationAndDisabledIsNotReady() {
+        withStartedWorker(() -> {
             when(budget.readiness()).thenReturn(new RuntimeBudgetBindingService.Readiness(true, "TRACK_ONLY"));
             assertThat(runtime.ready(bundle)).isTrue();
-            assertThatThrownBy(() -> runtime.start(owner, "another", input))
-                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("WORKER_NOT_READY");
+            var wrong = RuntimeResolvedIdentity.builder().authContext(owner.getAuthContext().toBuilder().subjectId("other").build()).build();
+            assertThatThrownBy(() -> runtime.start(wrong, "another", input))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("WORKER_SERVICE_IDENTITY_REQUIRED");
             when(budget.readiness()).thenReturn(new RuntimeBudgetBindingService.Readiness(true, "DISABLED"));
             assertThat(runtime.ready(bundle)).isFalse();
         });

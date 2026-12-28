@@ -20,6 +20,11 @@ public class BrainFleetController {
     private final FleetPlacement placement;
     private final FleetWorkStop workStop;
 
+    @PostMapping("/runs/{id}/supersede")
+    public FleetLedger.Report supersede(@PathVariable String id, @RequestBody FleetCoordinator.Supersession request) {
+        return coordinator.supersede(id,request);
+    }
+
     @PostMapping("/runs/{id}/items/{item}/force")
     public FleetLedger.Report force(@PathVariable String id,@PathVariable String item,
                                     @RequestBody FleetCoordinator.Force request) {

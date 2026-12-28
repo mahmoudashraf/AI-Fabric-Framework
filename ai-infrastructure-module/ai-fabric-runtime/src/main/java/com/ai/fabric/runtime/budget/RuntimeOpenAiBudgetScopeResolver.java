@@ -26,21 +26,23 @@ public final class RuntimeOpenAiBudgetScopeResolver implements OpenAiBudgetScope
     }
 
     @Override public Binding requireBinding(String credentialIdentity, String model) {
-        var original = requireBinding(credentialIdentity);
+        return priced(requireBinding(credentialIdentity), model);
+    }
+
+    private Binding priced(Binding original, String model) {
         if (!ReviewedOpenAiRateCard.ASTRA_MODEL.equals(model)) return original;
         var amendment = budgets.pricingAmendment().orElseThrow(() ->
             new OpenAiBudgetException(OpenAiBudgetException.Code.RATE_CARD_MISMATCH));
         return new Binding(original.approvalId(), original.scope(), amendment.additionalRateCardReference(), amendment.amendmentId());
     }
 
-    @Override public Binding requireExerciseBinding(String identity, String model,
-        com.ai.fabric.budget.ProviderBudgetLedger.Exercise exercise) {
-        var approval = budgets.requireExercise(exercise, null);
+    @Override public Binding requireTrackedBinding(String identity, String model,
+        com.ai.fabric.budget.ProviderBudgetLedger.TrackedTurn trackedTurn) {
+        var approval = budgets.requireTrackedTurn(trackedTurn, null, null);
         if (!approval.scope().credentialIdentity().equals(identity))
             throw new OpenAiBudgetException(OpenAiBudgetException.Code.CREDENTIAL_SCOPE_MISMATCH);
-        if (!ReviewedOpenAiRateCard.isReviewedReference(approval.scope().rateCardReference())
-            || !ReviewedOpenAiRateCard.isGpt54Mini(model))
+        if (!ReviewedOpenAiRateCard.isReviewedReference(approval.scope().rateCardReference()))
             throw new OpenAiBudgetException(OpenAiBudgetException.Code.RATE_CARD_MISMATCH);
-        return new Binding(approval.id(), approval.scope());
+        return priced(new Binding(approval.id(), approval.scope()), model);
     }
 }

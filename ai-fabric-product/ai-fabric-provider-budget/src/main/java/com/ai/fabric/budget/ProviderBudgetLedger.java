@@ -35,15 +35,15 @@ public interface ProviderBudgetLedger {
     /** Only newlyReserved=true may correspond to a new send. A replay never authorizes retransmission. */
     ReservationReceipt reserveAttempt(String approvalId, Scope scope, UUID attemptId, Usage upperBound);
 
-    /** Server-minted, single assignment. No client selects a budget mode or approval. */
-    record Exercise(UUID ingressId, String releaseId) {
-        public Exercise {
+    /** Opaque receipt for one metered turn. No client selects a budget mode or approval. */
+    record TrackedTurn(UUID ingressId, String releaseId) {
+        public TrackedTurn {
             if (ingressId == null) throw invalid();
             text(releaseId, 128);
         }
     }
 
-    default ReservationReceipt reserveExerciseAttempt(String approvalId, Scope scope, Exercise exercise,
+    default ReservationReceipt reserveTrackedAttempt(String approvalId, Scope scope, TrackedTurn trackedTurn,
                                                        UUID attemptId, Usage upperBound) {
         throw new BudgetException(BudgetException.Code.STORAGE_UNAVAILABLE);
     }
@@ -154,12 +154,12 @@ public interface ProviderBudgetLedger {
 
     record ReservationReceipt(Attempt attempt, boolean newlyReserved) { }
 
-    record ChatReceipt(UUID serverAttemptId, long ordinal, boolean newlyCounted, Exercise exercise) {
+    record ChatReceipt(UUID serverAttemptId, long ordinal, boolean newlyCounted, TrackedTurn trackedTurn) {
         public ChatReceipt(UUID serverAttemptId, long ordinal, boolean newlyCounted) {
             this(serverAttemptId, ordinal, newlyCounted, null);
         }
         public ChatReceipt {
-            if (exercise != null && !exercise.ingressId().equals(serverAttemptId)) throw invalid();
+            if (trackedTurn != null && !trackedTurn.ingressId().equals(serverAttemptId)) throw invalid();
         }
     }
 

@@ -68,6 +68,7 @@
     "deployment-result-store",
     "deployment-local-provider-sync",
     "deployment-local-provider-budget-v1",
+    "deployment-local-spending-policy-v1",
     "deployment-local-provider-budget-validity-extension-v1",
     "deployment-local-provider-budget-top-up-v1",
     "deployment-local-provider-budget-task-pool-v1",
@@ -161,6 +162,7 @@
     ,"loomai-document-preparation-evaluation-v1"
     ,"integration-connector-state-v1"
     ,"provider-budget-accounting-v1"
+    ,"brain-spending-policy-v34"
     ,"provider-budget-validity-extensions-v1"
     ,"provider-budget-top-ups-v1"
     ,"provider-budget-task-pool-v1"

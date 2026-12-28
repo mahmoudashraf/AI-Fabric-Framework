@@ -51,7 +51,7 @@ public final class RuntimeBudgetBindingService {
     private final DataSource dataSource;
     private final Clock clock;
     private final Account account;
-    private final RuntimeBudgetExercise exercises;
+    private final RuntimeSpendingPolicy spending;
 
     public RuntimeBudgetBindingService(RuntimeBudgetConfiguration configuration, ProviderBudgetLedger ledger,
                                       DataSource dataSource, Clock clock) {
@@ -70,22 +70,22 @@ public final class RuntimeBudgetBindingService {
         this.dataSource = configuration.enabled() ? Objects.requireNonNull(dataSource) : dataSource;
         this.clock = Objects.requireNonNull(clock);
         this.account = Objects.requireNonNull(account);
-        exercises = account == Account.GENERATION && configuration.enabled() && release != null && !release.isBlank()
-            ? new RuntimeBudgetExercise(dataSource, clock, release, configuration.tenantId()) : null;
+        spending = account == Account.GENERATION && configuration.enabled() && release != null && !release.isBlank()
+            ? new RuntimeSpendingPolicy(dataSource, clock, release, configuration.tenantId()) : null;
     }
 
     /** Accounting readiness only; host must also prove provider/path coverage. No probes or writes. */
     public Readiness readiness() {
         if (!configuration.enabled()) return new Readiness(true, "DISABLED");
-        try { requireActive(); return new Readiness(true, "ACTIVE"); }
-        catch (RuntimeBudgetBindingException denied) { return new Readiness(false, denied.code().name()); }
-        catch (BudgetException denied) {
-            if (denied.code() == EXPIRED && exercises != null) {
-                var store = readStore();
-                if (usable(store) && exercises.available(store.binding())) return new Readiness(true, "TRACK_ONLY");
-            }
-            return new Readiness(false, denied.code().name());
+        try {
+            var store = readStore();
+            if (usable(store) && spending != null && spending.tracking(store.binding())) return new Readiness(true, "TRACK_ONLY");
+            requireActive(store);
+            return new Readiness(true, "ACTIVE");
         }
+        catch (RuntimeBudgetBindingException denied) { return new Readiness(false, denied.code().name()); }
+        catch (BudgetException denied) { return new Readiness(false, denied.code().name()); }
+        catch (org.springframework.dao.DataAccessException unavailable) { return new Readiness(false, STORAGE_UNAVAILABLE.name()); }
     }
 
     /** Trusted private CP call only. CP must durably save this store receipt BEFORE activating it. */
@@ -157,7 +157,10 @@ public final class RuntimeBudgetBindingService {
     }
 
     public Snapshot requireActive() {
-        var store = readStore();
+        return requireActive(readStore());
+    }
+
+    private Snapshot requireActive(StoreSnapshot store) {
         if (store.binding().state() == State.UNINITIALIZED) throw failure(NOT_INITIALIZED);
         if (store.binding().state() != State.ACTIVE) throw failure(NOT_ACTIVE);
         return active(store.accounting());
@@ -169,23 +172,36 @@ public final class RuntimeBudgetBindingService {
         return store.binding().state() == State.ACTIVE && store.accounting() != null && !store.accounting().stopped();
     }
 
-    ChatReceipt recordAssignment(RuntimeResolvedIdentity identity, String specialist, String assignment) {
-        if (exercises != null) {
-            var auth = requireVerifiedDeployment(identity);
-            var store = readStore();
-            if (!usable(store)) throw failure(NOT_ACTIVE);
-            ChatReceipt receipt = exercises.claim(store.binding(), auth, specialist, assignment);
-            if (receipt != null) return receipt;
-        }
-        return recordVerifiedChatIngress(identity);
+    private StoreReceipt policyStore() {
+        var store = readStore();
+        if (spending == null || store.binding().state() != State.ACTIVE) throw failure(NOT_ACTIVE);
+        return store.binding();
     }
 
-    Approval requireExercise(ProviderBudgetLedger.Exercise exercise, RuntimeAuthContext auth) {
+    RuntimeSpendingPolicy.Status spendingPolicy() {
+        var store = policyStore();
+        return spending.status(store);
+    }
+
+    RuntimeSpendingPolicy.Status setSpendingPolicy(RuntimeSpendingPolicy.Change change, String actor) {
+        var store = policyStore();
+        return spending.change(store, change, actor);
+    }
+
+    Approval requireTrackedTurn(ProviderBudgetLedger.TrackedTurn trackedTurn, RuntimeAuthContext auth, String scope) {
         var store = readStore();
-        if (exercises == null || !usable(store)) throw failure(NOT_ACTIVE);
-        exercises.require(store.binding(), exercise, auth);
+        if (spending == null || !usable(store)) throw failure(NOT_ACTIVE);
+        spending.require(store.binding(), trackedTurn, auth, scope);
         return store.accounting().approval();
     }
+
+    public Approval requireTrackedWorker(ChatReceipt receipt, RuntimeResolvedIdentity identity) {
+        var auth = requireVerifiedDeployment(identity);
+        if (receipt.trackedTurn() == null || auth.getGrantedScopes() == null || !auth.getGrantedScopes().contains("worker:start"))
+            throw failure(NOT_ACTIVE);
+        return requireTrackedTurn(receipt.trackedTurn(), auth, "worker:start");
+    }
+
     public ProviderBudgetLedger.Scope scope() { requireEnabled(); return configuration.scope(); }
 
     public java.time.Instant effectiveExpiresAt() {
@@ -339,6 +355,16 @@ public final class RuntimeBudgetBindingService {
         return recordVerifiedInteractiveIngress(identity, "worker:start");
     }
 
+    public Optional<ChatReceipt> trackWorkerIfEnabled(RuntimeResolvedIdentity identity) {
+        var auth = requireVerifiedDeployment(identity);
+        if (spending == null) return Optional.empty();
+        if (auth.getGrantedScopes() == null || !auth.getGrantedScopes().contains("worker:start"))
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "RUNTIME_BUDGET_INTERACTIVE_SCOPE_REQUIRED");
+        var store = readStore();
+        if (!usable(store)) throw failure(NOT_ACTIVE);
+        return Optional.ofNullable(spending.admit(store.binding(), auth, "worker:start"));
+    }
+
     public ChatReceipt recordVerifiedDocumentEvaluationIngress(RuntimeResolvedIdentity identity) {
         return recordVerifiedInteractiveIngress(identity, "documents:evaluate");
     }
@@ -352,7 +378,12 @@ public final class RuntimeBudgetBindingService {
         if (auth.getGrantedScopes() == null || !auth.getGrantedScopes().contains(requiredScope)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "RUNTIME_BUDGET_INTERACTIVE_SCOPE_REQUIRED");
         }
-        Approval expected = approval();
+        var store = readStore();
+        if (spending != null && usable(store) && (requiredScope.equals("chat:query") || requiredScope.equals("chat:suggestions"))) {
+            var tracked = spending.admit(store.binding(), auth, requiredScope);
+            if (tracked != null) return tracked;
+        }
+        Approval expected = requireActive(store).approval();
         ChatReceipt receipt = separatePool
             ? ledger.recordTaskIngress(expected.id(), expected.scope(), UUID.randomUUID())
             : ledger.recordChatIngress(expected.id(), expected.scope(), UUID.randomUUID());

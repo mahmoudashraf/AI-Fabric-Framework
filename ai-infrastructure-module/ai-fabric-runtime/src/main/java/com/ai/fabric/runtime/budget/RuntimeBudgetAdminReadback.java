@@ -39,7 +39,7 @@ public final class RuntimeBudgetAdminReadback {
             snapshot == null ? null : budgets.pricingAmendment().orElse(null));
     }
 
-    void authorize(HttpServletRequest request, String surface, String requiredScope) {
+    com.ai.fabric.runtime.auth.RuntimeAuthContext authorize(HttpServletRequest request, String surface, String requiredScope) {
         var identity = auth.resolveVerifiedPrivateContext(request, surface);
         var context = budgets.requireVerifiedDeployment(identity);
         if (context.getAuthMode() != RuntimeAuthMode.PRIVATE_RUNTIME_BACKEND_MEDIATED
@@ -50,6 +50,7 @@ public final class RuntimeBudgetAdminReadback {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "RUNTIME_BUDGET_ADMIN_SCOPE_REQUIRED");
         }
         auth.requireScope(identity, requiredScope, surface);
+        return context;
     }
 
     public record Readback(RuntimeBudgetBindingService.State state, UUID storeUuid, String approvalId, String runtimeFingerprint,

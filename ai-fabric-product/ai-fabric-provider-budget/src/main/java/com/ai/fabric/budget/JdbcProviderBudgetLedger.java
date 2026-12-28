@@ -111,22 +111,24 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
         return reserve(approvalId, scope, taskIngressId, attemptId, upperBound);
     }
 
-    @Override public ReservationReceipt reserveExerciseAttempt(String approvalId, Scope scope, Exercise exercise,
+    @Override public ReservationReceipt reserveTrackedAttempt(String approvalId, Scope scope, TrackedTurn trackedTurn,
                                                                UUID attemptId, Usage upperBound) {
         check(approvalId, scope, attemptId);
-        if (exercise == null || upperBound == null) throw new BudgetException(INVALID_REQUEST);
+        if (trackedTurn == null || upperBound == null) throw new BudgetException(INVALID_REQUEST);
         return transaction(connection -> {
             Snapshot snapshot = require(connection, approvalId, scope);
             if (snapshot.stopped()) throw new BudgetException(STOPPED);
-            // This grant has its own expiry. Serialize dispatch against revocation, even on SDK worker threads.
+            // Policy changes take this same approval lock. Re-enabling tracking never revives an older turn.
             try (var query = connection.prepareStatement("""
-                SELECT starts_second, authority_until, revoked_second FROM provider_budget_exercise
-                WHERE approval_id=? AND ingress_id=? AND release_id=? AND mode='TRACK_ONLY' FOR UPDATE
+                SELECT i.starts_second, i.authority_until, i.revision, p.revision, p.mode
+                FROM provider_budget_policy_ingress i JOIN provider_budget_policy p ON p.approval_id=i.approval_id
+                WHERE i.approval_id=? AND i.ingress_id=? AND i.release_id=?
+                ORDER BY p.revision DESC LIMIT 1
                 """)) {
-                bind(query, approvalId, exercise.ingressId().toString(), exercise.releaseId());
+                bind(query, approvalId, trackedTurn.ingressId().toString(), trackedTurn.releaseId());
                 try (var row = query.executeQuery()) {
                     if (!row.next()) throw new BudgetException(SCOPE_MISMATCH);
-                    if (row.getObject(3) != null) throw new BudgetException(STOPPED);
+                    if (row.getLong(3) != row.getLong(4) || !"TRACK_ONLY".equals(row.getString(5))) throw new BudgetException(STOPPED);
                     long now = clock.instant().getEpochSecond();
                     if (now < row.getLong(1) || now >= row.getLong(2)) throw new BudgetException(EXPIRED);
                 }
@@ -134,17 +136,17 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
             Attempt previous = attempt(connection, approvalId, attemptId, false);
             if (previous != null) {
                 if (!upperBound.equals(previous.upperBound()) ||
-                    !exercise.ingressId().equals(ingressOf(connection, approvalId, attemptId).exercise()))
+                    !trackedTurn.ingressId().equals(ingressOf(connection, approvalId, attemptId).trackedTurn()))
                     throw new BudgetException(ATTEMPT_CONFLICT);
                 return new ReservationReceipt(previous, false);
             }
             // Record the transport bound, not a debit. The ordinary and task balances never include these rows.
             execute(connection, """
                 INSERT INTO provider_budget_attempt
-                (approval_id,attempt_id,bound_input_tokens,bound_output_tokens,bound_cost_nano_usd,attempt_state,exercise_ingress_id)
+                (approval_id,attempt_id,bound_input_tokens,bound_output_tokens,bound_cost_nano_usd,attempt_state,policy_ingress_id)
                 VALUES (?,?,?,?,?,'RESERVED',?)
                 """, approvalId, attemptId.toString(), upperBound.inputTokens(), upperBound.outputTokens(),
-                upperBound.costNanoUsd(), exercise.ingressId().toString());
+                upperBound.costNanoUsd(), trackedTurn.ingressId().toString());
             return new ReservationReceipt(attempt(connection, approvalId, attemptId, true), true);
         });
     }
@@ -157,7 +159,7 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
             Attempt previous = attempt(connection, approvalId, attemptId, false);
             if (previous != null) {
                 var previousIngress = ingressOf(connection, approvalId, attemptId);
-                if (!previous.upperBound().equals(upperBound) || previousIngress.exercise() != null
+                if (!previous.upperBound().equals(upperBound) || previousIngress.trackedTurn() != null
                     || !Objects.equals(ingress, previousIngress.task()))
                     throw new BudgetException(ATTEMPT_CONFLICT);
                 return Decision.value(new ReservationReceipt(previous, false));
@@ -226,7 +228,7 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
                 return integrityDenied(connection, approvalId, "SETTLEMENT_BOUND_EXCEEDED", SETTLEMENT_CONFLICT);
             }
             var ingress = ingressOf(connection, approvalId, attemptId);
-            if (ingress.exercise() == null) {
+            if (ingress.trackedTurn() == null) {
                 Usage next = new Usage(replace(snapshot.accountedUsage().inputTokens(), previous.upperBound().inputTokens(), settledUsage.inputTokens()),
                     replace(snapshot.accountedUsage().outputTokens(), previous.upperBound().outputTokens(), settledUsage.outputTokens()),
                     replace(snapshot.accountedUsage().costNanoUsd(), previous.upperBound().costNanoUsd(), settledUsage.costNanoUsd()));
@@ -500,10 +502,10 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
         }
     }
 
-    private record Ingress(UUID task, UUID exercise) {}
+    private record Ingress(UUID task, UUID trackedTurn) {}
 
     private static Ingress ingressOf(Connection connection, String id, UUID attempt) throws SQLException {
-        try (var query = connection.prepareStatement("SELECT task_ingress_id, exercise_ingress_id FROM provider_budget_attempt WHERE approval_id = ? AND attempt_id = ?")) {
+        try (var query = connection.prepareStatement("SELECT task_ingress_id, COALESCE(policy_ingress_id, exercise_ingress_id) FROM provider_budget_attempt WHERE approval_id = ? AND attempt_id = ?")) {
             bind(query, id, attempt.toString());
             try (var rows = query.executeQuery()) {
                 if (!rows.next()) throw new BudgetException(STORAGE_UNAVAILABLE);

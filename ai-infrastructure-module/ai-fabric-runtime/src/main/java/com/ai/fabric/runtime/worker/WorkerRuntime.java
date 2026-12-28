@@ -176,10 +176,6 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
     }
 
     @Override public boolean ready(WorkflowAssistanceBundle published) {
-        return ready(published, false);
-    }
-
-    private boolean ready(WorkflowAssistanceBundle published, boolean direct) {
         if (profile == null) return !members.isEmpty() && members.values().stream().allMatch(m -> m.ready(published));
         if (binding == null || !bundle.contentHash().equals(published.contentHash()) || tenant.isBlank()
             || deployment.isBlank() || customer.isBlank() || release.isBlank() || !repository.supportsExternalGoals()
@@ -189,13 +185,12 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
             var registry = actions.getObject();
             return profile.allowedActions().size() == 5
                 && profile.allowedActions().stream().allMatch(a -> registry.findMetadata(a).isPresent())
-                && budgetReady(direct);
+                && budgetReady();
         } catch (RuntimeException unavailable) { return false; }
     }
 
-    private boolean budgetReady(boolean direct) {
+    private boolean budgetReady() {
         var account = budgets.getObject();
-        if (direct) return account.requireActive() != null;
         var state = account.readiness();
         return state.ready() && ("ACTIVE".equals(state.code()) || "TRACK_ONLY".equals(state.code()));
     }
@@ -241,7 +236,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
     ObjectNode start(RuntimeResolvedIdentity caller, String key, ObjectNode input) {
         if (profile == null) return member(id(input, "specialistId")).start(caller, key, input);
         requireOwner(caller);
-        if (!ready(bundle, true)) throw new ResponseStatusException(SERVICE_UNAVAILABLE, "WORKER_NOT_READY");
+        if (!ready(bundle)) throw new ResponseStatusException(SERVICE_UNAVAILABLE, "WORKER_NOT_READY");
         check(key.matches("[A-Za-z0-9_.:-]{1,128}") && input.size() == 4
             && id(input, "specialistId").equals(profile.id()));
         var auth = caller.getAuthContext();
@@ -256,6 +251,12 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
             WorkerChannel.requireSameGrant(binding, row, grant);
             if (!row.has("budgetReceipt")) {
                 var ledger = budgets.getObject();
+                var tracked = ledger.trackWorkerIfEnabled(caller);
+                if (tracked.isPresent()) {
+                    row.put("approval", ledger.requireTrackedWorker(tracked.get(), caller).id());
+                    row.set("budgetReceipt", mapper.valueToTree(tracked.get()));
+                    return row;
+                }
                 var snapshot = ledger.requireActive();
                 var limits = ledger.workerLimits(snapshot.approval());
                 // A dedicated allocation is a conservative ceiling even with concurrent reviews.
@@ -342,6 +343,12 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
         channel.authorize(s);
         if (s.has("parentGoalId")) return; // The parent chat already meters every local model call.
         var account = budgets.getObject();
+        var receipt = mapper.convertValue(s.required("budgetReceipt"), ChatReceipt.class);
+        if (receipt.trackedTurn() != null) {
+            if (!account.requireTrackedWorker(receipt, identity(s)).id().equals(s.path("approval").asText()))
+                throw new SecurityException("WORKER_ALLOCATION_CHANGED");
+            return;
+        }
         var ledger = account.requireActive();
         if (!ledger.approval().id().equals(s.path("approval").asText())
             || !mapper.valueToTree(account.workerLimits(ledger.approval())).toString().equals(s.path("limits").toString()))

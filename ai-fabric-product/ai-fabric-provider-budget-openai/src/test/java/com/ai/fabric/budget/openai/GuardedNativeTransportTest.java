@@ -1209,12 +1209,12 @@ class GuardedNativeTransportTest {
             "a".repeat(64), approval.limits(), new Limits(1, 100, 500), "staff", "test", "owner", "task"));
         var before = ledger.read("approval", scope);
         var pool = ledger.readTaskPool("approval", scope);
-        var exercise = new Exercise(UUID.randomUUID(), "rel-fixture");
-        var invocation = new OpenAiBudgetInvocation(UUID.randomUUID(), f -> {}, c -> {}, null, exercise);
+        var trackedTurn = new TrackedTurn(UUID.randomUUID(), "rel-fixture");
+        var invocation = new OpenAiBudgetInvocation(UUID.randomUUID(), f -> {}, c -> {}, null, trackedTurn);
         var resolver = new OpenAiBudgetScopeResolver() {
             public Binding requireBinding(String id) { return new Binding("approval", scope); }
-            public Binding requireExerciseBinding(String id, String model, Exercise ref) {
-                assertEquals(exercise, ref);
+            public Binding requireTrackedBinding(String id, String model, TrackedTurn ref) {
+                assertEquals(trackedTurn, ref);
                 return requireBinding(id);
             }
         };
@@ -1229,12 +1229,17 @@ class GuardedNativeTransportTest {
         assertThrows(OpenAiBudgetTransportException.class, () -> client.newCall(request).execute());
         assertEquals(0, sends.get());
         try (var db = source.getConnection(); var stmt = db.prepareStatement("""
-            INSERT INTO provider_budget_exercise VALUES ('ex','TRACK_ONLY','approval','store','fp','tenant','rel-fixture',
-                 'owner','review','operator','evidence',?,?,null,?,'assignment','session',?)
+            INSERT INTO provider_budget_policy_ingress VALUES ('approval',1,?,'rel-fixture','chat:query','owner','assignment',?,?)
             """)) {
+            try (var policy = db.createStatement()) {
+                policy.executeUpdate("""
+                    INSERT INTO provider_budget_policy VALUES
+                    ('approval',1,'TRACK_ONLY','store','fp','tenant','rel-fixture','operator',1,'change')
+                    """);
+            }
             long now = Instant.now().getEpochSecond();
-            stmt.setLong(1, now); stmt.setLong(2, now+600); stmt.setString(3, exercise.ingressId().toString());
-            stmt.setLong(4, now+550); stmt.executeUpdate();
+            stmt.setString(1, trackedTurn.ingressId().toString()); stmt.setLong(2, now);
+            stmt.setLong(3, now+550); stmt.executeUpdate();
         }
         replies.add(new Reply(200, CHAT.replace("gpt-4o-mini-2024-07-18", GPT_54_MINI_SNAPSHOT), null, null));
         try (var response = client.newCall(request).execute()) { assertTrue(response.isSuccessful()); }
@@ -1244,10 +1249,10 @@ class GuardedNativeTransportTest {
         assertEquals(before, ledger.read("approval", scope));
         assertEquals(pool, ledger.readTaskPool("approval", scope));
         try (var db = source.getConnection(); var stmt = db.createStatement(); var rs = stmt.executeQuery("""
-            SELECT exercise_ingress_id,actual_input_tokens,actual_output_tokens,actual_cost_nano_usd
+            SELECT policy_ingress_id,actual_input_tokens,actual_output_tokens,actual_cost_nano_usd
             FROM provider_budget_attempt WHERE attempt_state='SETTLED'
             """)) {
-            assertTrue(rs.next()); assertEquals(exercise.ingressId().toString(), rs.getString(1));
+            assertTrue(rs.next()); assertEquals(trackedTurn.ingressId().toString(), rs.getString(1));
             assertEquals(12, rs.getLong(2)); assertEquals(3, rs.getLong(3));
             assertEquals(chat(GPT_54_MINI_MODEL,12,3).costNanoUsd(), rs.getLong(4)); assertFalse(rs.next());
         }

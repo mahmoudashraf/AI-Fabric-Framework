@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class ApplicationTaskAuthorityTest {
-    @Test void onlyTheOriginalSignedExternalTurnIsEligibleForAnExercise() {
+    @Test void signedExternalTurnIsRecheckedBeforeCommonChatMetering() {
         var bundle = mock(WorkflowAssistanceBundle.class);
         when(bundle.assignmentChat()).thenReturn(true);
         when(bundle.backendWork()).thenReturn(true);
@@ -45,7 +45,7 @@ class ApplicationTaskAuthorityTest {
         request.setSpecialistApprovals(List.of(grant));
         request.setConfigurationWork(ApplicationTaskAuthority.prepare(bundle, "rel-test", caller, request, "key", now));
         host.openAssignmentTurn(turns, request, identity, null);
-        verify(turns).openAssignment(identity, null, "review", scope);
+        verify(turns).openChat(identity, null);
         request.setQuery("Changed");
         assertThatThrownBy(() -> host.openAssignmentTurn(turns, request, identity, null))
             .isInstanceOf(ResponseStatusException.class);

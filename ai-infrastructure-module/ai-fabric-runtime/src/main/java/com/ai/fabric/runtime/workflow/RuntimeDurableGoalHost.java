@@ -117,15 +117,14 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
         var grants = request.getSpecialistApprovals();
         var work = request.getConfigurationWork();
         var auth = identity.getAuthContext();
-        if (!bundle.assignmentChat() || grants == null || grants.size() != 1 || work == null || !work.goalMode()
+        if (!bundle.assignmentChat()) return turns.openChat(identity, guard);
+        if (work == null || !work.goalMode()
             || !"CONVERSATION".equals(request.getApplicationTask()) || !platform.releaseId().equals(work.releaseId())
-            || !request.getConversationId().equals(auth.getSessionId())) return turns.openChat(identity, guard);
+            || !request.getConversationId().equals(auth.getSessionId())) throw denied();
         ApplicationTaskAuthority.requireCaller(auth, clock.instant());
         ApplicationTaskAuthority.verifyApprovals(bundle, platform.releaseId(), auth, request.getConversationId(),
             work.turnId(), request.getQuery(), grants);
-        var grant = grants.getFirst();
-        return turns.openAssignment(identity, guard, grant.specialistId(), ApplicationTaskAuthority.approvalScope(
-            auth, platform.releaseId(), request.getConversationId(), work.turnId(), request.getQuery(), grant));
+        return turns.openChat(identity, guard);
     }
 
     public ConfigurationWork prepareApplication(ChatQueryRequest body, RuntimeResolvedIdentity identity, String key) {

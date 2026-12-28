@@ -51,14 +51,6 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
         }
     }
 
-    public Turn openAssignment(RuntimeResolvedIdentity identity, OrchestrationTurnGuard guard,
-                               String specialist, String assignment) {
-        requireNoScope();
-        try { return open(budgets.recordAssignment(identity, specialist, assignment), guard); }
-        catch (BudgetException denied) { throw control(denied); }
-        catch (RuntimeBudgetBindingException denied) { throw control(denied); }
-    }
-
     /** Synchronous specialist tasks share the existing accounting turn, not chat authorization. */
     public Turn openTask(RuntimeResolvedIdentity verifiedIdentity, String taskCode) {
         requireNoScope();
@@ -135,11 +127,12 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
             || auth.getExpiresAt() == null || !java.time.Instant.now().isBefore(auth.getExpiresAt()))
             throw new IllegalArgumentException("RUNTIME_BUDGET_GOAL_AUTHORITY_REQUIRED");
         try {
-            if (rootReceipt.exercise() == null) budgets.requireActive();
+            if (rootReceipt.trackedTurn() == null) budgets.requireActive();
             else {
-                if (!com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle.APPLICATION_SCOPE.equals(requiredScope))
+                boolean application = com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle.APPLICATION_SCOPE.equals(requiredScope);
+                if (!application && !"worker:start".equals(requiredScope))
                     throw new BudgetException(BudgetException.Code.SCOPE_MISMATCH);
-                budgets.requireExercise(rootReceipt.exercise(), auth);
+                budgets.requireTrackedTurn(rootReceipt.trackedTurn(), auth, application ? "chat:query" : requiredScope);
             }
             Turn turn = new Turn(rootReceipt, guard, new AtomicReference<>(), new CompletionObservations(), true, null);
             current.set(turn);
@@ -164,15 +157,13 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
         }
         Turn turn = current.get();
         if (turn != null) {
-            var exercise = turn.receipt == null ? null : turn.receipt.exercise();
-            if (exercise != null && operation != OpenAiBudgetInvocation.Operation.CHAT_COMPLETION)
-                throw new OpenAiBudgetException(OpenAiBudgetException.Code.UNSUPPORTED_REQUEST);
+            var trackedTurn = turn.receipt == null ? null : turn.receipt.trackedTurn();
             long started = System.nanoTime();
             return new OpenAiBudgetInvocation(UUID.randomUUID(), turn::observeFailure, completion -> {
                 turn.observations.add(completion);
                 org.slf4j.LoggerFactory.getLogger(RuntimeBudgetTurnScopes.class).info(
                     "provider_attempt operation={} elapsedMs={}", operation, (System.nanoTime() - started) / 1_000_000);
-            }, turn.taskIngressId, exercise);
+            }, turn.taskIngressId, trackedTurn);
         }
         EmbeddingWork work = indexing.get();
         if (work != null && operation == OpenAiBudgetInvocation.Operation.EMBEDDING) {
@@ -373,7 +364,7 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
         private void verifyBudget() {
             requireOwnerScope();
             try {
-                if (receipt != null && receipt.exercise() != null) budgets.requireExercise(receipt.exercise(), null);
+                if (receipt != null && receipt.trackedTurn() != null) budgets.requireTrackedTurn(receipt.trackedTurn(), null, null);
                 else budgets.requireActive();
             }
             catch (BudgetException denied) { throw control(denied); }

@@ -10,7 +10,7 @@ public interface OpenAiBudgetScopeResolver {
 
     default Binding requireBinding(String credentialIdentity, String model) { return requireBinding(credentialIdentity); }
 
-    default Binding requireExerciseBinding(String identity, String model, ProviderBudgetLedger.Exercise exercise) {
+    default Binding requireTrackedBinding(String identity, String model, ProviderBudgetLedger.TrackedTurn trackedTurn) {
         throw new OpenAiBudgetException(OpenAiBudgetException.Code.INVOCATION_CONTEXT_REQUIRED);
     }
 

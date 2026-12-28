@@ -83,8 +83,8 @@ final class OpenAiExchangeGuard implements Interceptor {
             meteringStops.requireUnbreached(binding);
             var invocation = request.tag(OpenAiBudgetInvocation.class);
             ProviderBudgetLedger.ReservationReceipt receipt;
-            if (invocation != null && invocation.exercise() != null) {
-                receipt = ledger.reserveExerciseAttempt(binding.approvalId(), binding.scope(), invocation.exercise(), attemptId, plan.upperBound());
+            if (invocation != null && invocation.trackedTurn() != null) {
+                receipt = ledger.reserveTrackedAttempt(binding.approvalId(), binding.scope(), invocation.trackedTurn(), attemptId, plan.upperBound());
             } else if (invocation != null && invocation.taskIngressId() != null) {
                 receipt = ledger.reserveTaskAttempt(binding.approvalId(), binding.scope(), invocation.taskIngressId(), attemptId, plan.upperBound());
             } else {
@@ -297,12 +297,12 @@ final class OpenAiExchangeGuard implements Interceptor {
         if (body == null || !body.isObject()) throw unsupported();
         String prefix = origin.encodedPath().replaceAll("/$", "");
         var invocation = request.tag(OpenAiBudgetInvocation.class);
-        boolean tracking = invocation != null && invocation.exercise() != null;
+        boolean tracking = invocation != null && invocation.trackedTurn() != null;
         if ((prefix + "/chat/completions").equals(url.encodedPath())) {
             var plan = chatPlan(body, requestBytes.length);
-            if (!tracking) return new Prepared(request, plan);
+            // Other reviewed models retain their independently validated output contract.
+            if (!tracking || !isGpt54Mini(plan.model())) return new Prepared(request, plan);
             // Only change validated JSON. The model context remains the hard metering boundary.
-            if (!isGpt54Mini(plan.model())) throw unsupported();
             ((com.fasterxml.jackson.databind.node.ObjectNode) body).remove("max_completion_tokens");
             byte[] bytes = json.writeValueAsBytes(body);
             var wire = request.newBuilder().post(RequestBody.create(bytes, request.body().contentType()))
@@ -310,7 +310,7 @@ final class OpenAiExchangeGuard implements Interceptor {
             long output = chatContextTokens(plan.model());
             return new Prepared(wire, new Plan(true, plan.model(), output, chat(plan.model(), chatInputBound(plan.model()), output)));
         }
-        if (!tracking && (prefix + "/embeddings").equals(url.encodedPath())) return new Prepared(request, embeddingPlan(body));
+        if ((prefix + "/embeddings").equals(url.encodedPath())) return new Prepared(request, embeddingPlan(body));
         throw unsupported();
     }
 
@@ -396,8 +396,8 @@ final class OpenAiExchangeGuard implements Interceptor {
         if (headers.size() != 1 || !headers.getFirst().startsWith("Bearer ")) throw new OpenAiBudgetException(CREDENTIAL_SCOPE_MISMATCH);
         String identity = credentialIdentity(headers.getFirst().substring(7));
         var invocation = request.tag(OpenAiBudgetInvocation.class);
-        var binding = invocation != null && invocation.exercise() != null
-            ? scopes.requireExerciseBinding(identity, plan.model(), invocation.exercise())
+        var binding = invocation != null && invocation.trackedTurn() != null
+            ? scopes.requireTrackedBinding(identity, plan.model(), invocation.trackedTurn())
             : scopes.requireBinding(identity, plan.model());
         if (binding == null || !identity.equals(binding.scope().credentialIdentity())) throw new OpenAiBudgetException(CREDENTIAL_SCOPE_MISMATCH);
         if (!supportsModel(binding.scope().rateCardReference(), plan.model())

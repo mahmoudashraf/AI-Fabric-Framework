@@ -52,7 +52,7 @@ class RuntimeProviderBudgetPostgresMigrationTest {
         var before = ledger.read(approval.id(), scope);
         var bindingBefore = service.readStore().binding();
         flyway.migrate();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("33");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("34");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_budget_exercise", Long.class)).isZero();
         assertThat(ledger.read(approval.id(), scope)).isEqualTo(before);
         assertThat(service.readStore().binding()).isEqualTo(bindingBefore);
@@ -108,7 +108,7 @@ class RuntimeProviderBudgetPostgresMigrationTest {
         var before = tables.stream().map(table -> jdbc.queryForList("SELECT * FROM " + table)).toList();
         var upgraded = Flyway.configure().dataSource(source).schemas(schema).defaultSchema(schema).locations("classpath:db/runtime-migration").load();
         upgraded.migrate(); upgraded.validate();
-        assertThat(upgraded.info().current().getVersion().getVersion()).isEqualTo("33");
+        assertThat(upgraded.info().current().getVersion().getVersion()).isEqualTo("34");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_budget_exercise", Long.class)).isZero();
         // Historical attempts must not be attributed to a new exercise.
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_budget_attempt WHERE exercise_ingress_id IS NOT NULL", Long.class)).isZero();
@@ -184,7 +184,8 @@ class RuntimeProviderBudgetPostgresMigrationTest {
 
         var current = Flyway.configure().dataSource(source).schemas(schema).defaultSchema(schema)
             .locations("classpath:db/runtime-migration").load();
-        assertThat(current.migrate().migrationsExecuted).isEqualTo(3);
+        assertThat(current.migrate().migrationsExecuted).isEqualTo(4);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM provider_budget_policy", Integer.class)).isZero();
         current.validate();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM loomai_worker_run", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM provider_budget_exercise", Integer.class)).isZero();

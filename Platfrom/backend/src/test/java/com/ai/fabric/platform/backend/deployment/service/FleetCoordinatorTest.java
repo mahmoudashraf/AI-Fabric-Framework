@@ -715,6 +715,48 @@ class FleetCoordinatorTest {
         verifyNoInteractions(deployments);
     }
 
+    @Test void failedJourneyCanOnlyMoveToAnExplicitlySignedSameVersionImagePlan() throws Exception {
+        var r=running();
+        var drain=step(r,Op.DRAIN,proof(r,"PREPARE","old",0));
+        var sent=step(drain,Op.APPLY,proof(r,"DRAINED","old",0));
+        var failed=step(sent,Op.FAIL,proof(r,"FAILED","new",0));
+        var id=failed.run().id();
+        jdbc.update("update platform_fleet_run set updated_at=? where id=?",
+            java.sql.Timestamp.from(Instant.now().minusSeconds(10)),id);
+        var tx=new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        var nextImage=new Image("sha256:"+"2".repeat(64),digest,digest);
+        var m=new Manifest(1,"staging","0.8.82",digest,revision,revision,"linux/amd64",
+            "ai-fabric-runtime","dsa-fix",digest,nextImage,image,image,image,List.of("0.8.82"),List.of("EMBEDDED"),
+            List.of(),digest,Instant.now().getEpochSecond()+600);
+        var next=new Plan(id("op"),sign("release",m),List.of(new Selection("brain","worker","new")));
+        var pins=new HashSet<>(checks);
+        pins.addAll(List.of("terminal","noReplay","compatibleSchema","artifact:dsa-fix","replacement:"+nextImage.index()));
+        var observation=sign("observation",new Proof("staging","brain","worker","new",failed.run().scopeHash(),
+            "SUPERSEDE",digest,digest,Instant.now().getEpochSecond(),1000,500,10,pins));
+        var request=new Supersession(command(failed,observation),next);
+        var wrongTarget = new Plan(id("op"),next.release(),plan.targets());
+        assertThatThrownBy(() -> service.supersede(id,new Supersession(request.failure(),wrongTarget)))
+            .hasMessageContaining("FAILED_JOURNEY_REQUIRED");
+        var unbound=command(failed,proof(failed,"SUPERSEDE","new",0));
+        assertThatThrownBy(() -> service.supersede(id,new Supersession(unbound,next))).hasMessageContaining("FRESH_PROOF");
+        rel.setTargetProfileId("worker");
+        var v=source.desired();
+        var drift=new FleetInspection.Snapshot(source.brain(),rel,v,v,hex,"3".repeat(64),digest,"EMBEDDED",List.of());
+        var exact=new FleetInspection.Snapshot(source.brain(),rel,v,v,hex,hex,digest,"EMBEDDED",List.of());
+        when(inspection.inspect(eq("brain"),eq("worker"),eq("new"),any(),eq(true),isNull())).thenReturn(drift,exact);
+        assertThatThrownBy(() -> tx.execute(ignored -> service.supersede(id,request))).hasMessageContaining("POST_APPLY_DRIFT");
+        assertThat(ledger.lock()).isEqualTo(id);
+        assertThat(jdbc.queryForObject("select release_id from platform_fleet_claim",String.class)).isEqualTo("new");
+        var result=tx.execute(ignored -> service.supersede(id,request));
+        assertThat(result.run().state()).isEqualTo("PREFLIGHT");
+        assertThat(result.run().approvedBy()).isNull();
+        assertThat(service.status(id).run().state()).isEqualTo("SUPERSEDED");
+        assertThat(service.status(id).items().getFirst().reason()).isEqualTo("JOURNEY_FAILED");
+        assertThat(ledger.lock()).isNull();
+        assertThat(service.supersede(id,request).run()).isEqualTo(result.run());
+        assertThatThrownBy(() -> step(service.status(id),Op.VERIFY,null)).hasMessageContaining("FLEET_CLOSED");
+    }
+
     @Test void failedRollbackPreservesEvenAnExpiredClaimUntilReconciliation() throws Exception {
         var initial=running();
         var drain=step(initial,Op.DRAIN,proof(initial,"PREPARE","old",0));

@@ -3,6 +3,9 @@ package com.ai.fabric.runtime.budget;
 import com.ai.fabric.budget.BudgetException;
 import com.ai.fabric.budget.ProviderBudgetLedger.ValidityExtensionCommand;
 import com.ai.fabric.budget.ProviderBudgetLedger.ValidityExtensionReceipt;
+import com.ai.fabric.runtime.auth.RuntimeAuthCallerType;
+import com.ai.fabric.runtime.auth.RuntimeAuthMode;
+import com.ai.fabric.runtime.auth.RuntimeAuthSubjectType;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -22,6 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 public final class RuntimeProviderBudgetAdminController {
     public static final String PATH = "/api/admin/provider-budget";
     public static final String WRITE_SCOPE = "runtime:admin:provider-budget:write";
+    public static final String POLICY_SCOPE = "runtime:admin:provider-budget:spending-policy";
     private final RuntimeBudgetBindingService budgets;
     private final RuntimeBudgetAdminReadback administration;
 
@@ -31,6 +35,24 @@ public final class RuntimeProviderBudgetAdminController {
 
     @GetMapping
     public RuntimeBudgetAdminReadback.Readback read(HttpServletRequest request) { return administration.read(request); }
+
+    @GetMapping("/spending-policy")
+    public RuntimeSpendingPolicy.Status spendingPolicy(HttpServletRequest request) {
+        administration.authorize(request, PATH + "/spending-policy",
+            com.ai.fabric.runtime.web.admin.RuntimeAdminScopeCatalog.RUNTIME_ADMIN_OVERVIEW);
+        return budgets.spendingPolicy();
+    }
+
+    @PostMapping("/spending-policy")
+    public RuntimeSpendingPolicy.Status changeSpendingPolicy(HttpServletRequest request,
+                                                            @RequestBody RuntimeSpendingPolicy.Change command) {
+        var actor = administration.authorize(request, PATH + "/spending-policy", POLICY_SCOPE);
+        if (actor.getSubjectType() != RuntimeAuthSubjectType.INTERNAL_PLATFORM_USER
+            || actor.getAuthMode() != RuntimeAuthMode.PLATFORM_PROXY_SESSION
+            || actor.getCallerType() != RuntimeAuthCallerType.PLATFORM_PROXY)
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.FORBIDDEN, "PLATFORM_OPERATOR_REQUIRED");
+        return budgets.setSpendingPolicy(command, actor.getSubjectId());
+    }
 
     @PostMapping("/initialize")
     public RuntimeBudgetBindingService.StoreReceipt initialize(HttpServletRequest request, @RequestBody RuntimeBudgetAllocation allocation) {

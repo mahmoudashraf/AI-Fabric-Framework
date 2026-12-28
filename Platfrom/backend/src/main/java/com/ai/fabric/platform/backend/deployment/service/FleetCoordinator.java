@@ -17,6 +17,7 @@ public class FleetCoordinator {
     public record Selection(String deploymentId,String targetId,String releaseId) {}
     public record Plan(String operationKey,Signed release,List<Selection> targets) {}
     public record Command(String operationKey,long revision,String scopeHash,Signed observation) {}
+    public record Supersession(Command failure, Plan replacement) {}
     public record Force(String operationKey,long revision,String scopeHash,String confirmDeploymentId,
                         String sourceRelease,String runtimeArtifact,FleetWorkStop.Reason reason) {}
 
@@ -82,6 +83,56 @@ public class FleetCoordinator {
         return status(run);
     }
 
+    /** Replace a failed journey only with a signed, same-Brain, image-only plan. Never certify the failed run. */
+    public Report supersede(String id, Supersession request) {
+        long started = System.nanoTime();
+        String actor = FleetInventory.actor();
+        require(request!=null && request.failure()!=null && request.replacement()!=null,"FLEET_COMMAND_REQUIRED");
+        var failure = request.failure();
+        var plan = request.replacement();
+        var active = ledger.lock();
+        String hash = inspection.hash(List.of(id,"SUPERSEDE",request));
+        String replay = ledger.replay(failure.operationKey(),hash,actor);
+        String planned = ledger.replay(plan.operationKey(),inspection.hash(plan),actor);
+        if (replay!=null) {
+            require(id.equals(replay) && planned!=null,"FLEET_OPERATION_KEY_REUSED");
+            return status(planned);
+        }
+        require(planned==null && !failure.operationKey().equals(plan.operationKey()),"FLEET_OPERATION_KEY_REUSED");
+        var previous = ledger.read(id,false);
+        var run = previous.run();
+        require(id.equals(active) && "FAILED".equals(run.state()) && run.approvedBy()!=null
+            && previous.items().size()==1 && run.revision()==failure.revision()
+            && run.scopeHash().equals(failure.scopeHash()),"FLEET_STALE_REVIEW");
+        var item = previous.items().getFirst();
+        require("FAILED".equals(item.state()) && "JOURNEY_FAILED".equals(item.reason())
+            && "EMBEDDED".equals(item.mode()) && item.newRelease()!=null && item.rollbackRelease()==null
+            && List.of(new Selection(item.deploymentId(),item.targetId(),item.newRelease())).equals(plan.targets()),
+            "FLEET_FAILED_JOURNEY_REQUIRED");
+        var replacement = trust.release(plan.release());
+        var prior = previous.manifest();
+        require(prior.framework().equals(replacement.framework()) && prior.environment().equals(replacement.environment())
+            && prior.service().equals(replacement.service()) && !prior.runtimeArtifact().equals(replacement.runtimeArtifact())
+            && !prior.runtime().index().equals(replacement.runtime().index()),"FLEET_IMAGE_ONLY_REQUIRED");
+        var proof = proof(previous,item,failure,"SUPERSEDE",item.newRelease(),prior.runtime().index());
+        require(proof.observedAt()>run.updatedAt().getEpochSecond()
+            && proof.checks().contains("replacement:"+replacement.runtime().index())
+            && proof.checks().contains("artifact:"+replacement.runtimeArtifact()),"FLEET_FRESH_PROOF_REQUIRED");
+        // preview locks and checks the live release, version, placement, config and new artifact.
+        // A failed preview rolls back the claim removal and the entire transition.
+        ledger.clear(item,item.newRelease());
+        var next = preview(plan);
+        var candidate = next.items().getFirst();
+        require("PREFLIGHT".equals(candidate.state()) && item.desiredVersion().equals(candidate.sourceVersion())
+            && item.desiredVersion().equals(candidate.desiredVersion()) && item.desiredConfig().equals(candidate.desiredConfig())
+            && prior.runtimeArtifact().equals(candidate.sourceArtifact()) && prior.runtime().index().equals(candidate.sourceImage())
+            && item.mode().equals(candidate.mode()),"FLEET_POST_APPLY_DRIFT");
+        ledger.event(id,run.revision(),item.id(),failure.operationKey(),hash,actor,"SUPERSEDE","SUPERSEDED",
+            proof.checkDigest().substring(7),proof,started);
+        ledger.active(null);
+        return next;
+    }
+
     public Report force(String id,String itemId,Force request) {
         long started = System.nanoTime();
         String actor = FleetInventory.actor();
@@ -131,7 +182,7 @@ public class FleetCoordinator {
             .orElseThrow(() -> denied("FLEET_ALREADY_COMPLETE"));
         boolean action = Set.of(Op.DRAIN,Op.APPLY,Op.RECHECK,Op.REINDEX,Op.VERIFY,Op.ROLLBACK,Op.RELEASE,Op.FAIL).contains(op);
         require(action ? current.id().equals(itemId) : itemId==null,"FLEET_CANARY_ORDER");
-        require(!Set.of("CANCELLED","VERIFIED","ROLLED_BACK").contains(run.state()),"FLEET_CLOSED");
+        require(!Set.of("CANCELLED","VERIFIED","ROLLED_BACK","SUPERSEDED").contains(run.state()),"FLEET_CLOSED");
         boolean pending = current.newRelease()!=null;
         boolean forced = "FORCE_STOP".equals(current.state());
         Proof proof = null;
@@ -389,6 +440,8 @@ public class FleetCoordinator {
         var checks = new HashSet<>(Set.of("placement","image","entrypoint","framework","authority","connector","storage","peers"));
         switch (phase) {
             case "FAILED" -> checks.addAll(List.of("journeyFailure","isolated","idle"));
+            case "SUPERSEDE" -> checks.addAll(List.of("journeyFailure","isolated","idle","terminal","noReplay",
+                "backup","restore","clients","compatibleSchema"));
             case "REOPENED" -> checks.addAll(List.of("originalWriter","clients","readback","isolation"));
             case "PREPARE" -> checks.addAll(List.of("registry","backup","restore","compatibility","clients","owner"));
             case "FORCED" -> checks.addAll(List.of("oldWriterStopped","admissionsClosed","workAbandoned",
