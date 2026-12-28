@@ -34,6 +34,8 @@ jobs:
     name: Verify runtime and private provider accounting
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      JAVA_TOOL_OPTIONS: -Dapi.version=1.44
     steps:
       - name: Checkout exact source revision
         uses: actions/checkout@v4
@@ -53,7 +55,6 @@ jobs:
       - name: Verify the matching publisher and prepare database tests
         run: |
           docker info --format '{{.ServerVersion}}'
-          echo 'JAVA_TOOL_OPTIONS=-Dapi.version=1.44' >> "$GITHUB_ENV"
           mvn -B -ntp -f Platfrom/backend/pom.xml \
             -Dtest=ProdusJourneyPublicationTest,ExternalWorkerReleaseTest,ExternalWorkerBindingTest,TaskClientPropertiesTest,ProviderUsageValidityExtensionPostgresTest,ProviderUsageReleaseCoordinatorTest,ProviderSpendingPolicyControllerTest,ManagedAssistantRuntimeTest,MountedAssistantUpdateTest test
 
