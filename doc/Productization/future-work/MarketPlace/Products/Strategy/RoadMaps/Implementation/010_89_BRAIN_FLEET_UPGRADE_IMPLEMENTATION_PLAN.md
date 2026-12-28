@@ -161,6 +161,12 @@ For a managed Coolify Runtime with a dedicated PostgreSQL database:
    with --brain, --target, --release, --item, --runtime and --database (full
    container IDs), --image (installed Docker ID), --application and --postgres
    (owned provider UUIDs). This checks the actual database link before stop.
+   For a Brain with no registered worker, pass `--idle-without-worker` to
+   **both** prepare and abandon. This requires the live release identity,
+   a dedicated database whose stored approval rows identify only that Brain
+   and target, empty worker registration and run tables, and no unfinished
+   specialist, chain or pending notification. Fleet checks again under lock.
+   No worker registration, grant or financial approval is created or renewed.
 2. In DRAINING, choose **Force upgrade**, enter the exact Brain ID and reason.
    The admin POST to the item's /force endpoint binds operationKey, revision,
    scopeHash, confirmDeploymentId, sourceRelease, runtimeArtifact and reason.
