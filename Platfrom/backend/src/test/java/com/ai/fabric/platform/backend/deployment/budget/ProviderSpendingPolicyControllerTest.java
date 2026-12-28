@@ -6,10 +6,13 @@ import org.springframework.beans.factory.ObjectProvider;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentReleaseEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity;
+import com.ai.fabric.platform.backend.deployment.entity.DeploymentVerificationRunEntity;
+import com.ai.fabric.platform.backend.deployment.repository.DeploymentVerificationRunRepository;
 import com.ai.fabric.platform.backend.deployment.service.DeploymentTargetContextService;
 import com.ai.fabric.platform.backend.security.PlatformPrincipal;
 import com.ai.fabric.platform.backend.security.PlatformRole;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -31,8 +34,9 @@ class ProviderSpendingPolicyControllerTest {
     private final ProviderUsageRuntimeArtifactGate artifacts = mock(ProviderUsageRuntimeArtifactGate.class);
     private final ObjectMapper mapper = new ObjectMapper();
     private final ObjectProvider<ManagedAssistantRuntime> assistants = mock(ObjectProvider.class);
+    private final DeploymentVerificationRunRepository verifications = mock(DeploymentVerificationRunRepository.class);
     private final ProviderSpendingPolicyController controller = new ProviderSpendingPolicyController(
-        targets, allowances, authority, artifacts, runtime, mapper, assistants);
+        targets, allowances, authority, artifacts, runtime, mapper, assistants, verifications);
     private final UUID store = UUID.randomUUID();
     private final Change command = new Change(UUID.randomUUID(),"release",store,"approval","fp",0L,Mode.TRACK_ONLY,true);
     private final Totals totals = new Totals(0,0,0,0,0,0,0);
@@ -99,6 +103,54 @@ class ProviderSpendingPolicyControllerTest {
         verifyNoInteractions(runtime,authority);
         assertThat(controller.update("author","target",body)).isEqualTo(changed);
         verifyNoInteractions(targets,allowances);
+    }
+
+    @Test void expiredWorkerCanRepairOnlyTheActiveVersionAfterIdentityAndConfigChecks() throws Exception {
+        var context = targets.resolveCurrent("brain","target",true);
+        context.deployment().setActiveVersionId("version");
+        var release = context.release();
+        release.setDeploymentId("brain");
+        release.setDeploymentVersionId("version");
+        release.setProvisioningStatus("ACTIVE");
+        release.setStatus("APPLIED_VERIFICATION_FAILED");
+        release.setVerificationStatus("FAILED");
+        release.setVerificationRunId("check");
+        var run = new DeploymentVerificationRunEntity();
+        run.setStatus("FAILED");
+        run.setReleaseId("release");
+        run.setDeploymentId("brain");
+        run.setDeploymentVersionId("version");
+        run.setCompletedAt(Instant.now());
+        var checks = mapper.createArrayNode();
+        for (String key : List.of("release_candidate_matches_version", "runtime_admin_overview_http_probe",
+            "runtime_auth_configuration_matches_expected", "runtime_config_matches_expected",
+            "runtime_actions_match_expected", "connector_authz_configuration_matches_expected"))
+            checks.addObject().put("name",key).put("status","PASSED");
+        checks.addObject().put("name","runtime_health_http_probe").put("status","FAILED");
+        checks.addObject().put("name","runtime_workflow_assistance_matches_expected").put("status","FAILED");
+        run.setChecksJson(checks.toString());
+        when(verifications.findById("check")).thenReturn(Optional.of(run));
+        var allocation = allowances.findForDeployment("brain","target").orElseThrow();
+        when(allocation.effectiveExpiresAt()).thenReturn(Instant.now().plusSeconds(120));
+        var body = mapper.writeValueAsString(command);
+        org.assertj.core.api.ThrowableAssert.ThrowingCallable update = () -> controller.update("brain","target",body);
+        assertThatThrownBy(update).isInstanceOf(ProviderUsageAllowanceFailure.class);
+        when(allocation.effectiveExpiresAt()).thenReturn(Instant.EPOCH);
+        run.setReleaseId("different");
+        assertThatThrownBy(update).isInstanceOf(ProviderUsageAllowanceFailure.class);
+        run.setReleaseId("release");
+        for (String invalid : List.of("{}", checks.toString().replace("runtime_auth_configuration_matches_expected","other"),
+            checks.toString().replace("PASSED","FAILED"), checks.toString().replace("runtime_health_http_probe","different"),
+            checks.toString().replace("runtime_admin_overview_http_probe","runtime_config_matches_expected"))) {
+            run.setChecksJson(invalid);
+            assertThatThrownBy(update).isInstanceOf(ProviderUsageAllowanceFailure.class);
+        }
+        verifyNoInteractions(authority,runtime);
+        run.setChecksJson(checks.toString());
+        var result = new Status("release",store,"approval","fp",1,Mode.TRACK_ONLY,command.changeId(),totals);
+        when(runtime.spendingPolicy(eq(BASE),any(),eq(command))).thenReturn(result);
+        assertThat(controller.update("brain","target",body)).isEqualTo(result);
+        assertThat(release.getStatus()).isEqualTo("APPLIED_VERIFICATION_FAILED");
     }
 
     @Test void unsupportedRuntimeCannotReceivePolicyCredentials() throws Exception {

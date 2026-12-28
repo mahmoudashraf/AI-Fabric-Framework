@@ -192,7 +192,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
     private boolean budgetReady() {
         var account = budgets.getObject();
         var state = account.readiness();
-        return state.ready() && ("ACTIVE".equals(state.code()) || "TRACK_ONLY".equals(state.code()));
+        return state.operational() && !"DISABLED".equals(state.code());
     }
 
     void requireOwner(RuntimeResolvedIdentity identity) {

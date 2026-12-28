@@ -113,6 +113,12 @@ class WorkerJourneyTest {
 
     @Test void trackingDoesNotReplaceWorkerAuthorizationAndDisabledIsNotReady() {
         withStartedWorker(() -> {
+            when(budget.readiness()).thenReturn(new RuntimeBudgetBindingService.Readiness(false, "EXPIRED"));
+            assertThat(runtime.ready(bundle)).isTrue();
+            when(budget.readiness()).thenReturn(new RuntimeBudgetBindingService.Readiness(false, "STOPPED"));
+            assertThat(runtime.ready(bundle)).isFalse();
+            when(budget.readiness()).thenReturn(new RuntimeBudgetBindingService.Readiness(false, "STORAGE_UNAVAILABLE"));
+            assertThat(runtime.ready(bundle)).isFalse();
             when(budget.readiness()).thenReturn(new RuntimeBudgetBindingService.Readiness(true, "TRACK_ONLY"));
             assertThat(runtime.ready(bundle)).isTrue();
             var wrong = RuntimeResolvedIdentity.builder().authContext(owner.getAuthContext().toBuilder().subjectId("other").build()).build();

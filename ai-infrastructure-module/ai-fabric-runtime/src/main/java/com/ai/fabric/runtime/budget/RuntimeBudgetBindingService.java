@@ -44,7 +44,10 @@ public final class RuntimeBudgetBindingService {
         }
     }
     public record StoreSnapshot(StoreReceipt binding, Snapshot accounting) { }
-    public record Readiness(boolean ready, String code) { }
+    public record Readiness(boolean ready, String code) {
+        // Expiry prevents a funded admission, not installation or administrative recovery.
+        public boolean operational() { return ready || "EXPIRED".equals(code); }
+    }
 
     private final RuntimeBudgetConfiguration configuration;
     private final ProviderBudgetLedger ledger;
