@@ -10,6 +10,10 @@ public interface OpenAiBudgetScopeResolver {
 
     default Binding requireBinding(String credentialIdentity, String model) { return requireBinding(credentialIdentity); }
 
+    default Binding requireExerciseBinding(String identity, String model, ProviderBudgetLedger.Exercise exercise) {
+        throw new OpenAiBudgetException(OpenAiBudgetException.Code.INVOCATION_CONTEXT_REQUIRED);
+    }
+
     record Binding(String approvalId, ProviderBudgetLedger.Scope scope, String additionalRateCardReference, String pricingAmendmentId) {
         public Binding(String approvalId, ProviderBudgetLedger.Scope scope) { this(approvalId, scope, null, null); }
         public Binding {

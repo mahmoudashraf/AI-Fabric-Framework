@@ -32,4 +32,15 @@ public final class RuntimeOpenAiBudgetScopeResolver implements OpenAiBudgetScope
             new OpenAiBudgetException(OpenAiBudgetException.Code.RATE_CARD_MISMATCH));
         return new Binding(original.approvalId(), original.scope(), amendment.additionalRateCardReference(), amendment.amendmentId());
     }
+
+    @Override public Binding requireExerciseBinding(String identity, String model,
+        com.ai.fabric.budget.ProviderBudgetLedger.Exercise exercise) {
+        var approval = budgets.requireExercise(exercise, null);
+        if (!approval.scope().credentialIdentity().equals(identity))
+            throw new OpenAiBudgetException(OpenAiBudgetException.Code.CREDENTIAL_SCOPE_MISMATCH);
+        if (!ReviewedOpenAiRateCard.isReviewedReference(approval.scope().rateCardReference())
+            || !ReviewedOpenAiRateCard.isGpt54Mini(model))
+            throw new OpenAiBudgetException(OpenAiBudgetException.Code.RATE_CARD_MISMATCH);
+        return new Binding(approval.id(), approval.scope());
+    }
 }

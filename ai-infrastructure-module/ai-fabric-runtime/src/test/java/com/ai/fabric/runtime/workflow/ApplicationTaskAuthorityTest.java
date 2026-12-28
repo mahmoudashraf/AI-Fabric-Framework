@@ -1,6 +1,7 @@
 package com.ai.fabric.runtime.workflow;
 
 import com.ai.fabric.runtime.auth.*;
+import com.ai.fabric.runtime.budget.RuntimeBudgetTurnScopes;
 import com.ai.fabric.runtime.web.dto.ChatQueryRequest;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.time.Instant;
@@ -10,8 +11,47 @@ import org.junit.jupiter.api.Test;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.web.server.ResponseStatusException;
 import static org.assertj.core.api.Assertions.*;
+import static org.mockito.Mockito.*;
 
 class ApplicationTaskAuthorityTest {
+    @Test void onlyTheOriginalSignedExternalTurnIsEligibleForAnExercise() {
+        var bundle = mock(WorkflowAssistanceBundle.class);
+        when(bundle.assignmentChat()).thenReturn(true);
+        when(bundle.backendWork()).thenReturn(true);
+        when(bundle.externalIds()).thenReturn(java.util.Set.of("review"));
+        when(bundle.content()).thenReturn(WorkflowAssistanceBundleTest.MAPPER.createObjectNode());
+        var profile = mock(WorkflowAssistanceBundle.Profile.class);
+        when(profile.id()).thenReturn("manager");
+        when(profile.requiredScopes()).thenReturn(java.util.Set.of("workflow:execute"));
+        when(bundle.select("CONVERSATION", null)).thenReturn(profile);
+        var now = Instant.parse("2026-01-01T12:00:00Z");
+        var platform = mock(AuthoringPlatformClient.class);
+        when(platform.releaseId()).thenReturn("rel-test");
+        var host = new RuntimeDurableGoalHost(bundle, platform, null, null, null, null, null, null, null,
+            null, null, null, null, WorkflowAssistanceBundleTest.MAPPER, java.time.Clock.fixed(now, java.time.ZoneOffset.UTC));
+        var turns = mock(RuntimeBudgetTurnScopes.class);
+        var grant = new ChatQueryRequest.SpecialistApproval("review", "grant", "snapshot", "Inspect");
+        var owner = RuntimeAuthContext.builder().subjectId("owner").subjectType(RuntimeAuthSubjectType.END_USER)
+            .authMode(RuntimeAuthMode.PRIVATE_RUNTIME_BACKEND_MEDIATED).callerType(RuntimeAuthCallerType.TRUSTED_BACKEND)
+            .tenantId("tenant").deploymentId("brain").customerId("customer").issuer("backend")
+            .audiences(List.of("brain")).sessionId("chat").expiresAt(now.plusSeconds(60)).build();
+        var scope = ApplicationTaskAuthority.approvalScope(owner, "rel-test", "chat", "key", "Review", grant);
+        var caller = owner.toBuilder().grantedScopes(List.of("chat:query","chat:messages","workflow:execute",scope)).build();
+        var identity = RuntimeResolvedIdentity.builder().authContext(caller).build();
+        var request = new ChatQueryRequest();
+        request.setConversationId("chat");
+        request.setQuery("Review");
+        request.setApplicationTask("CONVERSATION");
+        request.setSpecialistApprovals(List.of(grant));
+        request.setConfigurationWork(ApplicationTaskAuthority.prepare(bundle, "rel-test", caller, request, "key", now));
+        host.openAssignmentTurn(turns, request, identity, null);
+        verify(turns).openAssignment(identity, null, "review", scope);
+        request.setQuery("Changed");
+        assertThatThrownBy(() -> host.openAssignmentTurn(turns, request, identity, null))
+            .isInstanceOf(ResponseStatusException.class);
+        verifyNoMoreInteractions(turns);
+    }
+
     @Test void internalOnlyIsExplicitSignedAndCannotAuthorizeAnExternalAssignment() {
         var bundle = org.mockito.Mockito.mock(WorkflowAssistanceBundle.class);
         org.mockito.Mockito.when(bundle.externalIds()).thenReturn(java.util.Set.of("review"));

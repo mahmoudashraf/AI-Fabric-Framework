@@ -52,7 +52,8 @@ class RuntimeProviderBudgetPostgresMigrationTest {
         var before = ledger.read(approval.id(), scope);
         var bindingBefore = service.readStore().binding();
         flyway.migrate();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("32");
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("33");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_budget_exercise", Long.class)).isZero();
         assertThat(ledger.read(approval.id(), scope)).isEqualTo(before);
         assertThat(service.readStore().binding()).isEqualTo(bindingBefore);
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_budget_validity_extension", Long.class)).isZero();
@@ -107,8 +108,10 @@ class RuntimeProviderBudgetPostgresMigrationTest {
         var before = tables.stream().map(table -> jdbc.queryForList("SELECT * FROM " + table)).toList();
         var upgraded = Flyway.configure().dataSource(source).schemas(schema).defaultSchema(schema).locations("classpath:db/runtime-migration").load();
         upgraded.migrate(); upgraded.validate();
-        assertThat(upgraded.info().current().getVersion().getVersion()).isEqualTo("32");
-        // Compare every original column; migration adds only immutable original-limit copies and an empty receipt table.
+        assertThat(upgraded.info().current().getVersion().getVersion()).isEqualTo("33");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_budget_exercise", Long.class)).isZero();
+        // Historical attempts must not be attributed to a new exercise.
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM provider_budget_attempt WHERE exercise_ingress_id IS NOT NULL", Long.class)).isZero();
         for (int i = 0; i < tables.size(); i++) {
             var after = jdbc.queryForList("SELECT * FROM " + tables.get(i));
             for (int j = 0; j < after.size(); j++) assertThat(after.get(j)).containsAllEntriesOf(before.get(i).get(j));

@@ -176,6 +176,10 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
     }
 
     @Override public boolean ready(WorkflowAssistanceBundle published) {
+        return ready(published, false);
+    }
+
+    private boolean ready(WorkflowAssistanceBundle published, boolean direct) {
         if (profile == null) return !members.isEmpty() && members.values().stream().allMatch(m -> m.ready(published));
         if (binding == null || !bundle.contentHash().equals(published.contentHash()) || tenant.isBlank()
             || deployment.isBlank() || customer.isBlank() || release.isBlank() || !repository.supportsExternalGoals()
@@ -185,8 +189,15 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
             var registry = actions.getObject();
             return profile.allowedActions().size() == 5
                 && profile.allowedActions().stream().allMatch(a -> registry.findMetadata(a).isPresent())
-                && budgets.getObject().requireActive() != null;
+                && budgetReady(direct);
         } catch (RuntimeException unavailable) { return false; }
+    }
+
+    private boolean budgetReady(boolean direct) {
+        var account = budgets.getObject();
+        if (direct) return account.requireActive() != null;
+        var state = account.readiness();
+        return state.ready() && ("ACTIVE".equals(state.code()) || "TRACK_ONLY".equals(state.code()));
     }
 
     void requireOwner(RuntimeResolvedIdentity identity) {
@@ -230,7 +241,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
     ObjectNode start(RuntimeResolvedIdentity caller, String key, ObjectNode input) {
         if (profile == null) return member(id(input, "specialistId")).start(caller, key, input);
         requireOwner(caller);
-        if (!ready(bundle)) throw new ResponseStatusException(SERVICE_UNAVAILABLE, "WORKER_NOT_READY");
+        if (!ready(bundle, true)) throw new ResponseStatusException(SERVICE_UNAVAILABLE, "WORKER_NOT_READY");
         check(key.matches("[A-Za-z0-9_.:-]{1,128}") && input.size() == 4
             && id(input, "specialistId").equals(profile.id()));
         var auth = caller.getAuthContext();

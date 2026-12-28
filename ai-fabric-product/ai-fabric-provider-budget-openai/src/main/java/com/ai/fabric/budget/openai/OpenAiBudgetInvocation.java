@@ -1,13 +1,14 @@
 package com.ai.fabric.budget.openai;
 
 import com.ai.fabric.budget.BudgetException;
+import com.ai.fabric.budget.ProviderBudgetLedger.Exercise;
 
 import java.util.Objects;
 import java.util.UUID;
 
 /** A task receipt narrows spending under the server-resolved approval. It cannot select an approval or credential. */
 public record OpenAiBudgetInvocation(UUID operationId, DenialObserver observer, CompletionObserver completionObserver,
-                                     UUID taskIngressId) {
+                                     UUID taskIngressId, Exercise exercise) {
     public static final OpenAiBudgetInvocation NONE = new OpenAiBudgetInvocation(null, failure -> { });
 
     public OpenAiBudgetInvocation(UUID operationId, DenialObserver observer) {
@@ -18,9 +19,14 @@ public record OpenAiBudgetInvocation(UUID operationId, DenialObserver observer, 
         this(operationId, observer, completionObserver, null);
     }
 
+    public OpenAiBudgetInvocation(UUID operationId, DenialObserver observer, CompletionObserver completionObserver, UUID taskIngressId) {
+        this(operationId, observer, completionObserver, taskIngressId, null);
+    }
+
     public OpenAiBudgetInvocation {
         Objects.requireNonNull(observer);
         Objects.requireNonNull(completionObserver);
+        if (taskIngressId != null && exercise != null) throw new IllegalArgumentException("Conflicting provider accounting scopes");
     }
 
     public enum Operation { CHAT_COMPLETION, EMBEDDING, UNSUPPORTED }

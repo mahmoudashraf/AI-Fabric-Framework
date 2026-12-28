@@ -53,8 +53,10 @@ public class RuntimeProviderBudgetSpringConfiguration {
     @Bean
     @Primary
     RuntimeBudgetBindingService runtimeBudgetBindingService(RuntimeBudgetConfiguration configuration,
-        ProviderBudgetLedger ledger, RuntimeBudgetStorage storage, @Qualifier("runtimeProviderBudgetClock") Clock clock) {
-        return new RuntimeBudgetBindingService(configuration, ledger, storage.independentDataSource(), clock);
+        ProviderBudgetLedger ledger, RuntimeBudgetStorage storage, @Qualifier("runtimeProviderBudgetClock") Clock clock,
+        @Value("${PLATFORM_DEPLOYMENT_RELEASE_ID:}") String release) {
+        return new RuntimeBudgetBindingService(configuration, ledger, storage.independentDataSource(), clock,
+            RuntimeBudgetBindingService.Account.GENERATION, release);
     }
 
     @Bean

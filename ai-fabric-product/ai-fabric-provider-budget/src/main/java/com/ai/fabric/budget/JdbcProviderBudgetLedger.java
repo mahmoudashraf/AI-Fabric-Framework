@@ -111,6 +111,44 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
         return reserve(approvalId, scope, taskIngressId, attemptId, upperBound);
     }
 
+    @Override public ReservationReceipt reserveExerciseAttempt(String approvalId, Scope scope, Exercise exercise,
+                                                               UUID attemptId, Usage upperBound) {
+        check(approvalId, scope, attemptId);
+        if (exercise == null || upperBound == null) throw new BudgetException(INVALID_REQUEST);
+        return transaction(connection -> {
+            Snapshot snapshot = require(connection, approvalId, scope);
+            if (snapshot.stopped()) throw new BudgetException(STOPPED);
+            // This grant has its own expiry. Serialize dispatch against revocation, even on SDK worker threads.
+            try (var query = connection.prepareStatement("""
+                SELECT starts_second, authority_until, revoked_second FROM provider_budget_exercise
+                WHERE approval_id=? AND ingress_id=? AND release_id=? AND mode='TRACK_ONLY' FOR UPDATE
+                """)) {
+                bind(query, approvalId, exercise.ingressId().toString(), exercise.releaseId());
+                try (var row = query.executeQuery()) {
+                    if (!row.next()) throw new BudgetException(SCOPE_MISMATCH);
+                    if (row.getObject(3) != null) throw new BudgetException(STOPPED);
+                    long now = clock.instant().getEpochSecond();
+                    if (now < row.getLong(1) || now >= row.getLong(2)) throw new BudgetException(EXPIRED);
+                }
+            }
+            Attempt previous = attempt(connection, approvalId, attemptId, false);
+            if (previous != null) {
+                if (!upperBound.equals(previous.upperBound()) ||
+                    !exercise.ingressId().equals(ingressOf(connection, approvalId, attemptId).exercise()))
+                    throw new BudgetException(ATTEMPT_CONFLICT);
+                return new ReservationReceipt(previous, false);
+            }
+            // Record the transport bound, not a debit. The ordinary and task balances never include these rows.
+            execute(connection, """
+                INSERT INTO provider_budget_attempt
+                (approval_id,attempt_id,bound_input_tokens,bound_output_tokens,bound_cost_nano_usd,attempt_state,exercise_ingress_id)
+                VALUES (?,?,?,?,?,'RESERVED',?)
+                """, approvalId, attemptId.toString(), upperBound.inputTokens(), upperBound.outputTokens(),
+                upperBound.costNanoUsd(), exercise.ingressId().toString());
+            return new ReservationReceipt(attempt(connection, approvalId, attemptId, true), true);
+        });
+    }
+
     private ReservationReceipt reserve(String approvalId, Scope scope, UUID ingress, UUID attemptId, Usage upperBound) {
         check(approvalId, scope, attemptId);
         if (upperBound == null) throw new BudgetException(INVALID_REQUEST);
@@ -118,7 +156,9 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
             Snapshot snapshot = require(connection, approvalId, scope);
             Attempt previous = attempt(connection, approvalId, attemptId, false);
             if (previous != null) {
-                if (!previous.upperBound().equals(upperBound) || !Objects.equals(ingress, taskIngress(connection, approvalId, attemptId)))
+                var previousIngress = ingressOf(connection, approvalId, attemptId);
+                if (!previous.upperBound().equals(upperBound) || previousIngress.exercise() != null
+                    || !Objects.equals(ingress, previousIngress.task()))
                     throw new BudgetException(ATTEMPT_CONFLICT);
                 return Decision.value(new ReservationReceipt(previous, false));
             }
@@ -185,20 +225,23 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
                     """, approvalId, attemptId.toString());
                 return integrityDenied(connection, approvalId, "SETTLEMENT_BOUND_EXCEEDED", SETTLEMENT_CONFLICT);
             }
-            Usage next = new Usage(replace(snapshot.accountedUsage().inputTokens(), previous.upperBound().inputTokens(), settledUsage.inputTokens()),
-                replace(snapshot.accountedUsage().outputTokens(), previous.upperBound().outputTokens(), settledUsage.outputTokens()),
-                replace(snapshot.accountedUsage().costNanoUsd(), previous.upperBound().costNanoUsd(), settledUsage.costNanoUsd()));
-            if (taskIngress(connection, approvalId, attemptId) != null)
-                adjustTaskUsage(connection, approvalId, settledUsage.totalTokens() - previous.upperBound().totalTokens(),
-                    settledUsage.costNanoUsd() - previous.upperBound().costNanoUsd());
+            var ingress = ingressOf(connection, approvalId, attemptId);
+            if (ingress.exercise() == null) {
+                Usage next = new Usage(replace(snapshot.accountedUsage().inputTokens(), previous.upperBound().inputTokens(), settledUsage.inputTokens()),
+                    replace(snapshot.accountedUsage().outputTokens(), previous.upperBound().outputTokens(), settledUsage.outputTokens()),
+                    replace(snapshot.accountedUsage().costNanoUsd(), previous.upperBound().costNanoUsd(), settledUsage.costNanoUsd()));
+                if (ingress.task() != null)
+                    adjustTaskUsage(connection, approvalId, settledUsage.totalTokens() - previous.upperBound().totalTokens(),
+                        settledUsage.costNanoUsd() - previous.upperBound().costNanoUsd());
+                execute(connection, """
+                    UPDATE provider_budget_approval SET accounted_input_tokens = ?, accounted_output_tokens = ?,
+                        accounted_cost_nano_usd = ? WHERE approval_id = ?
+                    """, next.inputTokens(), next.outputTokens(), next.costNanoUsd(), approvalId);
+            }
             execute(connection, """
                 UPDATE provider_budget_attempt SET attempt_state = 'SETTLED', actual_input_tokens = ?, actual_output_tokens = ?,
                     actual_cost_nano_usd = ?, evidence_reference = ? WHERE approval_id = ? AND attempt_id = ?
                 """, settledUsage.inputTokens(), settledUsage.outputTokens(), settledUsage.costNanoUsd(), evidenceReference, approvalId, attemptId.toString());
-            execute(connection, """
-                UPDATE provider_budget_approval SET accounted_input_tokens = ?, accounted_output_tokens = ?,
-                    accounted_cost_nano_usd = ? WHERE approval_id = ?
-                """, next.inputTokens(), next.outputTokens(), next.costNanoUsd(), approvalId);
             return Decision.value(attempt(connection, approvalId, attemptId, true));
         }));
     }
@@ -457,13 +500,15 @@ public final class JdbcProviderBudgetLedger implements ProviderBudgetLedger {
         }
     }
 
-    private static UUID taskIngress(Connection connection, String id, UUID attempt) throws SQLException {
-        try (var query = connection.prepareStatement("SELECT task_ingress_id FROM provider_budget_attempt WHERE approval_id = ? AND attempt_id = ?")) {
+    private record Ingress(UUID task, UUID exercise) {}
+
+    private static Ingress ingressOf(Connection connection, String id, UUID attempt) throws SQLException {
+        try (var query = connection.prepareStatement("SELECT task_ingress_id, exercise_ingress_id FROM provider_budget_attempt WHERE approval_id = ? AND attempt_id = ?")) {
             bind(query, id, attempt.toString());
             try (var rows = query.executeQuery()) {
                 if (!rows.next()) throw new BudgetException(STORAGE_UNAVAILABLE);
-                String ingress = rows.getString(1);
-                return ingress == null ? null : UUID.fromString(ingress);
+                return new Ingress(rows.getString(1) == null ? null : UUID.fromString(rows.getString(1)),
+                    rows.getString(2) == null ? null : UUID.fromString(rows.getString(2)));
             }
         }
     }

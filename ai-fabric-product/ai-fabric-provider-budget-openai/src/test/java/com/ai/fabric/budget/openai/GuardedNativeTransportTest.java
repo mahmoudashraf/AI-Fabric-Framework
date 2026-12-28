@@ -1201,6 +1201,61 @@ class GuardedNativeTransportTest {
         assertEquals(1, sends.get());
     }
 
+    @Test void trackedChatStillRequiresAnIssuedReceiptAndSettlesTheUncappedWireWithoutDebitingEitherPool() throws Exception {
+        miniScope();
+        var approval = new Approval("approval", scope, new Limits(0, 0, 0), Instant.now().plusSeconds(120));
+        ledger.approve(approval);
+        ledger.topUp(approval, new TopUpCommand(TASK_ONLY_TOP_UP, "dedicated", "approval", UUID.randomUUID(),
+            "a".repeat(64), approval.limits(), new Limits(1, 100, 500), "staff", "test", "owner", "task"));
+        var before = ledger.read("approval", scope);
+        var pool = ledger.readTaskPool("approval", scope);
+        var exercise = new Exercise(UUID.randomUUID(), "rel-fixture");
+        var invocation = new OpenAiBudgetInvocation(UUID.randomUUID(), f -> {}, c -> {}, null, exercise);
+        var resolver = new OpenAiBudgetScopeResolver() {
+            public Binding requireBinding(String id) { return new Binding("approval", scope); }
+            public Binding requireExerciseBinding(String id, String model, Exercise ref) {
+                assertEquals(exercise, ref);
+                return requireBinding(id);
+            }
+        };
+        var client = new OkHttpClient.Builder().retryOnConnectionFailure(false).followRedirects(false)
+            .addNetworkInterceptor(new OpenAiExchangeGuard(ledger, resolver, HttpUrl.get(endpoint))).build();
+        closeables.add(() -> { client.dispatcher().executorService().shutdown(); client.connectionPool().evictAll(); });
+        var request = new okhttp3.Request.Builder().url(endpoint + "/chat/completions").header("Authorization", "Bearer " + KEY)
+            .tag(OpenAiBudgetInvocation.class, invocation).post(okhttp3.RequestBody.create("""
+                {"model":"gpt-5.4-mini","messages":[{"role":"user","content":"test"}],
+                 "reasoning_effort":"none","max_completion_tokens":1,"service_tier":"default"}
+                """, okhttp3.MediaType.get("application/json"))).build();
+        assertThrows(OpenAiBudgetTransportException.class, () -> client.newCall(request).execute());
+        assertEquals(0, sends.get());
+        try (var db = source.getConnection(); var stmt = db.prepareStatement("""
+            INSERT INTO provider_budget_exercise VALUES ('ex','TRACK_ONLY','approval','store','fp','tenant','rel-fixture',
+                 'owner','review','operator','evidence',?,?,null,?,'assignment','session',?)
+            """)) {
+            long now = Instant.now().getEpochSecond();
+            stmt.setLong(1, now); stmt.setLong(2, now+600); stmt.setString(3, exercise.ingressId().toString());
+            stmt.setLong(4, now+550); stmt.executeUpdate();
+        }
+        replies.add(new Reply(200, CHAT.replace("gpt-4o-mini-2024-07-18", GPT_54_MINI_SNAPSHOT), null, null));
+        try (var response = client.newCall(request).execute()) { assertTrue(response.isSuccessful()); }
+        var wire = new com.fasterxml.jackson.databind.ObjectMapper().readTree(requests.element());
+        assertFalse(wire.has("max_completion_tokens")); assertFalse(wire.has("max_tokens"));
+        assertEquals("test", wire.at("/messages/0/content").asText());
+        assertEquals(before, ledger.read("approval", scope));
+        assertEquals(pool, ledger.readTaskPool("approval", scope));
+        try (var db = source.getConnection(); var stmt = db.createStatement(); var rs = stmt.executeQuery("""
+            SELECT exercise_ingress_id,actual_input_tokens,actual_output_tokens,actual_cost_nano_usd
+            FROM provider_budget_attempt WHERE attempt_state='SETTLED'
+            """)) {
+            assertTrue(rs.next()); assertEquals(exercise.ingressId().toString(), rs.getString(1));
+            assertEquals(12, rs.getLong(2)); assertEquals(3, rs.getLong(3));
+            assertEquals(chat(GPT_54_MINI_MODEL,12,3).costNanoUsd(), rs.getLong(4)); assertFalse(rs.next());
+        }
+        assertThrows(OpenAiBudgetTransportException.class, () -> client.newCall(
+            request.newBuilder().tag(OpenAiBudgetInvocation.class, null).build()).execute());
+        assertEquals(1, sends.get());
+    }
+
     private void approve(long tokens) {
         ledger.approve(new Approval("approval", scope, new Limits(50, tokens, 2_000_000_000L), Instant.now().plusSeconds(120)));
     }

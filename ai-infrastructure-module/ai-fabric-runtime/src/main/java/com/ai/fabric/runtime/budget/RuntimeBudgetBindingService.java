@@ -51,6 +51,7 @@ public final class RuntimeBudgetBindingService {
     private final DataSource dataSource;
     private final Clock clock;
     private final Account account;
+    private final RuntimeBudgetExercise exercises;
 
     public RuntimeBudgetBindingService(RuntimeBudgetConfiguration configuration, ProviderBudgetLedger ledger,
                                       DataSource dataSource, Clock clock) {
@@ -59,11 +60,18 @@ public final class RuntimeBudgetBindingService {
 
     public RuntimeBudgetBindingService(RuntimeBudgetConfiguration configuration, ProviderBudgetLedger ledger,
                                       DataSource dataSource, Clock clock, Account account) {
+        this(configuration, ledger, dataSource, clock, account, null);
+    }
+
+    RuntimeBudgetBindingService(RuntimeBudgetConfiguration configuration, ProviderBudgetLedger ledger,
+                                DataSource dataSource, Clock clock, Account account, String release) {
         this.configuration = Objects.requireNonNull(configuration);
         this.ledger = configuration.enabled() ? Objects.requireNonNull(ledger) : ledger;
         this.dataSource = configuration.enabled() ? Objects.requireNonNull(dataSource) : dataSource;
         this.clock = Objects.requireNonNull(clock);
         this.account = Objects.requireNonNull(account);
+        exercises = account == Account.GENERATION && configuration.enabled() && release != null && !release.isBlank()
+            ? new RuntimeBudgetExercise(dataSource, clock, release, configuration.tenantId()) : null;
     }
 
     /** Accounting readiness only; host must also prove provider/path coverage. No probes or writes. */
@@ -71,7 +79,13 @@ public final class RuntimeBudgetBindingService {
         if (!configuration.enabled()) return new Readiness(true, "DISABLED");
         try { requireActive(); return new Readiness(true, "ACTIVE"); }
         catch (RuntimeBudgetBindingException denied) { return new Readiness(false, denied.code().name()); }
-        catch (BudgetException denied) { return new Readiness(false, denied.code().name()); }
+        catch (BudgetException denied) {
+            if (denied.code() == EXPIRED && exercises != null) {
+                var store = readStore();
+                if (usable(store) && exercises.available(store.binding())) return new Readiness(true, "TRACK_ONLY");
+            }
+            return new Readiness(false, denied.code().name());
+        }
     }
 
     /** Trusted private CP call only. CP must durably save this store receipt BEFORE activating it. */
@@ -150,6 +164,28 @@ public final class RuntimeBudgetBindingService {
     }
 
     public Approval approval() { return requireActive().approval(); }
+
+    private static boolean usable(StoreSnapshot store) {
+        return store.binding().state() == State.ACTIVE && store.accounting() != null && !store.accounting().stopped();
+    }
+
+    ChatReceipt recordAssignment(RuntimeResolvedIdentity identity, String specialist, String assignment) {
+        if (exercises != null) {
+            var auth = requireVerifiedDeployment(identity);
+            var store = readStore();
+            if (!usable(store)) throw failure(NOT_ACTIVE);
+            ChatReceipt receipt = exercises.claim(store.binding(), auth, specialist, assignment);
+            if (receipt != null) return receipt;
+        }
+        return recordVerifiedChatIngress(identity);
+    }
+
+    Approval requireExercise(ProviderBudgetLedger.Exercise exercise, RuntimeAuthContext auth) {
+        var store = readStore();
+        if (exercises == null || !usable(store)) throw failure(NOT_ACTIVE);
+        exercises.require(store.binding(), exercise, auth);
+        return store.accounting().approval();
+    }
     public ProviderBudgetLedger.Scope scope() { requireEnabled(); return configuration.scope(); }
 
     public java.time.Instant effectiveExpiresAt() {

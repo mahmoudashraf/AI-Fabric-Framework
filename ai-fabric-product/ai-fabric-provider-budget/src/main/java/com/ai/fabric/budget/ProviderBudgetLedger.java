@@ -35,6 +35,19 @@ public interface ProviderBudgetLedger {
     /** Only newlyReserved=true may correspond to a new send. A replay never authorizes retransmission. */
     ReservationReceipt reserveAttempt(String approvalId, Scope scope, UUID attemptId, Usage upperBound);
 
+    /** Server-minted, single assignment. No client selects a budget mode or approval. */
+    record Exercise(UUID ingressId, String releaseId) {
+        public Exercise {
+            if (ingressId == null) throw invalid();
+            text(releaseId, 128);
+        }
+    }
+
+    default ReservationReceipt reserveExerciseAttempt(String approvalId, Scope scope, Exercise exercise,
+                                                       UUID attemptId, Usage upperBound) {
+        throw new BudgetException(BudgetException.Code.STORAGE_UNAVAILABLE);
+    }
+
     /** Token counts are measured; cost may be a conservative accounted upper bound, not an invoice. */
     Attempt settle(String approvalId, Scope scope, UUID attemptId, Usage settledUsage, String evidenceReference);
 
@@ -141,7 +154,14 @@ public interface ProviderBudgetLedger {
 
     record ReservationReceipt(Attempt attempt, boolean newlyReserved) { }
 
-    record ChatReceipt(UUID serverAttemptId, long ordinal, boolean newlyCounted) { }
+    record ChatReceipt(UUID serverAttemptId, long ordinal, boolean newlyCounted, Exercise exercise) {
+        public ChatReceipt(UUID serverAttemptId, long ordinal, boolean newlyCounted) {
+            this(serverAttemptId, ordinal, newlyCounted, null);
+        }
+        public ChatReceipt {
+            if (exercise != null && !exercise.ingressId().equals(serverAttemptId)) throw invalid();
+        }
+    }
 
     /** accountedUsage = settled usage + full holds for RESERVED/AMBIGUOUS attempts. */
     record Snapshot(Approval approval, long chatAttempts, long providerAttempts,

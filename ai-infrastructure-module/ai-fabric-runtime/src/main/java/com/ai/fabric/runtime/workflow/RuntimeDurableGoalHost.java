@@ -112,6 +112,22 @@ public final class RuntimeDurableGoalHost implements DurableGoalExecutionHost {
 
     public String workScope() { return bundle.workScope(); }
 
+    public RuntimeBudgetTurnScopes.Turn openAssignmentTurn(RuntimeBudgetTurnScopes turns, ChatQueryRequest request,
+            RuntimeResolvedIdentity identity, ai.fabric.intent.orchestration.control.OrchestrationTurnGuard guard) {
+        var grants = request.getSpecialistApprovals();
+        var work = request.getConfigurationWork();
+        var auth = identity.getAuthContext();
+        if (!bundle.assignmentChat() || grants == null || grants.size() != 1 || work == null || !work.goalMode()
+            || !"CONVERSATION".equals(request.getApplicationTask()) || !platform.releaseId().equals(work.releaseId())
+            || !request.getConversationId().equals(auth.getSessionId())) return turns.openChat(identity, guard);
+        ApplicationTaskAuthority.requireCaller(auth, clock.instant());
+        ApplicationTaskAuthority.verifyApprovals(bundle, platform.releaseId(), auth, request.getConversationId(),
+            work.turnId(), request.getQuery(), grants);
+        var grant = grants.getFirst();
+        return turns.openAssignment(identity, guard, grant.specialistId(), ApplicationTaskAuthority.approvalScope(
+            auth, platform.releaseId(), request.getConversationId(), work.turnId(), request.getQuery(), grant));
+    }
+
     public ConfigurationWork prepareApplication(ChatQueryRequest body, RuntimeResolvedIdentity identity, String key) {
         if (platform.enabled()) throw denied();
         var work = ApplicationTaskAuthority.prepare(bundle, platform.releaseId(), identity.getAuthContext(), body, key, clock.instant());

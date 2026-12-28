@@ -95,6 +95,18 @@ class WorkerJourneyTest {
         }
     }
 
+    @Test void scopedChatReadinessNeverAuthorizesADirectStart() {
+        withStartedWorker(() -> {
+            when(budget.requireActive()).thenReturn(null);
+            when(budget.readiness()).thenReturn(new RuntimeBudgetBindingService.Readiness(true, "TRACK_ONLY"));
+            assertThat(runtime.ready(bundle)).isTrue();
+            assertThatThrownBy(() -> runtime.start(owner, "another", input))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("WORKER_NOT_READY");
+            when(budget.readiness()).thenReturn(new RuntimeBudgetBindingService.Readiness(true, "DISABLED"));
+            assertThat(runtime.ready(bundle)).isFalse();
+        });
+    }
+
     @Test void duplicateStartMustRetainOriginalEvidenceAndCoverOriginalDeadline() {
         withStartedWorker(() -> {
             grant.putArray("evidenceScope").add("other");
@@ -189,6 +201,7 @@ class WorkerJourneyTest {
         var approval = new Approval("test",scope,limits,deadline);
         when(budget.scope()).thenReturn(scope);
         when(budget.requireActive()).thenReturn(new Snapshot(approval,0,0,new Usage(0,0,0),false,null,limits));
+        when(budget.readiness()).thenReturn(new RuntimeBudgetBindingService.Readiness(true, "ACTIVE"));
         when(budget.workerLimits(approval)).thenReturn(limits);
         when(budget.recordVerifiedWorkerIngress(owner)).thenReturn(new ChatReceipt(UUID.randomUUID(),1,true));
         when(records.supportsExternalGoals()).thenReturn(true);
