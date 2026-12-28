@@ -1942,6 +1942,15 @@ public class DeploymentService {
     }
 
     @Transactional
+    DeploymentReleaseSummary applyForcedFleetVersion(FleetCoordinator.Replacement permit,String artifact,String key) {
+        FleetInventory.actor();
+        var item=permit.item();
+        FleetReleaseTrust.require(!isRecoveryDestination(item.targetId()),"FLEET_RECOVERY_RESERVED");
+        return applyVersionInternal(item.deploymentId(),item.desiredVersion(),null,false,item.targetId(),
+            artifact,key,null,null,null,null,permit);
+    }
+
+    @Transactional
     DeploymentReleaseSummary restoreFleetVersion(FleetRollback.Predecessor original, String key) {
         FleetInventory.actor();
         return applyVersionInternal(original.deployment(), original.version(), null, false, original.target(),
@@ -1972,6 +1981,16 @@ public class DeploymentService {
                                                           DeploymentReleaseEntity recoverySource,
                                                           FleetRollback.Predecessor original, String fleetItem,
                                                           String indexRecheck) {
+        return applyVersionInternal(deploymentId,versionId,approvalId,skipAccessCheck,targetProfileId,
+            sourceArtifactId,operationKey,recoverySource,original,fleetItem,indexRecheck,null);
+    }
+
+    private DeploymentReleaseSummary applyVersionInternal(String deploymentId, String versionId, String approvalId,
+                                                          boolean skipAccessCheck, String targetProfileId,
+                                                          String sourceArtifactId, String operationKey,
+                                                          DeploymentReleaseEntity recoverySource,
+                                                          FleetRollback.Predecessor original, String fleetItem,
+                                                          String indexRecheck, FleetCoordinator.Replacement forced) {
         DeploymentEntity deployment = deploymentRepository.findByIdForUpdate(deploymentId)
             .orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "Deployment not found: " + deploymentId));
         if (!skipAccessCheck) {
@@ -2032,7 +2051,16 @@ public class DeploymentService {
         if (original != null) deploymentConfigCompiler.requireFleetPredecessor(version, original);
         else if (retained == null) deploymentConfigCompiler.requireRuntimeArtifactCompatible(version);
         else deploymentConfigCompiler.requireRetainedArtifactCompatible(version, retained);
-        requireExternalWorkerDrain(deployment, targetProfile.getId());
+        if (forced==null) requireExternalWorkerDrain(deployment, targetProfile.getId());
+        else {
+            // Recheck the stopped writer under the same deployment lock. No caller-provided bypass flag.
+            var previous=releaseRepository.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc(
+                deploymentId,targetProfile.getId()).stream().findFirst().orElseThrow();
+            FleetReleaseTrust.require(forced.item().sourceRelease().equals(previous.getId())
+                && forced.item().sourceVersion().equals(previous.getDeploymentVersionId())
+                && "APPLIED_VERIFIED".equals(previous.getStatus()) && "ACTIVE".equals(previous.getProvisioningStatus()),
+                "FLEET_RELEASE_DRIFT");
+        }
         JsonNode workerBehavior = readJson(version.getBehaviorConfigJson());
         if (com.ai.fabric.platform.backend.deployment.specialist.ExternalWorkerBinding.enabled(workerBehavior)) {
             deploymentConfigCompiler.requireWorkerPublication(deployment, workerBehavior, readJson(version.getActionsConfigJson()), targetProfile.getId());

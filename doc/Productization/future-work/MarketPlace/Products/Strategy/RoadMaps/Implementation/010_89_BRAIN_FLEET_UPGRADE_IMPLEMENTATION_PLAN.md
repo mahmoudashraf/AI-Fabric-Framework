@@ -111,6 +111,43 @@ No batch passes with an unknown, skipped mandatory check or unresolved item.
    security, reuse consent, downgrade a database or reset usage. If rollback
    is incompatible, isolate that target and escalate.
 
+### Normal or force upgrade (Platform 1.1.27)
+
+Both choices start with the same signed plan, approved canary and PREPARE
+observation. Normal upgrade requires DRAINED and an empty queue. The optional
+cooperative stop below belongs to the normal path. Force does **not** require
+Runtime support, an empty queue, an application drain vote, or settlement of
+old deliveries. It never marks an external operation successful.
+
+For a managed Coolify Runtime with a dedicated PostgreSQL database:
+
+1. Block ingress, verify the rollback image and database backup. On the
+   approved host run `infra/platform-database/tools/fleet-force-host.py prepare`
+   with --brain, --target, --release, --item, --runtime and --database (full
+   container IDs), --image (installed Docker ID), --application and --postgres
+   (owned provider UUIDs). This checks the actual database link before stop.
+2. In DRAINING, choose **Force upgrade**, enter the exact Brain ID and reason.
+   The admin POST to the item's /force endpoint binds operationKey, revision,
+   scopeHash, confirmDeploymentId, sourceRelease, runtimeArtifact and reason.
+   Fleet commits the authorization and exclusive claim before requesting the
+   provider stop. A lost reply is not permission to stop another writer.
+3. Fetch the current report. Only for the same active item in FORCE_STOP,
+   verify the provider stop and run the same host tool with phase abandon
+   and --authorization set to that item's FORCE_* event digest. It refuses
+   a live writer or changed database. The transaction closes admissions,
+   removes pending work from the dispatch queue, cancels unfinished specialist
+   executions and records counts and a fingerprint in that Brain's database.
+   Completed work, customer data, grants, billing and external receipts are not
+   reconciled or replayed. A lost transaction response requires readback of
+   loomai_fleet_abandonment, not another operation.
+4. Submit a fresh signed FORCED observation to Install replacement with the
+   stop receipt, authorization:<digest>, oldWriterStopped, admissionsClosed,
+   workAbandoned, noReplay, sameDatabase and the normal ownership, backup,
+   exclusivity and compatibility checks. This is not a pending=0 drain.
+   Recheck database identity, dependent clients and deployment health before
+   verification. If recovering the original writer instead, REOPENED also
+   requires the same authorization digest. Never restore abandoned work.
+
 ### Stop work for upgrade
 
 Normal drain remains the default. For an approved Fleet canary in DRAINING,

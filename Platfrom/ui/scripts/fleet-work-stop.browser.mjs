@@ -46,9 +46,14 @@ try {
         run.revision++
         item.reason = 'STOP_REQUESTED_1_EXPIRED_DELIVERIES_1'
       }
-      return route.fulfill({ json: { run, items: [item], manifest: { runtime: { index: 'image' } }, evidence: [] } })
+      if (path.endsWith('/force')) {
+        item.state = 'FORCE_STOP'
+        run.revision++
+      }
+      return route.fulfill({ json: { run, items: [item], manifest: { service: 'ai-fabric-runtime',
+        runtimeArtifact: 'dsa-candidate', runtime: { index: 'image' } }, evidence: [] } })
     })
-    await page.goto('http://fleet.test/')
+    await page.goto('https://fleet.test/')
     await page.addScriptTag({ content: app.outputFiles[0].text })
     await page.getByRole('combobox', { name: 'Campaign' }).click()
     await page.getByRole('option', { name: /running/ }).click()
@@ -71,7 +76,21 @@ try {
     assert.deepEqual(requests.map(r => r.path.split('/').at(-1)), ['preview','preview','confirm'])
     assert.deepEqual(requests.at(-1).body, { operationId: 'one-use', confirmDeploymentId: 'dep-fixture',
       reason: 'RECOVERY', review: { revision: 3, scopeHash: 'scope' } })
-    assert.equal(await page.getByRole('button', { name: 'Apply upgrade' }).isEnabled(), false)
+    assert.equal(await page.getByRole('button', { name: 'Normal upgrade' }).isEnabled(), false)
+    await page.getByRole('button', { name: 'Force upgrade' }).click()
+    const force = dialog.getByRole('button', { name: 'Force upgrade' })
+    await dialog.getByRole('combobox').click()
+    await page.getByRole('option', { name: 'Service recovery' }).click()
+    await input.fill('wrong')
+    assert.equal(await force.isEnabled(), false)
+    await input.fill(item.deploymentId)
+    assert.equal(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth + 1), true)
+    await force.click()
+    await page.getByText(/Force stop requested/).waitFor()
+    assert.equal(requests.at(-1).path, '/api/platform/brain-upgrades/runs/campaign/items/item/force')
+    assert.equal(requests.at(-1).body.runtimeArtifact, 'dsa-candidate')
+    assert.equal(await page.getByRole('button', { name: 'Install replacement' }).isEnabled(), false)
+    assert.equal(await page.getByRole('button', { name: 'Cancel plan' }).count(), 0)
     console.log('PASS Fleet stop preview, confirmation, no implicit apply:', width)
     await page.close()
   }

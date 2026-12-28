@@ -11,7 +11,7 @@ type Target = { deploymentId: string; name: string; customerId: string; targetId
 type Run = { id: string; revision: number; state: string; environment: string; scopeHash: string; updatedAt: string }
 type Item = { id: string; deploymentId: string; sourceRelease: string; sourceFramework: string; newRelease?: string; desiredVersion?: string
   rollbackRelease?: string; state: string; reason?: string; changedFields: string; mode: string; targetId: string }
-type Report = { run: Run; items: Item[]; manifest: { framework: string; service: string; runtime: { index: string } }
+type Report = { run: Run; items: Item[]; manifest: { framework: string; service: string; runtimeArtifact: string; runtime: { index: string } }
   evidence: { revision: number; phase: string; outcome: string; at: string; freeMiB?: number; requiredMiB?: number; outageSeconds?: number }[] }
 type Inventory = { targets: Target[]; runs: Run[]; signingConfigured: boolean }
 type Signed = { payload: string; signature: string }
@@ -22,7 +22,8 @@ const line = { direction: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 1 
 const control: Record<string,string> = { approve: 'Approve plan', start: 'Start canary', pause: 'Pause', cancel: 'Cancel plan',
   fail: 'Record failed check', release: 'Confirm original restored', reindex: 'Reindex approved documents',
   recheck: 'Recheck and restart upgrade',
-  resume: 'Resume', drain: 'Prepare drain', apply: 'Apply upgrade', verify: 'Check release', rollback: 'Restore previous release' }
+  resume: 'Resume', drain: 'Prepare drain', apply: 'Normal upgrade', force: 'Force upgrade',
+  verify: 'Check release', rollback: 'Restore previous release' }
 const itemActions = ['drain','apply','recheck','reindex','verify','rollback','release','fail']
 function reasonLabel(reason: string) {
   const stop = /^STOP_REQUESTED_(\d+)_EXPIRED_DELIVERIES_(\d+)$/.exec(reason)
@@ -151,6 +152,8 @@ export function BrainFleetPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [confirm, setConfirm] = useState('')
+  const [forceId, setForceId] = useState('')
+  const [forceReason, setForceReason] = useState('')
   const retry = useRef({ body: '', key: '' })
   const inventory = useQuery({ queryKey: ['fleet', session?.actorId], gcTime: 0, retry: false,
     queryFn: ({ signal }) => platformRequest<Inventory>(root + '/inventory', { signal }) })
@@ -164,6 +167,8 @@ export function BrainFleetPage() {
   const next = plan?.items.find(item => item.state !== 'VERIFIED')
   const running = run?.state === 'RUNNING'
   const pending = !!next?.newRelease
+  const forced = next?.state === 'FORCE_STOP'
+  const title = (op: string) => op === 'apply' && forced ? 'Install replacement' : control[op]
   const actions: string[] = []
   const placement = plan?.items[0]?.mode === 'SEPARATE_TO_EMBEDDED'
   if (placement && run?.state === 'AWAITING_HOST') actions.push('cancel')
@@ -171,8 +176,8 @@ export function BrainFleetPage() {
     if (run.state === 'PREFLIGHT') actions.push('approve')
     if (run.state === 'APPROVED') actions.push('start')
     if (running && next.state === 'PREFLIGHT') actions.push('drain')
-    if (running && next.state === 'DRAINING') actions.push('apply')
-    if (next.state === 'DRAINING') actions.push('release')
+    if (running && (next.state === 'DRAINING' || forced)) actions.push('apply')
+    if (next.state === 'DRAINING' || forced) actions.push('release')
     if (pending && ['VERIFYING','ROLLING_BACK'].includes(run.state) && next.reason?.startsWith('REINDEX_'))
       actions.push('reindex')
     if (pending && !next.rollbackRelease && (next.reason === 'INDEX_CHECK_REQUIRED' || next.reason === 'MOUNT_CHECK_REQUIRED')) {
@@ -182,7 +187,7 @@ export function BrainFleetPage() {
     if (next.state === 'FAILED' && pending && !next.rollbackRelease) actions.push('rollback')
     if (['RUNNING','VERIFYING','APPLYING','ROLLING_BACK'].includes(run.state)) actions.push('pause')
     if (run.state === 'PAUSED') actions.push('resume')
-    if (!pending && next.state !== 'DRAINING') actions.push('cancel')
+    if (!pending && !forced && next.state !== 'DRAINING') actions.push('cancel')
   }
   async function upload(file?: File) {
     setSigned(undefined)
@@ -197,13 +202,15 @@ export function BrainFleetPage() {
   async function send(op: string, target?: Target) {
     if (busy) return
     setBusy(true); setError(''); setConfirm('')
-    const perItem = itemActions.includes(op)
+    const perItem = itemActions.includes(op) || op === 'force'
     const path = target ? '/placements' : placement && op === 'cancel' ? '/placements/' + runId + '/cancel'
       : op === 'preview' ? '/plans' : op === 'approve' ? '/plans/' + runId + '/approve'
       : '/runs/' + runId + (perItem ? '/items/' + next?.id : '') + '/' + op
     const command = target ? { deploymentId: target.deploymentId, targetId: target.targetId, releaseId: target.releaseId }
       : op === 'preview'
       ? { release: signed?.data, targets: selected.map(({ deploymentId, targetId, releaseId }) => ({ deploymentId, targetId, releaseId })) }
+      : op === 'force' ? { revision: run?.revision, scopeHash: run?.scopeHash, reason: forceReason,
+          confirmDeploymentId: forceId, sourceRelease: next?.sourceRelease, runtimeArtifact: plan?.manifest.runtimeArtifact }
       : { revision: run?.revision, scopeHash: run?.scopeHash, observation: perItem ? signed?.data : undefined }
     const body = path + JSON.stringify(command)
     if (retry.current.body !== body) retry.current = { body, key: crypto.randomUUID() }
@@ -258,10 +265,15 @@ export function BrainFleetPage() {
         <Typography variant="body2" color={i.changedFields ? 'warning.main' : 'text.secondary'}>
           {i.changedFields ? 'Configuration changes: ' + i.changedFields : 'Published configuration unchanged'}</Typography>
       </Stack>)}</Stack>
+      {forced && <Alert severity="warning">Force stop requested. Replacement requires signed proof that the old writer
+        stopped and unfinished work cannot replay.</Alert>}
       <Stack {...line}>{actions.some(a => itemActions.includes(a)) && filePicker}
         {actions.map(op => <Button key={op} disabled={busy || (!signed && itemActions.includes(op) && op !== 'verify')}
           variant={['cancel','pause'].includes(op) ? 'outlined' : 'contained'}
-          onClick={() => ['apply','recheck','reindex','rollback','cancel','approve'].includes(op) ? setConfirm(op) : void send(op)}>{control[op]}</Button>)}
+          onClick={() => ['apply','recheck','reindex','rollback','cancel','approve'].includes(op) ? setConfirm(op) : void send(op)}>{title(op)}</Button>)}
+        {running && !placement && !pending && next?.state === 'DRAINING' && plan.manifest.service === 'ai-fabric-runtime' &&
+          <Button color="error" variant="contained" disabled={busy || !signingConfigured}
+            onClick={() => { setForceId(''); setForceReason(''); setConfirm('force') }}>Force upgrade</Button>}
         {running && !placement && !pending && next?.state === 'DRAINING' && next.mode !== 'MANAGED_ASSISTANT' &&
           <StopForUpgrade key={run.id + ':' + run.revision} run={run} item={next} disabled={busy || !signingConfigured}
             refresh={() => { setSigned(undefined); refresh() }} />}
@@ -306,10 +318,25 @@ export function BrainFleetPage() {
       {!visible.length && <Typography>No matching targets</Typography>}
     </>}
     <Dialog open={!!confirm} onClose={() => setConfirm('')}>
-      <DialogTitle>{control[confirm]}</DialogTitle>
+      <DialogTitle>{title(confirm)}</DialogTitle>
       <DialogContent sx={{ overflowWrap: 'anywhere' }}>{run?.environment} · {plan?.manifest.framework} · {confirm === 'approve' ?
-        plan?.items.map(i => i.deploymentId).join(', ') : next?.deploymentId}</DialogContent>
-      <DialogActions><Button onClick={() => setConfirm('')}>Back</Button><Button variant="contained" onClick={() => void send(confirm)}>{control[confirm]}</Button></DialogActions>
+        plan?.items.map(i => i.deploymentId).join(', ') : next?.deploymentId}
+        {confirm === 'force' && next && <Stack spacing={2} mt={2}>
+          <Typography variant="body2">{next.targetId} · {next.sourceRelease} → {plan?.manifest.runtimeArtifact}</Typography>
+          <Alert severity="warning">This stops the current Runtime and abandons unfinished work without waiting for
+            results. The replacement uses the same database. External actions may already have happened and will not be retried.</Alert>
+          <TextField select label="Reason" size="small" value={forceReason} onChange={e => setForceReason(e.target.value)}>
+            <MenuItem value="MAINTENANCE">Planned maintenance</MenuItem>
+            <MenuItem value="RECOVERY">Service recovery</MenuItem>
+            <MenuItem value="SECURITY">Security response</MenuItem>
+          </TextField>
+          <TextField label="Confirm Brain ID" size="small" autoComplete="off" value={forceId} onChange={e => setForceId(e.target.value)} />
+        </Stack>}
+      </DialogContent>
+      <DialogActions><Button onClick={() => setConfirm('')}>Back</Button>
+        <Button variant="contained" color={confirm === 'force' ? 'error' : 'primary'}
+          disabled={busy || (confirm === 'force' && (!forceReason || forceId !== next?.deploymentId))}
+          onClick={() => void send(confirm)}>{title(confirm)}</Button></DialogActions>
     </Dialog>
   </Stack>
 }

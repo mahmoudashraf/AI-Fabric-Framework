@@ -17,6 +17,15 @@ public class FleetCoordinator {
     public record Selection(String deploymentId,String targetId,String releaseId) {}
     public record Plan(String operationKey,Signed release,List<Selection> targets) {}
     public record Command(String operationKey,long revision,String scopeHash,Signed observation) {}
+    public record Force(String operationKey,long revision,String scopeHash,String confirmDeploymentId,
+                        String sourceRelease,String runtimeArtifact,FleetWorkStop.Reason reason) {}
+
+    // This capability never crosses the HTTP boundary. Only a checked, stopped canary gets one.
+    static final class Replacement {
+        private final Item item;
+        private Replacement(Item item) { this.item = item; }
+        Item item() { return item; }
+    }
     public enum Op { APPROVE, START, PAUSE, RESUME, CANCEL, DRAIN, RELEASE, APPLY, RECHECK, REINDEX, VERIFY, FAIL, ROLLBACK }
     private final FleetLedger ledger;
     private final FleetInspection inspection;
@@ -73,6 +82,37 @@ public class FleetCoordinator {
         return status(run);
     }
 
+    public Report force(String id,String itemId,Force request) {
+        long started = System.nanoTime();
+        String actor = FleetInventory.actor();
+        require(request!=null && request.reason()!=null,"FLEET_FORCE_CONFIRMATION_REQUIRED");
+        String active = ledger.lock();
+        String hash = inspection.hash(List.of(id,itemId,"FORCE",request));
+        String replay = ledger.replay(request.operationKey(),hash,actor);
+        if (replay!=null) return status(replay);
+        require(id.equals(active),"FLEET_NOT_ACTIVE");
+        var target = stopTarget(id,itemId,request.revision(),request.scopeHash());
+        var item = target.item();
+        var manifest = target.report().manifest();
+        require(item.deploymentId().equals(request.confirmDeploymentId())
+            && item.sourceRelease().equals(request.sourceRelease())
+            && manifest.runtimeArtifact().equals(request.runtimeArtifact()),"FLEET_FORCE_CONFIRMATION_REQUIRED");
+        require(!deployments.isRecoveryDestination(item.targetId()) && "ai-fabric-runtime".equals(manifest.service())
+            && !item.sourceImage().equals(manifest.runtime().index()),"FLEET_FORCE_NOT_SUPPORTED");
+        compatible(item,item.desiredVersion(),manifest.runtimeArtifact());
+        var stop = inspection.forceStop(target.source());
+        // Commit the exclusive claim and authorization before requesting any provider effect.
+        ledger.reservePlacement(item);
+        ledger.state(itemId,"FORCE_STOP","FORCE_"+request.reason().name());
+        ledger.event(id,request.revision(),itemId,request.operationKey(),hash,actor,"FORCE_"+request.reason().name(),
+            "RUNNING",hash,null,started);
+        org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+            new org.springframework.transaction.support.TransactionSynchronization() {
+                @Override public void afterCommit() { stop.run(); }
+            });
+        return status(id);
+    }
+
     public Report move(String id,String itemId,Op op,Command request) {
         long started = System.nanoTime();
         String actor = FleetInventory.actor();
@@ -93,6 +133,7 @@ public class FleetCoordinator {
         require(action ? current.id().equals(itemId) : itemId==null,"FLEET_CANARY_ORDER");
         require(!Set.of("CANCELLED","VERIFIED","ROLLED_BACK").contains(run.state()),"FLEET_CLOSED");
         boolean pending = current.newRelease()!=null;
+        boolean forced = "FORCE_STOP".equals(current.state());
         Proof proof = null;
         String state;
         switch (op) {
@@ -117,7 +158,7 @@ public class FleetCoordinator {
             }
             case CANCEL -> {
                 // Do not abandon a committed apply, drain, or unknown provider outcome.
-                require(!pending && !"DRAINING".equals(current.state()),"FLEET_RECONCILE_FIRST");
+                require(!pending && !forced && !"DRAINING".equals(current.state()),"FLEET_RECONCILE_FIRST");
                 if (id.equals(active)) ledger.active(null);
                 state="CANCELLED";
             }
@@ -132,24 +173,29 @@ public class FleetCoordinator {
                         state="RUNNING";
                     }
                     case RELEASE -> {
-                        require(!pending && "DRAINING".equals(current.state()),"FLEET_RECONCILE_FIRST");
+                        require(!pending && (forced || "DRAINING".equals(current.state())),"FLEET_RECONCILE_FIRST");
+                        if (forced) ledger.clear(current,current.sourceRelease());
                         // A reservation added after drain must not block proof that the original writer is back.
-                        checkSource(current,report.manifest());
+                        checkSource(current,report.manifest(),false);
                         proof = proof(report,current,request,"REOPENED",current.sourceRelease(),current.sourceImage());
                         ledger.state(itemId,"CANCELLED","ORIGINAL_RESTORED");
                         ledger.active(null);
                         state="CANCELLED";
                     }
                     case APPLY -> {
-                        require("RUNNING".equals(run.state()) && "DRAINING".equals(current.state())
+                        require("RUNNING".equals(run.state()) && (forced || "DRAINING".equals(current.state()))
                             && !pending,"FLEET_DRAIN_REQUIRED");
+                        // The transaction restores the source claim if any check or enqueue fails.
+                        if (forced) ledger.clear(current,current.sourceRelease());
                         var s = preflight(current,report.manifest());
-                        proof = proof(report,current,request,"DRAINED",current.sourceRelease(),current.sourceImage());
+                        proof = proof(report,current,request,forced?"FORCED":"DRAINED",current.sourceRelease(),current.sourceImage());
                         var desired = s.desired();
                         if (desired != s.version()) versions.saveAndFlush(desired);
                         String artifact = report.manifest().runtimeArtifact();
                         compatible(current,desired.getId(),artifact);
-                        var release = deployments.isRecoveryDestination(current.targetId())
+                        var release = forced
+                            ? deployments.applyForcedFleetVersion(new Replacement(current),artifact,request.operationKey())
+                            : deployments.isRecoveryDestination(current.targetId())
                             ? deployments.applyRecoveredFleetVersion(current,artifact,request.operationKey())
                             : deployments.applyVersion(current.deploymentId(),desired.getId(),null,
                                 current.targetId(),artifact,request.operationKey());
@@ -265,15 +311,17 @@ public class FleetCoordinator {
 
     private FleetInspection.Snapshot preflight(Item i,Manifest m) {
         require(!inspection.recoveryReserved(i.deploymentId(),i.targetId(),i.sourceRelease()),"FLEET_RECOVERY_RESERVED");
-        var source = checkSource(i,m);
+        var source = checkSource(i,m,"FORCE_STOP".equals(i.state()));
         inspection.requireWindow(source,m);
         return source;
     }
 
-    private FleetInspection.Snapshot checkSource(Item i,Manifest m) {
+    private FleetInspection.Snapshot checkSource(Item i,Manifest m,boolean stopped) {
         mutation.requireAvailableForMutation(i.deploymentId(),i.targetId());
         require(i.desiredVersion()!=null, "FLEET_REPLAN_REQUIRED");
-        var s = inspection.inspect(i.deploymentId(),i.targetId(),i.sourceRelease(),m,true,i.desiredVersion());
+        var s = stopped
+            ? inspection.stopped(i,m)
+            : inspection.inspect(i.deploymentId(),i.targetId(),i.sourceRelease(),m,true,i.desiredVersion());
         require(i.desiredVersion().equals(s.desired().getId()), "FLEET_VERSION_DRIFT");
         require(i.fingerprint().equals(s.observed()) && i.desiredConfig().equals(s.config()) && s.changes().isEmpty(),
             "FLEET_PLAN_DRIFT");
@@ -331,6 +379,8 @@ public class FleetCoordinator {
             case "FAILED" -> checks.addAll(List.of("journeyFailure","isolated","idle"));
             case "REOPENED" -> checks.addAll(List.of("originalWriter","clients","readback","isolation"));
             case "PREPARE" -> checks.addAll(List.of("registry","backup","restore","compatibility","clients","owner"));
+            case "FORCED" -> checks.addAll(List.of("oldWriterStopped","admissionsClosed","workAbandoned",
+                "noReplay","sameDatabase","exclusive","backup","clients","compatibleSchema"));
             case "DRAINED","ROLLBACK","INDEX_RECHECK","MOUNT_RECHECK" -> checks.addAll(List.of("drained","idle","exclusive","backup","clients","compatibleSchema"));
             default -> checks.addAll(List.of("permissions","isolation","readback","journey","clients","savedResult"));
         }
@@ -346,6 +396,12 @@ public class FleetCoordinator {
         if ("MOUNT_RECHECK".equals(phase)) checks.addAll(List.of("readOnlyMount","noDispatch"));
         var proof = trust.proof(request.observation(),report.run().scopeHash(),phase,report.run().environment(),
             item.deploymentId(),item.targetId(),release,image,checks);
+        if ("FORCE_STOP".equals(item.state())) {
+            var authorization = report.evidence().stream().filter(e -> item.id().equals(e.itemId())
+                && e.phase().startsWith("FORCE_")).findFirst().orElseThrow(() -> denied("FLEET_FORCE_NOT_APPROVED"));
+            require(proof.observedAt()>authorization.at().getEpochSecond()
+                && proof.checks().contains("authorization:"+authorization.digest()),"FLEET_POST_STOP_PROOF_REQUIRED");
+        }
         if ("DRAINED".equals(phase) || "REOPENED".equals(phase)) {
             require(report.evidence().stream()
                 .filter(e -> item.id().equals(e.itemId()) && e.phase().startsWith("STOP_WORK_"))

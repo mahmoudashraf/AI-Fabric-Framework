@@ -163,6 +163,60 @@ class FleetCoordinatorTest {
         return step(step(service.preview(plan),Op.APPROVE,null),Op.START,null);
     }
 
+    @Test void forceStopsOnlyTheConfirmedCanaryAndCannotUseOrdinaryDrainProof() throws Exception {
+        var tx=new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        var oldImage="sha256:"+"c".repeat(64);
+        var old=new FleetInspection.Snapshot(source.brain(),source.current(),source.version(),source.desired(),
+            hex,hex,oldImage,"EMBEDDED",List.of());
+        when(inspection.inspect(eq("brain"),eq("worker"),eq("old"),any(),eq(true),any())).thenReturn(old);
+        var stop=mock(Runnable.class);
+        when(inspection.forceStop(old)).thenReturn(stop);
+        var start=running();
+        var prep=sign("observation",new Proof("staging","brain","worker","old",start.run().scopeHash(),"PREPARE",
+            oldImage,digest,Instant.now().getEpochSecond(),1000,500,10,checks));
+        var r=step(start,Op.DRAIN,prep);
+        var item=r.items().getFirst().id();
+        var run=r.run();
+        var request=new Force(id("op"),run.revision(),run.scopeHash(),"brain","old","dsa-new",FleetWorkStop.Reason.RECOVERY);
+        for (var bad:List.of(
+            new Force(id("op"),run.revision(),run.scopeHash(),"other","old","dsa-new",request.reason()),
+            new Force(id("op"),run.revision(),run.scopeHash(),"brain","other","dsa-new",request.reason()),
+            new Force(id("op"),run.revision(),run.scopeHash(),"brain","old","other",request.reason()),
+            new Force(id("op"),run.revision()-1,run.scopeHash(),"brain","old","dsa-new",request.reason()))) {
+            assertThatThrownBy(()->service.force(run.id(),item,bad)).isInstanceOf(ResponseStatusException.class);
+        }
+        tx.executeWithoutResult(status->{service.force(run.id(),item,request);status.setRollbackOnly();});
+        verifyNoInteractions(stop);
+        var forced=tx.execute(status->service.force(run.id(),item,request));
+        assertThat(forced.items().getFirst().state()).isEqualTo("FORCE_STOP");
+        assertThat(service.force(run.id(),item,request).run().revision()).isEqualTo(forced.run().revision());
+        verify(stop,times(1)).run();
+        assertThatThrownBy(()->step(forced,Op.CANCEL,null)).hasMessageContaining("FLEET_RECONCILE_FIRST");
+        when(inspection.stopped(any(),any())).thenReturn(old);
+        var normal=sign("observation",new Proof("staging","brain","worker","old",run.scopeHash(),"DRAINED",
+            oldImage,digest,Instant.now().getEpochSecond(),1000,500,10,checks));
+        assertThatThrownBy(()->tx.execute(status->step(forced,Op.APPLY,normal))).hasMessageContaining("FLEET_FRESH_PROOF_REQUIRED");
+        ledger.requirePlacement(forced.items().getFirst());
+        var evidence=forced.evidence().getLast();
+        assertThat(evidence.phase()).isEqualTo("FORCE_RECOVERY");
+        var verified=new HashSet<>(checks);
+        verified.removeAll(Set.of("drained","idle"));
+        verified.addAll(Set.of("oldWriterStopped","admissionsClosed","workAbandoned","noReplay","sameDatabase"));
+        var unbound=sign("observation",new Proof("staging","brain","worker","old",run.scopeHash(),"FORCED",
+            oldImage,digest,Instant.now().getEpochSecond(),1000,500,10,verified));
+        assertThatThrownBy(()->tx.execute(status->step(forced,Op.APPLY,unbound))).hasMessageContaining("FLEET_POST_STOP_PROOF_REQUIRED");
+        verified.add("authorization:"+evidence.digest());
+        Thread.sleep(1100);
+        var proof=sign("observation",new Proof("staging","brain","worker","old",run.scopeHash(),"FORCED",
+            oldImage,digest,Instant.now().getEpochSecond(),1000,500,10,verified));
+        var saved=mock(DeploymentReleaseSummary.class);
+        when(saved.id()).thenReturn("new");
+        when(deployments.applyForcedFleetVersion(any(),eq("dsa-new"),anyString())).thenReturn(saved);
+        var queued=tx.execute(status->step(forced,Op.APPLY,proof));
+        assertThat(queued.items().getFirst().newRelease()).isEqualTo("new");
+        verify(deployments,never()).applyVersion(any(),any(),any(),any(),any(),any());
+    }
+
     @Test void workStopRequiresPreparedCanaryAndOneExplicitConfirmationWithoutApplying() throws Exception {
         var contexts = mock(DeploymentTargetContextService.class);
         var authority = mock(DeploymentRuntimeAuthorityService.class);

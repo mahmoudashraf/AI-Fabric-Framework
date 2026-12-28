@@ -28,6 +28,7 @@ class FleetInspection {
     private final DeploymentService publisher;
     private final DeploymentReleaseVerificationService verification;
     private final CoolifyApiClient coolify;
+    private final CoolifyDeploymentProvider provider;
     private final CoolifyTargetProfileResolver connections;
     private final FleetReleaseTrust trust;
     private final ObjectMapper mapper;
@@ -207,15 +208,53 @@ class FleetInspection {
     }
 
     Snapshot inspect(String id, String target, String release, Manifest m, boolean compile, String reservedVersion) {
-        return inspect(id,target,release,m,compile,reservedVersion,false);
+        return inspect(id,target,release,m,compile,reservedVersion,Writer.LIVE);
     }
 
     Snapshot placement(FleetLedger.Item item,Manifest manifest) {
-        return inspect(item.deploymentId(),item.targetId(),item.sourceRelease(),manifest,false,null,true);
+        return inspect(item.deploymentId(),item.targetId(),item.sourceRelease(),manifest,false,null,Writer.PLACEMENT);
+    }
+
+    private enum Writer { LIVE, PLACEMENT, STOPPED }
+
+    Snapshot stopped(FleetLedger.Item item,Manifest manifest) {
+        var source = inspect(item.deploymentId(),item.targetId(),item.sourceRelease(),manifest,true,
+            item.desiredVersion(),Writer.STOPPED);
+        forceOwner(source);
+        return source;
+    }
+
+    Runnable forceStop(Snapshot source) {
+        var connection = forceOwner(source);
+        var app = read(mapper,source.current().getProvisioningDetailsJson()).path("runtimeApplicationUuid").asText();
+        // Stop only the owned application, never its volume, database, or any other app.
+        return () -> coolify.stop(connection,app,false);
+    }
+
+    private CoolifyConnection forceOwner(Snapshot source) {
+        var release = source.current();
+        var details = read(mapper,release.getProvisioningDetailsJson());
+        require("COOLIFY_POSTGRES".equals(details.path("runtimeDatabaseMode").asText())
+            && !details.path("runtimeDatabaseUuid").asText("").isBlank()
+            && !details.path("runtimeApplicationUuid").asText("").isBlank(),"FLEET_MANAGED_DATABASE_REQUIRED");
+        var connection = connections.requireConnection(targets.requireActiveProfile(release.getTargetProfileId()));
+        var expected = new HashMap<>(Map.of("APPLICATION",details.path("runtimeApplicationUuid").asText(),
+            "RUNTIME_POSTGRES_DATABASE",details.path("runtimeDatabaseUuid").asText()));
+        for (var h : handles.findByReleaseIdOrderByUpdatedAtDesc(release.getId())) {
+            if (!Set.of("APPLICATION","RUNTIME_POSTGRES_DATABASE").contains(h.getResourceKind())) continue;
+            require(release.getDeploymentId().equals(h.getDeploymentId())
+                && release.getTargetProfileId().equals(h.getTargetProfileId())
+                && release.getProviderType()==h.getProviderType()
+                && Objects.equals(h.getProviderResourceUuid(),expected.remove(h.getResourceKind()))
+                && h.getProviderResourceUuid()!=null,"FLEET_HANDLE_DRIFT");
+            provider.requirePlacementOwner(connection,h);
+        }
+        require(expected.isEmpty(),"FLEET_HANDLE_DRIFT");
+        return connection;
     }
 
     private Snapshot inspect(String id, String target, String release, Manifest m, boolean compile, String reservedVersion,
-                             boolean changingPlacement) {
+                             Writer writer) {
         var brain = locked(id);
         var r = latest(id,target);
         require(release.equals(r.getId()) && "APPLIED_VERIFIED".equals(r.getStatus())
@@ -246,7 +285,7 @@ class FleetInspection {
             : FleetPlacement.effective(r,read(mapper,before.getProviderConfigJson()),mapper).name();
         require(m.modes().contains(mode) && (m.framework().equals(before.getAiFabricFrameworkVersion())
             || m.predecessors().contains(before.getAiFabricFrameworkVersion())), "FLEET_INCOMPATIBLE");
-        var observed = observe(profile, r, old, mode,changingPlacement);
+        var observed = observe(profile,r,old,mode,writer);
         var next = compile && !m.framework().equals(before.getAiFabricFrameworkVersion())
             ? publisher.compileFleetVersion(brain,before,reservedVersion) : before;
         if (compile) {
@@ -264,7 +303,7 @@ class FleetInspection {
     }
 
     private Map<String,Object> observe(DeploymentTargetProfileEntity profile, DeploymentReleaseEntity r,
-                                        DeploymentSourceArtifactEntity artifact, String mode, boolean changingPlacement) {
+                                        DeploymentSourceArtifactEntity artifact, String mode, Writer writer) {
         var connection = connections.requireConnection(profile);
         var config = connection.config();
         var result = new TreeMap<String,Object>();
@@ -279,8 +318,11 @@ class FleetInspection {
                 && Set.of("ACTIVE","RUNNING_HEALTHY").contains(h.getStatus()), "FLEET_HANDLE_DRIFT");
             var app = coolify.getApplication(connection,h.getProviderResourceUuid())
                 .orElseThrow(() -> denied("FLEET_APPLICATION_MISSING"));
-            require(h.getProviderResourceUuid().equals(app.uuid()) && ("running:healthy".equals(app.status())
-                || (changingPlacement && Set.of("APPLICATION","CONNECTOR_APPLICATION").contains(kind)))
+            boolean accepted = writer==Writer.STOPPED && primary.equals(kind)
+                ? provider.applicationStopped(app)
+                : "running:healthy".equals(app.status())
+                    || (writer==Writer.PLACEMENT && Set.of("APPLICATION","CONNECTOR_APPLICATION").contains(kind));
+            require(h.getProviderResourceUuid().equals(app.uuid()) && accepted
                 && config.serverUuid().equals(app.raw().at("/destination/server/uuid").asText())
                 && config.destinationUuid().equals(app.raw().at("/destination/uuid").asText()), "FLEET_PLACEMENT_DRIFT");
             if (primary.equals(kind)) {

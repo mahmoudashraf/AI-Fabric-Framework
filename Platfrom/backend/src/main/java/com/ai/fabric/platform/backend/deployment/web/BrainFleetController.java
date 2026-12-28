@@ -20,6 +20,12 @@ public class BrainFleetController {
     private final FleetPlacement placement;
     private final FleetWorkStop workStop;
 
+    @PostMapping("/runs/{id}/items/{item}/force")
+    public FleetLedger.Report force(@PathVariable String id,@PathVariable String item,
+                                    @RequestBody FleetCoordinator.Force request) {
+        return coordinator.force(id,item,request);
+    }
+
     @PostMapping("/runs/{id}/items/{item}/stop-work/preview")
     public FleetWorkStop.Preview previewStop(@PathVariable String id, @PathVariable String item,
                                               @RequestBody FleetWorkStop.Review review) {
