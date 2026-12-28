@@ -252,6 +252,7 @@ class FleetCoordinatorTest {
         verify(deployments,never()).applyVersion(any(),any(),any(),any(),any(),any());
         var version=queued.items().getFirst().desiredVersion();
         assertThat(ledger.forcedDispatch("brain","worker","old","new",version,"dsa-new")).isTrue();
+        assertThat(ledger.embeddedDispatch("brain","worker","old","new",version,"dsa-new")).isTrue();
         assertThat(ledger.forcedDispatch("brain","worker","other","new",version,"dsa-new")).isFalse();
         assertThat(ledger.forcedDispatch("brain","worker","old","other",version,"dsa-new")).isFalse();
         assertThatThrownBy(()->ledger.forcedDispatch("brain","worker","old","new",version,"wrong"))
@@ -335,6 +336,13 @@ class FleetCoordinatorTest {
         var started = running();
         var drain = step(started,Op.DRAIN,proof(started,"PREPARE","old",0));
         var queued = step(drain,Op.APPLY,proof(drain,"DRAINED","old",0));
+        assertThat(ledger.embeddedDispatch("brain","worker","old","new","v2","dsa-new")).isTrue();
+        assertThat(ledger.embeddedDispatch("brain","other","old","new","v2","dsa-new")).isFalse();
+        assertThat(ledger.embeddedDispatch("brain","worker","old","unclaimed","v2","dsa-new")).isFalse();
+        assertThatThrownBy(()->ledger.embeddedDispatch("brain","worker","stale","new","v2","dsa-new"))
+            .hasMessageContaining("FLEET_PLACEMENT_DRIFT");
+        assertThatThrownBy(()->ledger.embeddedDispatch("brain","worker","old","new","v2","wrong"))
+            .hasMessageContaining("FLEET_PLACEMENT_DRIFT");
         var run = queued.run().id();
         var item = queued.items().getFirst().id();
         source.brain().setCustomerId("customer");
@@ -606,6 +614,44 @@ class FleetCoordinatorTest {
         assertThatThrownBy(() -> inventory.customer("brain","elsewhere")).isInstanceOf(ResponseStatusException.class);
     }
 
+    @Test void inventoryReportsAnEmbeddedReplacementOnlyAfterVerification() throws Exception {
+        jdbc.execute("""
+            create table platform_deployments as select 'brain' id,'Demo' name,'cust' customer_id,'tenant' tenant_id,
+                'stage' environment_name,cast(null as timestamp) archived_at,'v2' active_version_id,
+                cast(null as varchar) deletion_status,'ACTIVE' status
+            """);
+        jdbc.execute("""
+            create table platform_deployment_releases as select 'brain' deployment_id,'worker' target_profile_id,
+                'new' id,'v2' deployment_version_id,'dsa-new' source_artifact_id,'APPLIED_VERIFIED' status,
+                'PASSED' verification_status,current_timestamp updated_at,current_timestamp created_at
+            """);
+        jdbc.execute("""
+            create table platform_deployment_versions as select 'brain' deployment_id,'v2' id,
+                '0.8.82' ai_fabric_framework_version
+            """);
+        jdbc.execute("create table deployment_target_profiles as select 'worker' id,'stage' environment_name,true active");
+        jdbc.execute("""
+            create table deployment_source_artifacts as select 'dsa-new' id,'ai-fabric-runtime' service_name,'sha' image_digest
+            """);
+        jdbc.execute("create table deployment_provider_resource_handles(release_id varchar,resource_kind varchar,status varchar)");
+        jdbc.update("""
+            insert into deployment_provider_resource_handles values
+                ('old','RETAINED_CONNECTOR','STOPPED'),('new','APPLICATION','ACTIVE')
+            """);
+        var inventory = new FleetInventory(jdbc,mapper,mock(DeploymentRepository.class),mock(DeploymentAccessService.class),inspection);
+        var start = running();
+        var drained = step(start,Op.DRAIN,proof(start,"PREPARE","old",0));
+        var sent = step(drained,Op.APPLY,proof(drained,"DRAINED","old",0));
+        assertThat(inventory.list().getFirst().connector()).isNull();
+        rel.setStatus("APPLIED_VERIFIED");
+        step(sent,Op.VERIFY,proof(sent,"VERIFIED","new",0));
+        assertThat(inventory.list().getFirst().connector()).isEqualTo("EMBEDDED");
+        jdbc.update("update deployment_provider_resource_handles set status='STOPPED' where resource_kind='APPLICATION'");
+        assertThat(inventory.list().getFirst().connector()).isNull();
+        jdbc.update("insert into deployment_provider_resource_handles values ('new','CONNECTOR_APPLICATION','ACTIVE')");
+        assertThat(inventory.list().getFirst().connector()).isEqualTo("SEPARATE");
+    }
+
     @Test void lostReplyRestartAndBusyCanaryDoNotDuplicateAWrite() throws Exception {
         var r=running();
         var drain=step(r,Op.DRAIN,proof(r,"PREPARE","old",0));
@@ -822,11 +868,13 @@ class FleetCoordinatorTest {
         when(deployments.restoreFleetVersion(eq(original),anyString())).thenReturn(saved);
         var restore=step(failed,Op.ROLLBACK,proof(r,"ROLLBACK","new",0));
         assertThat(restore.run().state()).isEqualTo("ROLLING_BACK");
+        assertThat(ledger.embeddedDispatch("brain","worker","new","replacement","v1","dsa-old")).isTrue();
         rel.setId("replacement");rel.setSourceArtifactId("dsa-old");rel.setDeploymentVersionId("v1");
         when(inspection.inspect(eq("brain"),eq("worker"),eq("replacement"),any(),eq(false),isNull())).thenReturn(source);
         assertThatThrownBy(() -> step(restore,Op.VERIFY,proof(r,"RESTORED","old",0))).hasMessageContaining("FRESH_PROOF");
         var complete=step(restore,Op.VERIFY,proof(r,"RESTORED","replacement",0));
         assertThat(complete.run().state()).isEqualTo("ROLLED_BACK");
+        assertThat(ledger.embeddedDispatch("brain","worker","new","replacement","v1","dsa-old")).isFalse();
         verify(deployments).restoreFleetVersion(eq(original),anyString());
     }
 }

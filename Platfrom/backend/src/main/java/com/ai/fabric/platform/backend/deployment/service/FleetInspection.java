@@ -2,6 +2,7 @@ package com.ai.fabric.platform.backend.deployment.service;
 
 import com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService;
 import com.ai.fabric.platform.backend.deployment.entity.*;
+import com.ai.fabric.platform.backend.deployment.model.AiStateStorageMode;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType;
 import com.ai.fabric.platform.backend.deployment.repository.*;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -231,10 +232,18 @@ class FleetInspection {
         return () -> coolify.stop(connection,app,false);
     }
 
+    // Coolify records the explicit selection when present, otherwise the provider default.
+    static boolean managedWriter(JsonNode config, JsonNode details) {
+        var selected = DeploymentAiStateStorageSelection.selected(config);
+        var mode = details.path("runtimeDatabaseMode").asText("");
+        return selected == null ? "COOLIFY_POSTGRES".equals(mode)
+            : selected == AiStateStorageMode.MANAGED_POSTGRES && selected.name().equals(mode);
+    }
+
     private CoolifyConnection forceOwner(Snapshot source) {
         var release = source.current();
         var details = read(mapper,release.getProvisioningDetailsJson());
-        require("COOLIFY_POSTGRES".equals(details.path("runtimeDatabaseMode").asText())
+        require(managedWriter(read(mapper,source.version().getProviderConfigJson()),details)
             && !details.path("runtimeDatabaseUuid").asText("").isBlank()
             && !details.path("runtimeApplicationUuid").asText("").isBlank(),"FLEET_MANAGED_DATABASE_REQUIRED");
         var connection = connections.requireConnection(targets.requireActiveProfile(release.getTargetProfileId()));

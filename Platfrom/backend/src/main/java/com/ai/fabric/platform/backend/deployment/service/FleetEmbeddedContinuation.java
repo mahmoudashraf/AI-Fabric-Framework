@@ -38,6 +38,18 @@ final class FleetEmbeddedContinuation {
     }
 
     record Pin(String handle, String application, String campaign, boolean stopped) {
+        void recordContinuation(com.fasterxml.jackson.databind.node.ObjectNode details, DeploymentReleaseEntity release) {
+            require(application.equals(details.path("runtimeApplicationUuid").asText())
+                && handle.equals(details.path("runtimeProviderResourceHandleId").asText())
+                && ConnectorPlacement.CAPABILITY.equals(details.path("connectorContract").asText())
+                && release.getSourceArtifactId().equals(details.path("sourceArtifactId").asText())
+                && ConnectorPlacement.from(details) == ConnectorPlacement.EMBEDDED, DRIFT);
+            details.putObject("fleetContinuation").put("campaign", campaign)
+                .put("releaseId", release.getId()).put("versionId", release.getDeploymentVersionId())
+                .put("artifactId", release.getSourceArtifactId()).put("targetId", release.getTargetProfileId())
+                .put("handle", handle).put("application", application);
+        }
+
         void requireWriter(String status, boolean providerStopped) {
             require(stopped ? providerStopped : "running:healthy".equals(status), DRIFT);
         }
@@ -53,6 +65,18 @@ final class FleetEmbeddedContinuation {
                 approved.limitsMemory(), approved.limitsMemorySwap(), approved.limitsMemoryReservation(),
                 approved.limitsCpus(), runtime.limitsCpuSet());
         }
+    }
+
+    Pin carryForward(DeploymentReleaseEntity release, DeploymentProviderResourceHandleEntity current, JsonNode defaults) {
+        if (current == null || current.getMetadataJson() == null) return null;
+        var metadata = read(current.getMetadataJson());
+        if (!metadata.has("fleetPlacement")) return null;
+        String brain = release.getDeploymentId(), target = release.getTargetProfileId();
+        if (!ledger.embeddedDispatch(brain, target, current.getReleaseId(), release.getId(),
+                release.getDeploymentVersionId(), release.getSourceArtifactId())) return null;
+        require(defaults != null && defaults.isObject() && (!defaults.has("allowEmbeddedConnector")
+            || defaults.path("allowEmbeddedConnector").isBoolean() && defaults.path("allowEmbeddedConnector").booleanValue()), DRIFT);
+        return verify(brain, target, current, metadata);
     }
 
     static Pin checkTarget(FleetEmbeddedContinuation continuity, String brain, String target,
@@ -124,6 +148,11 @@ final class FleetEmbeddedContinuation {
             .orElseThrow(() -> FleetReleaseTrust.denied(DRIFT));
         require(active.getId().equals(handle.getReleaseId()), DRIFT);
         checkRelease(active, brain, target, pin);
+        var activeDetails = read(active.getProvisioningDetailsJson());
+        if (activeDetails.has("fleetContinuation")) {
+            require(campaign.equals(activeDetails.at("/fleetContinuation/campaign").asText())
+                && FleetPlacement.effective(active, null, mapper) == ConnectorPlacement.EMBEDDED, DRIFT);
+        }
         return pin;
     }
 

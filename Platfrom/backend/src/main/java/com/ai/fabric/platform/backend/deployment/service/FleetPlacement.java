@@ -45,14 +45,24 @@ public class FleetPlacement {
         if (r.getProvisioningDetailsJson()==null) return ConnectorPlacement.from(published);
         try {
             var details = mapper.readTree(r.getProvisioningDetailsJson());
-            if (details==null || !details.has("fleetPlacement")) return ConnectorPlacement.from(published);
-            var change = details.path("fleetPlacement");
+            if (details==null || !details.has("fleetPlacement") && !details.has("fleetContinuation"))
+                return ConnectorPlacement.from(published);
+            boolean continued = details.has("fleetContinuation");
+            var change = details.path(continued ? "fleetContinuation" : "fleetPlacement");
+            if (continued) {
+                require(!details.has("fleetPlacement") && ConnectorPlacement.CAPABILITY.equals(details.path("connectorContract").asText())
+                    && !change.path("handle").asText("").isBlank()
+                    && change.path("handle").asText().equals(details.path("runtimeProviderResourceHandleId").asText())
+                    && !change.path("application").asText("").isBlank()
+                    && change.path("application").asText().equals(details.path("runtimeApplicationUuid").asText()),
+                    "FLEET_PLACEMENT_DRIFT");
+            }
             require(r.getId().equals(change.path("releaseId").asText())
                 && r.getDeploymentVersionId().equals(change.path("versionId").asText())
                 && r.getTargetProfileId().equals(change.path("targetId").asText())
                 && r.getSourceArtifactId().equals(change.path("artifactId").asText())
                 && change.path("campaign").asText().matches("fleet-[a-f0-9-]{36}")
-                && change.path("evidence").asText().matches("sha256:[a-f0-9]{64}")
+                && (continued || change.path("evidence").asText().matches("sha256:[a-f0-9]{64}"))
                 && ConnectorPlacement.EMBEDDED==ConnectorPlacement.from(details),"FLEET_PLACEMENT_DRIFT");
             return ConnectorPlacement.EMBEDDED;
         } catch (java.io.IOException malformed) { throw denied("FLEET_PLACEMENT_DRIFT"); }

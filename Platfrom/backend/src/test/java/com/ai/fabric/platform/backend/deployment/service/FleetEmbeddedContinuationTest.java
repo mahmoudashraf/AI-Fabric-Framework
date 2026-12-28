@@ -74,6 +74,57 @@ class FleetEmbeddedContinuationTest {
     }
 
     @Test
+    void forceStopRecognizesOnlyTheMatchingManagedDatabaseMode() {
+        var config = mapper.createObjectNode();
+        var details = mapper.createObjectNode().put("runtimeDatabaseMode","COOLIFY_POSTGRES");
+        assertThat(FleetInspection.managedWriter(config,details)).isTrue();
+        details.put("runtimeDatabaseMode","MANAGED_POSTGRES");
+        assertThat(FleetInspection.managedWriter(config,details)).isFalse();
+        config.put("aiStateStorageMode","MANAGED_POSTGRES");
+        assertThat(FleetInspection.managedWriter(config,details)).isTrue();
+        config.put("aiStateStorageMode","CUSTOMER_POSTGRES");
+        for (var mode : java.util.List.of("MANAGED_POSTGRES","CUSTOMER_POSTGRES","COOLIFY_POSTGRES","")) {
+            details.put("runtimeDatabaseMode",mode);
+            assertThat(FleetInspection.managedWriter(config,details)).isFalse();
+        }
+    }
+
+    @Test
+    void keepsTheConvertedPlacementOnlyForTheClaimedReplacement() {
+        var next = new DeploymentReleaseEntity();
+        next.setId("new");
+        next.setDeploymentId("brain");
+        next.setTargetProfileId("worker");
+        next.setDeploymentVersionId("v2");
+        next.setSourceArtifactId("artifact");
+        var defaults = mapper.createObjectNode();
+        assertThat(service.carryForward(next,handle,defaults)).isNull();
+        when(ledger.embeddedDispatch("brain","worker","rel","new","v2","artifact")).thenReturn(true);
+        var pin = service.carryForward(next,handle,defaults);
+        assertThat(pin).isEqualTo(check());
+        var details = mapper.createObjectNode().put("runtimeApplicationUuid","app")
+            .put("runtimeProviderResourceHandleId","handle").put("connectorPlacement","EMBEDDED")
+            .put("sourceArtifactId","artifact")
+            .put("connectorContract",ConnectorPlacement.CAPABILITY);
+        pin.recordContinuation(details,next);
+        assertThat(details.has("fleetPlacement")).isFalse();
+        next.setProvisioningDetailsJson(details.toString());
+        var published = mapper.createObjectNode().put("connectorPlacement","SEPARATE");
+        assertThat(FleetPlacement.effective(next,published,mapper)).isEqualTo(ConnectorPlacement.EMBEDDED);
+        assertThat(ConnectorPlacement.from(published)).isEqualTo(ConnectorPlacement.SEPARATE);
+        next.setId("wrong");
+        assertThatThrownBy(()->FleetPlacement.effective(next,published,mapper)).hasMessageContaining("FLEET_PLACEMENT_DRIFT");
+        next.setId("new");
+        assertThatThrownBy(()->pin.recordContinuation(details.put("runtimeApplicationUuid","other"),next))
+            .hasMessageContaining("FLEET_PLACEMENT_DRIFT");
+        assertThatThrownBy(()->service.carryForward(next,handle,defaults.put("allowEmbeddedConnector",false)))
+            .hasMessageContaining("FLEET_PLACEMENT_DRIFT");
+        when(ledger.read(CAMPAIGN,false)).thenReturn(report("ROLLED_BACK",DIGEST));
+        assertThatThrownBy(()->service.carryForward(next,handle,mapper.createObjectNode()))
+            .hasMessageContaining("FLEET_PLACEMENT_DRIFT");
+    }
+
+    @Test
     void keepsConvertedCapacityOnlyOnSameApplication() {
         var pin = check();
         pin.check(handle);

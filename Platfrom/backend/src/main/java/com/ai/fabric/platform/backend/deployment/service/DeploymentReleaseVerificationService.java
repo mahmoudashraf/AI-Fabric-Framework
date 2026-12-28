@@ -1649,14 +1649,17 @@ public class DeploymentReleaseVerificationService {
         try {
             JsonNode details = objectMapper.readTree(release.getProvisioningDetailsJson());
             JsonNode effective = details.path("effectiveProviderConfig");
-            if (!effective.isObject() && !details.has("fleetPlacement")) return fallback;
+            boolean placement = details.has("fleetPlacement") || details.has("fleetContinuation");
+            if (!effective.isObject() && !placement) return fallback;
             // Managed vector resolution must not select or mask a physical role.
             ObjectNode resolved = (ObjectNode) (effective.isObject() ? effective : fallback).deepCopy();
-            if (details.has("fleetPlacement")) resolved.put("connectorPlacement",
+            if (placement) resolved.put("connectorPlacement",
                 FleetPlacement.effective(release,fallback,objectMapper).name());
             else if (fallback.has("connectorPlacement")) resolved.set("connectorPlacement", fallback.path("connectorPlacement"));
             else resolved.remove("connectorPlacement");
             return resolved;
+        } catch (org.springframework.web.server.ResponseStatusException invalidPlacement) {
+            throw invalidPlacement;
         } catch (Exception ex) {
             return fallback;
         }

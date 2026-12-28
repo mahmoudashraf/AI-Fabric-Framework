@@ -115,6 +115,36 @@ public class FleetLedger {
 
     record Handover(Item item, Manifest manifest, boolean rollback) {}
 
+    // A conversion belongs to the installed target. Only carry it across an
+    // approved replacement of that same writer, never a new customer apply.
+    boolean embeddedDispatch(String brain, String target, String source, String release, String version, String artifact) {
+        record Dispatch(String campaign, boolean rollback) {}
+        var runs = db.query("""
+            select i.run_id,i.rollback_release from platform_fleet_gate g
+            join platform_fleet_run r on r.id=g.active_run and r.approved_by is not null and r.approved_at is not null
+            join platform_fleet_item i on i.run_id=r.id and i.deployment_id=? and i.target_id=?
+            join platform_fleet_claim c on c.item_id=i.id and c.deployment_id=i.deployment_id
+            where g.slot=1 and c.release_id=? and c.lease_until>current_timestamp and i.mode='EMBEDDED' and i.changed_fields=''
+            """, (rs,n) -> new Dispatch(rs.getString(1),release.equals(rs.getString(2))), brain, target, release);
+        if (runs.isEmpty()) return false;
+        require(runs.size()==1,"FLEET_PLACEMENT_DRIFT");
+        var dispatch = runs.getFirst();
+        var report = read(dispatch.campaign(), !dispatch.rollback());
+        var item = report.items().stream().filter(i -> !"VERIFIED".equals(i.state())).findFirst()
+            .orElseThrow(() -> denied("FLEET_PLACEMENT_DRIFT"));
+        boolean rollback = release.equals(item.rollbackRelease());
+        require(rollback == dispatch.rollback() && brain.equals(item.deploymentId()) && target.equals(item.targetId())
+            && "EMBEDDED".equals(item.mode())
+            && source != null && source.equals(rollback ? item.newRelease() : item.sourceRelease())
+            && version.equals(rollback ? item.sourceVersion() : item.desiredVersion())
+            && artifact.equals(rollback ? item.sourceArtifact() : report.manifest().runtimeArtifact())
+            && (rollback ? "ROLLING_BACK".equals(item.state()) : release.equals(item.newRelease())
+                && item.rollbackRelease()==null && java.util.Set.of("APPLYING","VERIFYING").contains(item.state()))
+            && report.evidence().stream().anyMatch(e -> item.id().equals(e.itemId())
+                && (rollback ? "ROLLBACK" : "APPLY").equals(e.phase())), "FLEET_PLACEMENT_DRIFT");
+        return true;
+    }
+
     // The provider runs after commit, so use the active claim and ordered receipts,
     // not a caller-supplied force flag or a prior campaign for the same Brain.
     boolean forcedDispatch(String brain, String target, String source, String release, String version, String artifact) {

@@ -311,10 +311,20 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
         JsonNode resourceDefaults = readJson(profile.getResourceDefaultsJson());
         validateJvmProfiles(resourceDefaults);
         CoolifyRuntimeDatabaseBinding externalAiState = validateAiStateStorageBeforeEffects(deployment, version, release, profile);
-        ConnectorPlacement placement = ConnectorPlacement.from(readJson(version.getProviderConfigJson()));
+        var existingRuntime = resourceHandleRepository
+            .findFirstByDeploymentIdAndTargetProfileIdAndResourceKindOrderByUpdatedAtDesc(
+                deployment.getId(), profile.getId(), RESOURCE_KIND_APPLICATION
+            )
+            .filter(handle -> StringUtils.hasText(handle.getProviderResourceUuid()));
+        var published = ConnectorPlacement.from(readJson(version.getProviderConfigJson()));
+        var carried = published == ConnectorPlacement.SEPARATE && embeddedContinuation != null
+            ? embeddedContinuation.carryForward(release, existingRuntime.orElse(null), resourceDefaults) : null;
+        ConnectorPlacement placement = carried == null ? published : ConnectorPlacement.EMBEDDED;
         boolean embedded = placement == ConnectorPlacement.EMBEDDED;
-        var placementPin = embedded ? FleetEmbeddedContinuation.checkTarget(embeddedContinuation, deployment.getId(),
-            profile.getId(), resourceDefaults, release.getSourceArtifactId()) : null;
+        var placementPin = published == ConnectorPlacement.EMBEDDED
+            ? FleetEmbeddedContinuation.checkTarget(embeddedContinuation, deployment.getId(),
+                profile.getId(), resourceDefaults, release.getSourceArtifactId())
+            : carried;
         if (embedded) {
             if (!"IMAGE_SOURCE".equals(resolveSourceStrategy(profile, resourceDefaults)))
                 throw ConnectorPlacement.conflict("EMBEDDED_CONNECTOR_REQUIRES_COMPATIBLE_RUNTIME_IMAGE");
@@ -325,11 +335,6 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                 .filter(handle -> StringUtils.hasText(handle.getProviderResourceUuid())).isPresent())
                 throw ConnectorPlacement.conflict("EXISTING_CONNECTOR_REQUIRES_SEPARATE_TARGET");
         }
-        var existingRuntime = resourceHandleRepository
-            .findFirstByDeploymentIdAndTargetProfileIdAndResourceKindOrderByUpdatedAtDesc(
-                deployment.getId(), profile.getId(), RESOURCE_KIND_APPLICATION
-            )
-            .filter(handle -> StringUtils.hasText(handle.getProviderResourceUuid()));
         boolean replacingRuntime = existingRuntime.isPresent();
         var converted = placementPin == null ? null
             : embeddedContinuation.forDispatch(placementPin, release, existingRuntime.orElse(null));
@@ -414,6 +419,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                 deployment,
                 version,
                 release,
+                placement,
                 managedVectorProvisioningResult.effectiveProviderConfig()
             )
         );
@@ -1137,6 +1143,11 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
             runtimeDatabaseBinding,
             managedVectorProvisioningResult
         );
+        if (carried != null) {
+            var record = (ObjectNode) readJson(details);
+            carried.recordContinuation(record, release);
+            details = record.toPrettyString();
+        }
         progressTracker.mergeDetails(details);
 
         return new ProvisioningResult(
@@ -2577,6 +2588,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
                                                                DeploymentEntity deployment,
                                                                DeploymentVersionEntity version,
                                                                DeploymentReleaseEntity release,
+                                                               ConnectorPlacement placement,
                                                                JsonNode providerConfigOverride) {
         String sourceStrategy = resolveSourceStrategy(profile, resourceDefaults);
         if ("GIT_SOURCE".equals(sourceStrategy)) {
@@ -2636,7 +2648,7 @@ public class CoolifyDeploymentProvider implements DeploymentProvisioningProvider
             RailwayServicePlanSummary vectorizationRunner = plan.services() == null ? null : plan.services().vectorizationRunner();
             return new CoolifyProvisioningSource(
                 sourceStrategy,
-                ConnectorPlacement.from(readJson(version.getProviderConfigJson())),
+                placement,
                 resolveSourceArtifact(release, resourceDefaults),
                 plan,
                 runtime,

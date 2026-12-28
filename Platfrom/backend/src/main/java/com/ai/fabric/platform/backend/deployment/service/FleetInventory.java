@@ -65,6 +65,15 @@ public class FleetInventory {
                         when exists(select 1 from deployment_provider_resource_handles h
                           where h.release_id=r.id and h.resource_kind='RETAINED_CONNECTOR'
                           and h.status='STOPPED') then 'EMBEDDED'
+                        -- After a replacement the stopped connector still belongs to the conversion release.
+                        when r.status='APPLIED_VERIFIED' and r.verification_status='PASSED' and exists (
+                          select 1 from platform_fleet_item i join platform_fleet_run f on f.id=i.run_id
+                          join deployment_provider_resource_handles h on h.release_id=i.new_release
+                          where i.deployment_id=d.id and i.target_id=r.target_profile_id and i.new_release=r.id
+                            and i.mode='EMBEDDED' and i.state='VERIFIED' and f.state='VERIFIED'
+                            and f.approved_at is not null and h.resource_kind='APPLICATION'
+                            and h.status in ('ACTIVE','RUNNING_HEALTHY')
+                        ) then 'EMBEDDED'
                    end end as connector
             from platform_deployments d
             left join ranked r on r.deployment_id=d.id and r.rn=1
