@@ -153,6 +153,13 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
 
     @Override public Map<String,Object> drainStatus() { return journal.drainStatus(false); }
 
+    WorkerUpgrade upgrade(RuntimeAuthContext auth, String expectedRelease, String workflowHash) {
+        if (journal == null || !release.equals(expectedRelease) || !bundle.contentHash().equals(workflowHash)
+                || !tenant.equals(auth.getTenantId()) || !customer.equals(auth.getCustomerId())
+                || !deployment.equals(auth.getDeploymentId())) throw WorkerJournal.missing();
+        return journal.upgrade;
+    }
+
     Map<String,Object> beginDrain(String expectedRelease, RuntimeResolvedIdentity caller) {
         consistent(release.equals(expectedRelease));
         String subject = caller.getAuthContext().getSubjectId();
@@ -257,6 +264,7 @@ public final class WorkerRuntime implements WorkflowAssistanceStatus.WorkerReadi
     private JsonNode admit(String ref, ObjectNode input, RuntimeAuthContext auth, GoalExecutionClaim parent,
                            WorkflowGoalProgress.Delegation assignment, String ownerHash) {
         String application = binding.required("applicationSubject").textValue();
+        journal.checkAdmission(ref, application);
         var s = mapper.createObjectNode().put("specialistId", profile.id()).put("bindingId", binding.path("bindingId").asText())
             .put("deployment", deployment).put("tenant", tenant).put("customer", customer).put("release", release)
             .put("bindingHash", bundle.contentHash()).put("applicationSubject", application)

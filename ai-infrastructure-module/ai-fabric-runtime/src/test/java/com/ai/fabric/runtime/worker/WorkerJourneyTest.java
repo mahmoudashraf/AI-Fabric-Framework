@@ -387,6 +387,55 @@ class WorkerJourneyTest {
         });
     }
 
+    private Object maintenance(WorkerUpgradeController endpoint, RuntimeRequestAuthResolver auth, String phase,
+                               ObjectNode command, RuntimeAuthContext identity) {
+        var request = new org.springframework.mock.web.MockHttpServletRequest();
+        request.setContent(command.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        when(auth.resolveVerifiedPrivateContext(request,"worker upgrade"))
+            .thenReturn(RuntimeResolvedIdentity.builder().authContext(identity).build());
+        try { return endpoint.command(request,phase); }
+        catch (java.io.IOException invalid) { throw new AssertionError(invalid); }
+    }
+
+    @Test void signedFleetStopUsesTheGovernedCancelAndWaitsForBothReceipts() {
+        withStartedWorker(() -> {
+            remoteStart(true);
+            var calls = new ArrayList<String>();
+            cleanupTools((action,args) -> { calls.add(action); return reply(args,"cancelled",2); });
+            var host = openRegistry();
+            var auth = mock(RuntimeRequestAuthResolver.class);
+            var endpoint = new WorkerUpgradeController(auth,host,mapper,"target");
+            var command = mapper.createObjectNode().put("targetId","target").put("releaseId","v1")
+                .put("workflowHash","artifact").put("scope","a".repeat(64));
+            var identity = owner.getAuthContext().toBuilder().subjectType(RuntimeAuthSubjectType.SYSTEM_PROCESS)
+                .subjectId("platform-fleet-upgrade").grantedScopes(List.of("runtime:admin:worker-upgrade:preview"))
+                .sessionId(AdaptiveReview.digest(command.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8))).build();
+            assertThatThrownBy(() -> maintenance(endpoint,auth,"preview",command,owner.getAuthContext()))
+                .isInstanceOf(ResponseStatusException.class);
+            host.beginDrain("v1",owner);
+            var preview = (WorkerUpgrade.Preview)maintenance(endpoint,auth,"preview",command,identity);
+            assertThat(preview.operationId()).isNotNull();
+            command.put("operationId",preview.operationId()).put("reason","RECOVERY");
+            var confirmed = identity.toBuilder().grantedScopes(List.of("runtime:admin:worker-upgrade:confirm"))
+                .sessionId(AdaptiveReview.digest(command.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8))).build();
+            assertThatThrownBy(() -> maintenance(endpoint,auth,"confirm",command,identity))
+                .isInstanceOf(ResponseStatusException.class);
+            assertThatThrownBy(() -> maintenance(endpoint,auth,"confirm",command.deepCopy().put("reason","SECURITY"),confirmed))
+                .isInstanceOf(ResponseStatusException.class);
+            maintenance(endpoint,auth,"confirm",command,confirmed);
+            tick();
+            verify(gateway).controlGoal(eq("run"),eq(GoalExecutionControl.CANCEL),any());
+            assertThat(calls).containsExactly("cancel");
+            assertThat(host.drainStatus()).containsEntry("pending",1L);
+            localTerminal(ExecutionHandleStatus.CANCELLED);
+            tick(); // Deliver the final timeline entry before parking the resolved job.
+            tick();
+            assertThat(host.drainStatus()).containsEntry("pending",0L);
+            assertThatThrownBy(() -> runtime.start(owner,"another",input)).hasMessageContaining("WORKER_RELEASE_DRAINING");
+            host.stop();
+        });
+    }
+
     @Test void lostCancelResponseUsesStatusAcrossRestartAndNeverRepeatsTheWrite() {
         withStartedWorker(() -> {
             remoteStart(true);

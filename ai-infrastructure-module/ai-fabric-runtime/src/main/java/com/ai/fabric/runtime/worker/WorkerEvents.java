@@ -49,6 +49,14 @@ final class WorkerEvents {
             s.path("events").path(s.path("terminalSequence").asText()).at("/event/jobId"));
     }
 
+    static boolean unresolvedCommand(JsonNode row) {
+        if (!row.has("pending")) return false;
+        // A signed terminal readback resolves the safety of a lost cancel (not
+        // whether it caused the stop). It cannot settle a lost start or steer.
+        return !"cancel".equals(row.path("commandKinds").path(row.path("pending").asText()).textValue())
+            || !row.has("jobId") || !row.has("startIntent") || remotePending(row);
+    }
+
     static void terminalReceipt(ObjectNode s, String state) {
         if (TERMINAL.contains(state) || "already_terminal".equals(state)) {
             s.put("terminalReceipt", state);

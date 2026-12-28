@@ -1,6 +1,8 @@
 package com.ai.fabric.platform.backend.deployment.service;
 
 import com.ai.fabric.platform.backend.deployment.entity.*;
+import com.ai.fabric.platform.backend.deployment.authority.DeploymentRuntimeAuthorityService;
+import com.ai.fabric.platform.backend.deployment.budget.ProviderUsageRuntimeClient;
 import com.ai.fabric.platform.backend.deployment.lifecycle.DeploymentTargetMutationService;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentReleaseSummary;
 import com.ai.fabric.platform.backend.deployment.model.DeploymentSourceArtifactSummary;
@@ -159,6 +161,64 @@ class FleetCoordinatorTest {
 
     private Report running() {
         return step(step(service.preview(plan),Op.APPROVE,null),Op.START,null);
+    }
+
+    @Test void workStopRequiresPreparedCanaryAndOneExplicitConfirmationWithoutApplying() throws Exception {
+        var contexts = mock(DeploymentTargetContextService.class);
+        var authority = mock(DeploymentRuntimeAuthorityService.class);
+        var runtime = mock(ProviderUsageRuntimeClient.class);
+        var stops = new FleetWorkStop(ledger,service,inspection,contexts,authority,runtime,mapper);
+        var r = running();
+        var item = r.items().getFirst().id();
+        var id = r.run().id();
+        var stale = new FleetWorkStop.Review(r.run().revision(),r.run().scopeHash());
+        assertThatThrownBy(() -> stops.preview(id,item,stale)).hasMessageContaining("FLEET_DRAIN_REQUIRED");
+        var drained = step(r,Op.DRAIN,proof(r,"PREPARE","old",0));
+        var review = new FleetWorkStop.Review(drained.run().revision(),drained.run().scopeHash());
+        assertThatThrownBy(() -> stops.preview(id,item,stale)).hasMessageContaining("FLEET_STALE_REVIEW");
+        assertThatThrownBy(() -> stops.preview(id,"another",review)).hasMessageContaining("FLEET_DRAIN_REQUIRED");
+        login(PlatformRole.CUSTOMER_ADMIN);
+        assertThatThrownBy(() -> stops.preview(id,item,review)).hasMessageContaining("FLEET_OPERATOR_REQUIRED");
+        verifyNoInteractions(runtime);
+        login(PlatformRole.PLATFORM_ADMIN);
+        source.version().setBehaviorConfigJson("""
+            {"workflowAssistance":{"enabled":true,"entryPoint":"BUSINESS_CHAT","contentHash":"hash",
+            "profiles":[{"id":"review","execution":"EXTERNAL"}]}}
+            """);
+        when(contexts.resolveOwnedRead("brain","worker","old",null,null)).thenReturn(
+            new DeploymentTargetContextService.Context(source.brain(),null,source.current(),source.version(),"https://runtime",null));
+        var operation = UUID.randomUUID().toString();
+        when(runtime.workerUpgrade(eq("https://runtime"),anyBoolean(),any(),any())).thenAnswer(call -> {
+            var body = mapper.readTree((byte[])call.getArgument(2));
+            var result = mapper.createObjectNode().put("operationId",operation).put("releaseId","old");
+            result.set("scope",body.required("scope"));
+            if ((boolean)call.getArgument(1)) {
+                assertThat(body.path("reason").asText()).isEqualTo("RECOVERY");
+                return result.put("cancellations",1).put("expiredDeliveries",0);
+            }
+            result.put("draining",true).put("expiresAt",System.currentTimeMillis()+120000)
+                .putArray("work").addObject().put("reference",hex).put("route","CHAT").put("action","REQUEST_CANCEL");
+            return result;
+        });
+        var preview = stops.preview(id,item,review);
+        login("other",PlatformRole.PLATFORM_ADMIN);
+        assertThat(stops.preview(id,item,review).scope()).isNotEqualTo(preview.scope());
+        login(PlatformRole.PLATFORM_ADMIN);
+        var wrong = new FleetWorkStop.Confirmation(review,operation,"another",FleetWorkStop.Reason.RECOVERY);
+        assertThatThrownBy(() -> stops.confirm(id,item,wrong)).hasMessageContaining("FLEET_STOP_CONFIRMATION_REQUIRED");
+        var request = new FleetWorkStop.Confirmation(review,operation,"brain",FleetWorkStop.Reason.RECOVERY);
+        var accepted = stops.confirm(id,item,request);
+        assertThat(accepted.items().getFirst().state()).isEqualTo("DRAINING");
+        assertThat(accepted.evidence().getLast().phase()).isEqualTo("STOP_WORK_RECOVERY");
+        assertThat(stops.confirm(id,item,request).run().revision()).isEqualTo(accepted.run().revision());
+        verify(runtime,times(1)).workerUpgrade(anyString(),eq(true),any(),any());
+        verify(deployments,never()).applyVersion(any(),any(),any(),any(),any(),any());
+        assertThatThrownBy(() -> step(accepted,Op.APPLY,proof(accepted,"PREPARE","old",0)))
+            .hasMessageContaining("FLEET_FRESH_PROOF_REQUIRED");
+        assertThatThrownBy(() -> step(accepted,Op.APPLY,proof(accepted,"DRAINED","old",-60)))
+            .hasMessageContaining("FLEET_POST_STOP_PROOF_REQUIRED");
+        assertThatThrownBy(() -> step(accepted,Op.RELEASE,proof(accepted,"REOPENED","old",-60)))
+            .hasMessageContaining("FLEET_POST_STOP_PROOF_REQUIRED");
     }
 
     private Command handoff(Report r, String owner, String release, int skew) throws Exception {

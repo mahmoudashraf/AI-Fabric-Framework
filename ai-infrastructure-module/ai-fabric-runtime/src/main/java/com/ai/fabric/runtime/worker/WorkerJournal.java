@@ -25,6 +25,7 @@ final class WorkerJournal {
     private final ObjectMapper mapper;
     private final DurableExecutionSecurity security;
     private final String releaseId;
+    final WorkerUpgrade upgrade;
 
     WorkerJournal(DataSource source, ObjectMapper mapper, DurableExecutionSecurity security) {
         this(source, mapper, security, "local");
@@ -50,6 +51,7 @@ final class WorkerJournal {
         db.execute("create index if not exists loomai_worker_due on loomai_worker_run(due)");
         db.execute("create table if not exists loomai_worker_nonce (digest varchar(128) primary key, expires bigint not null)");
         db.execute("create table if not exists loomai_worker_release (release_id varchar(160) primary key, draining boolean not null)");
+        upgrade = new WorkerUpgrade(this, db, tx, security, releaseId);
         try {
             db.update("insert into loomai_worker_release(release_id,draining) values (?,false)", releaseId);
         } catch (org.springframework.dao.DuplicateKeyException restart) {
@@ -68,7 +70,7 @@ final class WorkerJournal {
                     (rs, n) -> rs.getString(1), cursor, Long.MAX_VALUE, Long.MAX_VALUE);
                 for (String ref : batch) {
                     var row = load(ref, false);
-                    if (WorkerEvents.remotePending(row) || ReviewDelivery.pending(row))
+                    if (WorkerEvents.remotePending(row) || ReviewDelivery.pending(row) || WorkerEvents.unresolvedCommand(row))
                         db.update("update loomai_worker_run set payload=?,due=0 where ref=?", encode(ref,row.put("due",0)),ref);
                 }
                 return batch;
@@ -78,7 +80,7 @@ final class WorkerJournal {
         }
     }
 
-    private boolean draining() {
+    boolean draining() {
         return Boolean.TRUE.equals(db.queryForObject(
             "select draining from loomai_worker_release where release_id=? for update", Boolean.class, releaseId));
     }
@@ -128,6 +130,23 @@ final class WorkerJournal {
             (rs, n) -> rs.getString(1), parent);
     }
 
+    // Avoid claiming a new application grant on a closed release. admit() repeats the
+    // check under the admission lock after the remote authorization round trip.
+    void checkAdmission(String ref, String subject) {
+        tx.executeWithoutResult(status -> {
+            boolean closed = draining();
+            if (db.queryForObject("select count(*) from loomai_worker_run where ref=?", Integer.class, ref) == 0)
+                requireOpen(closed, subject);
+        });
+    }
+
+    private void requireOpen(boolean closed, String subject) {
+        if (closed || subject != null && db.queryForObject(
+            "select count(*) from loomai_worker_drain where release_id=? and subject_digest=?", Integer.class,
+            releaseId, security.canonicalHash(subject)) != 0)
+            throw new ResponseStatusException(CONFLICT, "WORKER_RELEASE_DRAINING");
+    }
+
     void admit(String ref, ObjectNode state) {
         tx.executeWithoutResult(txStatus -> {
             // Serialize admission with the irreversible release drain, including across replicas.
@@ -137,10 +156,7 @@ final class WorkerJournal {
                     throw new ResponseStatusException(CONFLICT, "WORKER_REQUEST_CONFLICT");
                 return;
             }
-            if (closed || state.has("applicationSubject") && db.queryForObject(
-                "select count(*) from loomai_worker_drain where release_id=? and subject_digest=?", Integer.class,
-                releaseId, security.canonicalHash(state.required("applicationSubject").textValue())) != 0)
-                throw new ResponseStatusException(CONFLICT, "WORKER_RELEASE_DRAINING");
+            requireOpen(closed, state.path("applicationSubject").textValue());
             if (state.has("grantExpiry")) {
                 // One approval cannot start a second job through either entry point.
                 var grant = security.canonicalHash(List.of(state.required("deployment"), state.required("tenant"),
@@ -160,6 +176,12 @@ final class WorkerJournal {
     ObjectNode read(String ref) { return load(ref, false); }
 
     private ObjectNode load(String ref, boolean lock) {
+        var state = protectedRow(ref, lock);
+        if (state.has("retiredUnconfirmed")) throw new ResponseStatusException(GONE, "WORKER_HISTORY_EXPIRED");
+        return state;
+    }
+
+    ObjectNode protectedRow(String ref, boolean lock) {
         var encoded = db.query("select payload from loomai_worker_run where ref=?" + (lock ? " for update" : ""),
             (rs, n) -> rs.getString(1), ref).stream().findFirst().orElseThrow(WorkerJournal::missing);
         ObjectNode state;
@@ -168,7 +190,6 @@ final class WorkerJournal {
         } catch (Exception invalid) {
             throw new IllegalStateException("WORKER_PROTECTED_STATE_UNAVAILABLE");
         }
-        if (state.has("retiredUnconfirmed")) throw new ResponseStatusException(GONE, "WORKER_HISTORY_EXPIRED");
         return state;
     }
 
@@ -183,7 +204,7 @@ final class WorkerJournal {
             var state = load(ref, true);
             var result = operation.apply(state);
             // Only a resolved remote job may be parked outside the drain count.
-            if (state.has("purge") && WorkerEvents.remotePending(state)
+            if (state.has("purge") && (WorkerEvents.remotePending(state) || WorkerEvents.unresolvedCommand(state) || ReviewDelivery.pending(state))
                     && state.path("due").asLong() > state.path("purge").asLong()) {
                 state.set("due", state.get("purge"));
             }
@@ -202,10 +223,15 @@ final class WorkerJournal {
                 (rs, n) -> rs.getString(1), now);
             for (String ref : expired) {
                 var row = load(ref, false);
-                if (WorkerEvents.remotePending(row) || ReviewDelivery.pending(row)) {
+                if (WorkerEvents.remotePending(row) || ReviewDelivery.pending(row) || WorkerEvents.unresolvedCommand(row)) {
                     // Retention erases the review, not the release fence. MAX/MAX is pending but never dispatched.
                     var fence = mapper.createObjectNode().put("retiredUnconfirmed", true);
                     fence.set("release", row.get("release"));
+                    // Keep the distinction after erasure. Unknown dispatch is never just a missing ACK.
+                    if (WorkerUpgrade.expiredDelivery(row, System.currentTimeMillis())) {
+                        fence.put("expiredDelivery", true).set("reviewDigest", row.required("reviewDigest"));
+                        fence.put("chat", row.has("parentGoalId"));
+                    }
                     db.update("update loomai_worker_run set payload=?,due=?,purge_after=? where ref=?",
                         encode(ref, fence), Long.MAX_VALUE, Long.MAX_VALUE, ref);
                 } else db.update("delete from loomai_worker_run where ref=?", ref);

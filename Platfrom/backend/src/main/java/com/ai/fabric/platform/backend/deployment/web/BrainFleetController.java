@@ -18,6 +18,19 @@ public class BrainFleetController {
     private final FleetReleaseTrust trust;
     private final FleetConsumerHandoff handoff;
     private final FleetPlacement placement;
+    private final FleetWorkStop workStop;
+
+    @PostMapping("/runs/{id}/items/{item}/stop-work/preview")
+    public FleetWorkStop.Preview previewStop(@PathVariable String id, @PathVariable String item,
+                                              @RequestBody FleetWorkStop.Review review) {
+        return workStop.preview(id,item,review);
+    }
+
+    @PostMapping("/runs/{id}/items/{item}/stop-work/confirm")
+    public FleetLedger.Report confirmStop(@PathVariable String id, @PathVariable String item,
+                                           @RequestBody FleetWorkStop.Confirmation confirmation) {
+        return workStop.confirm(id,item,confirmation);
+    }
 
     @PostMapping("/placements")
     public FleetLedger.Report embed(@RequestBody FleetPlacement.Request request) {

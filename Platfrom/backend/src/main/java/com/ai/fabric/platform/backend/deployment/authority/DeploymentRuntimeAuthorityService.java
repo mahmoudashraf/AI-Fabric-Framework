@@ -379,6 +379,22 @@ public class DeploymentRuntimeAuthorityService {
             List.of(RuntimePrivateAccessSupport.SCOPE_RUNTIME_ADMIN_OVERVIEW), Duration.ofMinutes(2));
     }
 
+    /** The assertion authorizes exactly one maintenance phase and the exact bytes of its request. */
+    @Transactional
+    public Map<String, String> issueWorkerUpgradeHeaders(DeploymentEntity deployment, DeploymentReleaseEntity release,
+                                                        byte[] body, boolean confirm) {
+        if (release == null || body == null || body.length > 4096) throw conflict("Worker upgrade scope required.");
+        var version = versions.findById(required(release.getDeploymentVersionId()))
+            .orElseThrow(() -> conflict("Worker version is unavailable."));
+        var checked = requirePersistedReleaseUnchanged(deployment, version, release, ReleaseCheck.DRAIN);
+        requireProvisioned(workerRelease(release.getId()));
+        String digest;
+        try { digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body)); }
+        catch (java.security.NoSuchAlgorithmException impossible) { throw new IllegalStateException(impossible); }
+        return headers(checked.binding(), "platform-fleet-upgrade", "SYSTEM_PROCESS", "sha256:" + digest, false,
+            List.of("runtime:admin:worker-upgrade:" + (confirm ? "confirm" : "preview")), Duration.ofSeconds(45));
+    }
+
     /** Fixed read-only scopes for the post-provisioning worker; never an operator impersonation. */
     @Transactional
     public Map<String, String> issueReleaseVerificationHeaders(DeploymentEntity deployment,

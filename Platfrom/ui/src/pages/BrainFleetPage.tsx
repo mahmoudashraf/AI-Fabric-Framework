@@ -1,8 +1,8 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Alert, Box, Button, Checkbox, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle,
   Divider, IconButton, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material'
-import { CloudUploadRounded, DownloadRounded, RefreshRounded } from '@mui/icons-material'
+import { CloudUploadRounded, DownloadRounded, RefreshRounded, StopCircleOutlined } from '@mui/icons-material'
 import { platformRequest } from '../api/platformApi'
 import { usePlatformAuth } from '../auth/PlatformAuthProvider'
 
@@ -25,8 +25,112 @@ const control: Record<string,string> = { approve: 'Approve plan', start: 'Start 
   resume: 'Resume', drain: 'Prepare drain', apply: 'Apply upgrade', verify: 'Check release', rollback: 'Restore previous release' }
 const itemActions = ['drain','apply','recheck','reindex','verify','rollback','release','fail']
 function reasonLabel(reason: string) {
+  const stop = /^STOP_REQUESTED_(\d+)_EXPIRED_DELIVERIES_(\d+)$/.exec(reason)
+  if (stop) return `Cancellation requests: ${stop[1]} · Expired deliveries retired: ${stop[2]}`
   const count = /^REINDEX_(\d+)_OF_(\d+)$/.exec(reason)
   return count ? `${count[1]} of ${count[2]} documents indexed` : label(reason)
+}
+
+const impact = {
+  REQUEST_CANCEL: 'Request cancellation',
+  RETIRE_EXPIRED_DELIVERY: 'Retire expired delivery without acknowledgment',
+  SETTLING: 'Awaiting settlement',
+  UNRESOLVED: 'Unresolved operation'
+}
+type StopPreview = { operationId: string | null; releaseId: string; expiresAt: number; draining: boolean
+  work: { reference: string; route: 'DIRECT' | 'CHAT'; action: keyof typeof impact }[] }
+
+function StopForUpgrade({ run, item, disabled, refresh }: {
+  run: Run; item: Item; disabled: boolean; refresh: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [pending, setPending] = useState(false)
+  const [preview, setPreview] = useState<StopPreview>()
+  const [typed, setTyped] = useState('')
+  const [reason, setReason] = useState('')
+  const [error, setError] = useState('')
+  const [expired, setExpired] = useState(false)
+  const path = root + '/runs/' + encodeURIComponent(run.id) + '/items/' + encodeURIComponent(item.id) + '/stop-work/'
+  const review = { revision: run.revision, scopeHash: run.scopeHash }
+  const unresolved = preview?.work.some(w => w.action === 'UNRESOLVED')
+  const actionable = !!preview?.operationId && preview.draining && !unresolved && !expired
+  useEffect(() => {
+    if (!preview?.operationId) return
+    const timeout = window.setTimeout(() => setExpired(true), Math.max(0, preview.expiresAt - Date.now()))
+    return () => window.clearTimeout(timeout)
+  }, [preview])
+  async function inspect() {
+    setOpen(true); setPending(true); setPreview(undefined); setError(''); setTyped(''); setReason(''); setExpired(false)
+    try {
+      const result = await platformRequest<StopPreview>(path + 'preview',
+        { method: 'POST', body: JSON.stringify(review) }, 'default', undefined, { timeoutMs: 90000 })
+      if (result.releaseId !== item.sourceRelease) throw new Error()
+      setPreview(result)
+    } catch (e) {
+      setError(e instanceof Error && e.message === 'FLEET_NO_WORKER_DRAIN'
+        ? 'This release does not use external workers.' : 'Could not verify the current worker list. No stop was requested.')
+    } finally { setPending(false) }
+  }
+  async function stop() {
+    if (!actionable || pending || !reason || typed !== item.deploymentId || Date.now() >= preview.expiresAt) return
+    setPending(true)
+    try {
+      await platformRequest<Report>(path + 'confirm', { method: 'POST', body: JSON.stringify({
+        review, operationId: preview.operationId, reason, confirmDeploymentId: typed
+      }) }, 'default', undefined, { timeoutMs: 90000 })
+      setOpen(false)
+    } catch {
+      setError('Stop not confirmed. Check the current work and release history before continuing.')
+      setPreview(undefined)
+    } finally { setPending(false); refresh() }
+  }
+  return <>
+    <Button disabled={disabled || pending} color="error" variant="outlined" startIcon={<StopCircleOutlined />}
+      onClick={() => void inspect()}>Stop work for upgrade</Button>
+    <Dialog open={open} fullWidth maxWidth="sm" onClose={() => { if (!pending) setOpen(false) }}>
+      <DialogTitle>Stop work for upgrade</DialogTitle>
+      <DialogContent sx={{ overflowWrap: 'anywhere' }}>
+        <Stack spacing={2}>
+          <Box>
+            <Typography fontWeight={600}>{item.deploymentId} · {run.environment}</Typography>
+            <Typography variant="body2">{item.targetId} · {item.sourceRelease} → {item.desiredVersion}</Typography>
+          </Box>
+          {pending && <CircularProgress size={24} aria-label="Checking worker state" />}
+          {error && <Alert severity="error">{error}</Alert>}
+          {preview && <>
+            <Typography variant="subtitle2">External worker operations: {preview.work.length}</Typography>
+            {preview.work.length > 0 && <Stack spacing={1} sx={{ maxHeight: 200, overflow: 'auto' }}>
+              {preview.work.map(w => <Box key={w.reference}>
+                <Typography variant="body2">{impact[w.action]}</Typography>
+                <Typography variant="caption" color="text.secondary">{w.route === 'CHAT' ? 'Specialist chat' : 'Direct review'} · {w.reference.slice(-12)}</Typography>
+              </Box>)}
+            </Stack>}
+            {unresolved ? <Alert severity="error">An operation has an unknown outcome. Reconcile it before stopping work.</Alert>
+              : !preview.draining ? <Alert severity="warning">Waiting for all applications to close worker admissions.</Alert>
+              : expired ? <Alert severity="warning">This preview expired. Refresh before confirming.</Alert>
+              : !actionable ? <Alert severity="info">{preview.work.length ? 'Waiting for final receipts.' : 'No pending worker operations.'}</Alert>
+              : <>
+                <Alert severity="warning">Stopped reviews will not restart on rollback. Expired deliveries stay unacknowledged.
+                  The upgrade still requires a verified empty drain.</Alert>
+                <TextField select label="Reason" size="small" value={reason} disabled={pending} onChange={e => setReason(e.target.value)}>
+                  <MenuItem value="MAINTENANCE">Planned maintenance</MenuItem>
+                  <MenuItem value="RECOVERY">Service recovery</MenuItem>
+                  <MenuItem value="SECURITY">Security response</MenuItem>
+                </TextField>
+                <TextField label="Confirm Brain ID" size="small" value={typed} disabled={pending} autoComplete="off"
+                  onChange={e => setTyped(e.target.value)} helperText={'Confirmation expires ' + date(new Date(preview.expiresAt).toISOString())} />
+              </>}
+          </>}
+        </Stack>
+      </DialogContent>
+      <DialogActions sx={{ flexWrap: 'wrap' }}>
+        <Button disabled={pending} onClick={() => setOpen(false)}>Back</Button>
+        <Button disabled={pending} onClick={() => void inspect()}>Refresh</Button>
+        {actionable && <Button color="error" variant="contained" disabled={pending || !reason || typed !== item.deploymentId}
+          onClick={() => void stop()}>Confirm stop</Button>}
+      </DialogActions>
+    </Dialog>
+  </>
 }
 
 function download(report: Report) {
@@ -157,7 +261,11 @@ export function BrainFleetPage() {
       <Stack {...line}>{actions.some(a => itemActions.includes(a)) && filePicker}
         {actions.map(op => <Button key={op} disabled={busy || (!signed && itemActions.includes(op) && op !== 'verify')}
           variant={['cancel','pause'].includes(op) ? 'outlined' : 'contained'}
-          onClick={() => ['apply','recheck','reindex','rollback','cancel','approve'].includes(op) ? setConfirm(op) : void send(op)}>{control[op]}</Button>)}</Stack>
+          onClick={() => ['apply','recheck','reindex','rollback','cancel','approve'].includes(op) ? setConfirm(op) : void send(op)}>{control[op]}</Button>)}
+        {running && !placement && !pending && next?.state === 'DRAINING' && next.mode !== 'MANAGED_ASSISTANT' &&
+          <StopForUpgrade key={run.id + ':' + run.revision} run={run} item={next} disabled={busy || !signingConfigured}
+            refresh={() => { setSigned(undefined); refresh() }} />}
+      </Stack>
       <Typography component="h2" variant="subtitle1" fontWeight={700}>Release history</Typography>
       {plan.evidence.slice().reverse().map(e => <Stack {...line} key={e.revision}>
         <Typography variant="body2">{date(e.at)} · {label(e.phase)} · {label(e.outcome)}</Typography>

@@ -51,6 +51,12 @@ public class ProviderUsageRuntimeClient {
         return exchange(baseUrl, "/api/admin/indexing/overview", null, headers, com.fasterxml.jackson.databind.JsonNode.class);
     }
 
+    public com.fasterxml.jackson.databind.JsonNode workerUpgrade(String baseUrl, boolean confirm, byte[] body,
+                                                                Map<String, String> headers) {
+        return exchange(baseUrl, "/api/admin/worker-upgrade/" + (confirm ? "confirm" : "preview"),
+            body, headers, com.fasterxml.jackson.databind.JsonNode.class, 65_536);
+    }
+
     public StoreReceipt initialize(String baseUrl, SafeAllowanceProjection allowance, Map<String, String> headers) {
         return initialize(baseUrl, allowance, headers, ProviderUsagePurpose.GENERATION);
     }
@@ -120,7 +126,8 @@ public class ProviderUsageRuntimeClient {
                 .header("Accept", "application/json");
             if (body == null) request.GET();
             else request.header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
+                .POST(body instanceof byte[] bytes ? HttpRequest.BodyPublishers.ofByteArray(bytes)
+                    : HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body)));
             headers.forEach((name, value) -> {
                 if (name == null || name.isBlank() || value == null || value.isBlank()) throw new IllegalArgumentException();
                 request.header(name, value);

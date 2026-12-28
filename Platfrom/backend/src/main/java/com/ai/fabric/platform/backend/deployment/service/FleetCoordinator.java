@@ -240,6 +240,24 @@ public class FleetCoordinator {
         return status(id);
     }
 
+    record StopTarget(Report report, Item item, FleetInspection.Snapshot source) {}
+
+    // Caller holds the fleet gate. An approval to stop work cannot select another
+    // canary or substitute a new candidate after the signed preparation step.
+    StopTarget stopTarget(String id, String itemId, long revision, String scopeHash) {
+        var report = ledger.read(id,true);
+        var run = report.run();
+        require(run.revision()==revision && run.scopeHash().equals(scopeHash),"FLEET_STALE_REVIEW");
+        var item = report.items().stream().filter(i -> !"VERIFIED".equals(i.state())).findFirst()
+            .orElseThrow(() -> denied("FLEET_ALREADY_COMPLETE"));
+        require(run.approvedBy()!=null && "RUNNING".equals(run.state()) && item.id().equals(itemId)
+            && "DRAINING".equals(item.state()) && item.newRelease()==null && !FleetPlacement.MODE.equals(item.mode())
+            && report.evidence().stream().anyMatch(e -> itemId.equals(e.itemId()) && "DRAIN".equals(e.phase())),
+            "FLEET_DRAIN_REQUIRED");
+        inspection.checkRelease(report.manifest());
+        return new StopTarget(report,item,preflight(item,report.manifest()));
+    }
+
     private void compatible(Item i,String version,String artifact) {
         require(deployments.listCompatibleSourceArtifacts(i.deploymentId(),version).stream()
             .anyMatch(a -> artifact.equals(a.id())),"FLEET_ARTIFACT_INCOMPATIBLE");
@@ -326,7 +344,13 @@ public class FleetCoordinator {
             }
         }
         if ("MOUNT_RECHECK".equals(phase)) checks.addAll(List.of("readOnlyMount","noDispatch"));
-        return trust.proof(request.observation(),report.run().scopeHash(),phase,report.run().environment(),
+        var proof = trust.proof(request.observation(),report.run().scopeHash(),phase,report.run().environment(),
             item.deploymentId(),item.targetId(),release,image,checks);
+        if ("DRAINED".equals(phase) || "REOPENED".equals(phase)) {
+            require(report.evidence().stream()
+                .filter(e -> item.id().equals(e.itemId()) && e.phase().startsWith("STOP_WORK_"))
+                .allMatch(e -> proof.observedAt() > e.at().getEpochSecond()), "FLEET_POST_STOP_PROOF_REQUIRED");
+        }
+        return proof;
     }
 }

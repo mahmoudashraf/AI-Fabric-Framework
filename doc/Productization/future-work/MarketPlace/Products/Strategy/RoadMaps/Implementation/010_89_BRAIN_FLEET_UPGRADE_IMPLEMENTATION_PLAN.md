@@ -111,6 +111,52 @@ No batch passes with an unknown, skipped mandatory check or unresolved item.
    security, reuse consent, downgrade a database or reset usage. If rollback
    is incompatible, isolate that target and escalate.
 
+### Stop work for upgrade
+
+Normal drain remains the default. For an approved Fleet canary in DRAINING,
+an authenticated Platform administrator can instead request a bounded stop of
+external worker reviews. This is not "Cancel plan", a provider process kill,
+or authority to stop unrelated jobs. The **serving** Runtime must implement
+the current maintenance contract. There is no legacy adapter or database
+override. A replacement image cannot retroactively add this feature.
+
+1. Close new starts, keep signed callbacks available, and collect each
+   application's existing authenticated drain vote. Prepare the Fleet drain
+   using the signed PREPARE observation. Preview before confirmation in
+   **Brain fleet > Stop work for upgrade**. An open release can be inspected
+   but cannot be stopped. A preview covers at most 128 pending operations;
+   an oversized inventory is refused rather than truncated.
+2. POST `/api/platform/brain-upgrades/runs/{run}/items/{item}/stop-work/preview`
+   with `{revision, scopeHash}`. The server rechecks placement, release,
+   candidate and authority. The outgoing Runtime returns opaque references,
+   direct/chat routes, dispositions and, only if actionable, a two-minute
+   approval ID. It binds the operator and exact plan to the work snapshot.
+   The private assertion is scoped to one phase and the exact request body.
+3. Verify the affected operations, select MAINTENANCE, RECOVERY or SECURITY,
+   and enter the exact deployment ID. POST the sibling `stop-work/confirm`
+   with `{review: {revision, scopeHash}, operationId, confirmDeploymentId, reason}`.
+   Confirmation serializes against admission and changes to the worker rows.
+   Drift requires a new preview. An identical retry returns the prior receipt,
+   not another cancellation. Never reuse approval after changing the plan.
+4. REQUEST_CANCEL schedules the existing governed cancellation path (including
+   the parent goal for chat); it does not prove remote shutdown. SETTLING work
+   is left alone. RETIRE_EXPIRED_DELIVERY records an expired, unacknowledged
+   outcome without inventing an ACK, replaying a delivery or changing usage.
+   Only proven terminal work is eligible. Unconfirmed starts, writes, foreign
+   releases, event gaps or ambiguous retained markers block the whole stop.
+   The Runtime records an immutable per-item disposition and evidence digest;
+   the Fleet history records actor, reason, plan revision and receipt digest.
+5. Recheck the work list and actual release. Apply still requires the exact
+   authenticated release and workflow, draining=true, pending=0 and independent
+   DRAINED evidence collected after the stop. A stop never starts deployment.
+   Keep all other checks in step 4, including reservations, ownership and
+   rollback verification. Do not restart stopped reviews on rollback.
+
+Local checks: WorkerUpgradeTest, WorkerJourneyTest, WorkerEventsTest,
+FleetCoordinatorTest, ExternalWorkerReleaseTest and
+`node Platfrom/ui/scripts/fleet-work-stop.browser.mjs`. These are not live
+release evidence.
+
 ## 5. Console and APIs
 
 Add an operator-only Fleet view to Operations, not a global customer control.

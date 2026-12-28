@@ -15,7 +15,7 @@ final class ReviewDelivery {
     private ReviewDelivery() {}
 
     static boolean pending(JsonNode row) {
-        return row.has("decisionProfile") && !row.has("reviewAck");
+        return row.has("decisionProfile") && !row.has("reviewAck") && !row.has("deliveryRetiredBy");
     }
 
     static void stage(ObjectMapper mapper, ObjectNode row, ExecutionHandleStatus terminal,
