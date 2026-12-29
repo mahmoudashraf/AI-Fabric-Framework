@@ -60,7 +60,10 @@ public class AuthoringProperties {
     public void setDeploymentId(String value) { deploymentId = value; }
     public String getCustomerId() { return customerId; }
     public void setCustomerId(String value) { customerId = value; }
-    public String getTenantId() { return tenantId; }
+    public String getTenantId() {
+        // The Platform binds one deployment per tenant. Never displace the existing assistant.
+        return fleetManaged() ? tenantId + "-" + deploymentId : tenantId;
+    }
     public void setTenantId(String value) { tenantId = value; }
     public String getIssuer() { return issuer; }
     public void setIssuer(String value) { issuer = value; }

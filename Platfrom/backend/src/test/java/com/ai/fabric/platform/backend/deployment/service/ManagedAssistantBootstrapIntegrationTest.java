@@ -74,6 +74,11 @@ class ManagedAssistantBootstrapIntegrationTest {
     @AfterEach void clearAuthentication() { PlatformTestSecurity.clearAuthentication(); }
 
     @Test void fleetTemplatePublishesAnEmbeddedAutonomousTeamWithNormalPrivateAuthority() throws Exception {
+        var legacy = new AuthoringProperties();
+        owner(true, legacy.getCustomerId(), legacy.getTenantId());
+        service.createManagedConfigurationAssistant("staging", legacy, template);
+        assertThat(fleet.getCustomerId()).isEqualTo(legacy.getCustomerId());
+        assertThat(fleet.getTenantId()).isNotEqualTo(legacy.getTenantId());
         var target = new DeploymentTargetProfileEntity();
         target.setId(fleet.getFleetTargetId());
         target.setName("Private embedded");
@@ -91,6 +96,8 @@ class ManagedAssistantBootstrapIntegrationTest {
         var installed = bootstrap.installFleetDraft(request, "staging");
         entities.flush();
         entities.clear();
+        assertThat(deployments.findById(legacy.getDeploymentId()).orElseThrow().getTenantId()).isEqualTo(legacy.getTenantId());
+        assertThat(deployments.findById(installed.deploymentId()).orElseThrow().getTenantId()).isEqualTo(fleet.getTenantId());
         var callback = secrets.resolveSecretForDeployment(fleet.getApiKeySecretRef(), installed.deploymentId(), target.getId());
         assertThat(callback).isNotBlank();
         assertThat(bootstrap.installFleetDraft(request, "staging")).isEqualTo(installed);
@@ -224,11 +231,15 @@ class ManagedAssistantBootstrapIntegrationTest {
         return mapper.readTree(drafts.findById(deployment.getActiveDraftId()).orElseThrow().getProviderConfigJson());
     }
     private Owner owner(boolean managed) {
+        String suffix = UUID.randomUUID().toString();
+        return owner(managed, "cus-" + suffix, "ten-" + suffix);
+    }
+    private Owner owner(boolean managed, String customerId, String tenantId) {
         String suffix = UUID.randomUUID().toString(); Instant now = Instant.now();
-        var customer = new PlatformCustomerEntity(); customer.setId("cus-" + suffix); customer.setSlug("customer-" + suffix);
+        var customer = new PlatformCustomerEntity(); customer.setId(customerId); customer.setSlug("customer-" + suffix);
         customer.setName("Bootstrap fixture"); customer.setStatus("ACTIVE"); customer.setPlatformManaged(managed);
         customer.setCreatedAt(now); customer.setUpdatedAt(now); customers.saveAndFlush(customer);
-        var tenant = new PlatformTenantEntity(); tenant.setId("ten-" + suffix); tenant.setSlug("tenant-" + suffix);
+        var tenant = new PlatformTenantEntity(); tenant.setId(tenantId); tenant.setSlug("tenant-" + suffix);
         tenant.setCustomerId(customer.getId()); tenant.setName("Bootstrap fixture"); tenant.setStatus("ACTIVE"); tenant.setPlatformManaged(managed);
         tenant.setCreatedAt(now); tenant.setUpdatedAt(now); tenants.saveAndFlush(tenant);
         return new Owner(customer.getId(), tenant.getId());
