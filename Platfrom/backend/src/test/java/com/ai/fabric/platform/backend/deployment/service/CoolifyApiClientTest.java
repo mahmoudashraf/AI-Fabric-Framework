@@ -692,6 +692,38 @@ class CoolifyApiClientTest {
     }
 
     @Test
+    void embeddedUpgradeWritesRedactedSettingsWithoutDeletingOrWeakeningThem() throws Exception {
+        var server = HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        var hidden = "{\"uuid\":\"secret\",\"key\":\"KEY\",\"is_shown_once\":true,\"is_literal\":true}";
+        var selector = "{\"uuid\":\"mode\",\"key\":\"LOOMAI_CONNECTOR_PLACEMENT\",\"value\":\"EMBEDDED\",\"is_literal\":true}";
+        var rows = new AtomicReference<>("[" + hidden + "," + selector + "]");
+        var writes = new AtomicInteger();
+        var deletes = new AtomicInteger();
+        server.createContext("/api/v1/applications/app/envs", exchange -> {
+            if ("GET".equals(exchange.getRequestMethod())) sendJson(exchange, 200, rows.get());
+            else if ("PATCH".equals(exchange.getRequestMethod()) && exchange.getRequestURI().getPath().endsWith("/bulk")) {
+                writes.incrementAndGet();
+                sendJson(exchange, 200, objectMapper.readTree(exchange.getRequestBody()).get("data").toString());
+            } else {
+                if ("DELETE".equals(exchange.getRequestMethod())) deletes.incrementAndGet();
+                sendJson(exchange, 403, "{}");
+            }
+        });
+        server.start();
+        try {
+            var client = new CoolifyApiClient(objectMapper);
+            var values = List.of(new CoolifyEnvVar(ConnectorPlacement.SELECTOR, "EMBEDDED", false, true, false, false),
+                new CoolifyEnvVar("KEY", "new", false, true, false, true));
+            assertThat(client.updateEnvironmentVariables(connection(server), "app", values)).isEqualTo(2);
+            rows.set("[" + hidden + "," + hidden + "," + selector + "]");
+            assertThatThrownBy(() -> client.updateEnvironmentVariables(connection(server), "app", values))
+                .hasMessageContaining("Conflicting");
+            assertThat(writes.get()).isEqualTo(1);
+            assertThat(deletes.get()).isZero();
+        } finally { server.stop(0); }
+    }
+
+    @Test
     void updateEnvironmentVariablesReplacesOnlyStaleShownOnceSecretsBeforeUpsert() throws Exception {
         AtomicInteger deleteRequests = new AtomicInteger();
         AtomicReference<String> deletedPath = new AtomicReference<>();

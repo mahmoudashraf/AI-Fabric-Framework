@@ -406,6 +406,14 @@ public class CoolifyApiClient {
 
         JsonNode existing = environmentInventory(connection, uuid);
         Map<EnvIdentity, List<CoolifyEnvRecord>> existingByIdentity = environmentRecords(existing, desired.keySet());
+        // A restricted controller omits protected values. Absence is not evidence of a
+        // stale secret and must not trigger delete-and-recreate on an embedded upgrade.
+        var placement = desired.get(new EnvIdentity(ConnectorPlacement.SELECTOR, false));
+        if (placement != null && ConnectorPlacement.EMBEDDED.name().equals(placement.value())
+            && existingByIdentity.entrySet().stream().anyMatch(entry ->
+                desired.get(entry.getKey()).shownOnce() && entry.getValue().stream().anyMatch(row -> row.value() == null))) {
+            return replaceReviewedEnvironment(connection, uuid, envVars);
+        }
         List<CoolifyEnvVar> changed = new ArrayList<>();
         for (Map.Entry<EnvIdentity, CoolifyEnvVar> entry : desired.entrySet()) {
             List<CoolifyEnvRecord> records = existingByIdentity.getOrDefault(entry.getKey(), List.of());
