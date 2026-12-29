@@ -132,9 +132,12 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
             throw new IllegalArgumentException("RUNTIME_BUDGET_GOAL_AUTHORITY_REQUIRED");
         try {
             if (rootReceipt.trackedTurn() == null) budgets.requireActive();
+            else if ("configuration:author".equals(requiredScope)) {
+                rootReceipt = budgets.trackedAuthoringSegment(rootReceipt, identity);
+            }
             else {
                 boolean application = com.ai.fabric.runtime.workflow.WorkflowAssistanceBundle.APPLICATION_SCOPE.equals(requiredScope);
-                if (!application && !"worker:start".equals(requiredScope) && !"configuration:author".equals(requiredScope))
+                if (!application && !"worker:start".equals(requiredScope))
                     throw new BudgetException(BudgetException.Code.SCOPE_MISMATCH);
                 budgets.requireTrackedTurn(rootReceipt.trackedTurn(), auth, application ? "chat:query" : requiredScope);
             }
@@ -306,6 +309,7 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
 
     /** A durable segment with a local, revocable fence in addition to full live authorization. */
     public interface SegmentGuard extends OrchestrationTurnGuard {
+        default void verifyActive() {}
         void verifyCheckpoint();
         default void verifyBoundary(ai.fabric.intent.orchestration.workflow.WorkflowBoundary boundary) {
             if (boundary.checkpoint()) verifyCheckpoint();
@@ -367,6 +371,9 @@ public final class RuntimeBudgetTurnScopes implements OpenAiBudgetInvocation.Cap
 
         private void verifyBudget() {
             requireOwnerScope();
+            // Yield an expired segment for normal lease renewal before checking its matching receipt.
+            if (receipt != null && receipt.trackedTurn() != null && delegate instanceof SegmentGuard segment)
+                segment.verifyActive();
             try {
                 if (receipt != null && receipt.trackedTurn() != null) budgets.requireTrackedTurn(receipt.trackedTurn(), null, null);
                 else budgets.requireActive();

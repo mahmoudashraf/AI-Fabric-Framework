@@ -42,17 +42,17 @@ final class WorkflowSegmentGuard implements RuntimeBudgetTurnScopes.SegmentGuard
         this.renew = renew;
     }
 
-    private void active() {
+    @Override public void verifyActive() {
         if (!open) throw new OrchestrationControlException("AUTHORING_SEGMENT_RELEASED", "The segment lease was released.");
         if (!clock.instant().isBefore(deadline)) throw new WorkflowAllowance.Stop("WORKFLOW_AUTHORITY_EXPIRED");
         if (failure.get() != null) throw denied(failure.get());
     }
 
     private void checkFence() {
-        active();
+        verifyActive();
         turn.verifyBeforeOrchestration();
         fence.run();
-        active();
+        verifyActive();
     }
 
     @Override public void verifyCheckpoint() { verifyBoundary(WorkflowBoundary.LOOP); }

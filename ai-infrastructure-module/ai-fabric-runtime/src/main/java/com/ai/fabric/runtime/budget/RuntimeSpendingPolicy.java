@@ -102,6 +102,10 @@ public final class RuntimeSpendingPolicy {
     ChatReceipt admit(StoreReceipt store, RuntimeAuthContext auth, String scope) {
         var policy = current(store);
         if (policy.mode == Mode.ENFORCED) return null;
+        return admit(store, auth, scope, policy);
+    }
+
+    private ChatReceipt admit(StoreReceipt store, RuntimeAuthContext auth, String scope, Policy policy) {
         var ingress = UUID.randomUUID();
         long now = clock.instant().getEpochSecond();
         long until = auth.getExpiresAt().getEpochSecond();
@@ -118,15 +122,34 @@ public final class RuntimeSpendingPolicy {
 
     void require(StoreReceipt store, TrackedTurn receipt, RuntimeAuthContext auth, String requiredScope) {
         var policy = current(store);
+        if (matchedUntil(store, receipt, auth, requiredScope, policy) <= clock.instant().getEpochSecond()) throw denied();
+    }
+
+    ChatReceipt authoringSegment(StoreReceipt store, ChatReceipt root, RuntimeAuthContext auth) {
+        var policy = current(store);
+        long until = matchedUntil(store, root.trackedTurn(), auth, "configuration:author", policy);
+        // The host has revalidated the durable goal and obtained a fresh signed assertion.
+        // Never extend an old transport receipt or move the goal to a different policy revision.
+        long freshUntil = auth.getExpiresAt().getEpochSecond();
+        if (freshUntil <= clock.instant().getEpochSecond()) throw denied();
+        if (freshUntil == until) return root;
+        if (assignment(auth) != null) throw denied(); // Assigned actions are single use, not renewable goals.
+        return admit(store, auth, "configuration:author", policy);
+    }
+
+    private long matchedUntil(StoreReceipt store, TrackedTurn receipt, RuntimeAuthContext auth, String requiredScope, Policy policy) {
         if (policy.mode != Mode.TRACK_ONLY || !release.equals(receipt.releaseId())) throw denied();
         var matched = db.query("""
-            SELECT required_scope,principal_sha256,assignment_sha256 FROM provider_budget_policy_ingress
-            WHERE approval_id=? AND revision=? AND ingress_id=? AND release_id=? AND authority_until>?
-            """, (row, i) -> auth == null || tenant.equals(auth.getTenantId())
-                && row.getString(1).equals(requiredScope) && row.getString(2).equals(principal(auth, requiredScope))
-                && Objects.equals(row.getString(3), assignment(auth)),
-            store.approvalId(), policy.revision, receipt.ingressId().toString(), release, clock.instant().getEpochSecond());
-        if (!matched.equals(java.util.List.of(true))) throw denied();
+            SELECT required_scope,principal_sha256,assignment_sha256,authority_until FROM provider_budget_policy_ingress
+            WHERE approval_id=? AND revision=? AND ingress_id=? AND release_id=?
+            """, (row, i) -> {
+                if (auth != null && (!tenant.equals(auth.getTenantId()) || !row.getString(1).equals(requiredScope)
+                    || !row.getString(2).equals(principal(auth, requiredScope))
+                    || !Objects.equals(row.getString(3), assignment(auth)))) throw denied();
+                return row.getLong(4);
+            }, store.approvalId(), policy.revision, receipt.ingressId().toString(), release);
+        if (matched.size() != 1) throw denied();
+        return matched.get(0);
     }
 
     private static String principal(RuntimeAuthContext auth, String scope) {

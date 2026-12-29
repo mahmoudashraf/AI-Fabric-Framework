@@ -198,6 +198,13 @@ public final class RuntimeBudgetBindingService {
         return store.accounting().approval();
     }
 
+    ChatReceipt trackedAuthoringSegment(ChatReceipt root, RuntimeResolvedIdentity identity) {
+        var auth = requireVerifiedDeployment(identity);
+        var store = readStore();
+        if (spending == null || !usable(store)) throw failure(NOT_ACTIVE);
+        return spending.authoringSegment(store.binding(), root, auth);
+    }
+
     public Approval requireTrackedWorker(ChatReceipt receipt, RuntimeResolvedIdentity identity) {
         var auth = requireVerifiedDeployment(identity);
         if (receipt.trackedTurn() == null || auth.getGrantedScopes() == null || !auth.getGrantedScopes().contains("worker:start"))

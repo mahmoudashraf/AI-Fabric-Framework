@@ -167,6 +167,61 @@ class RuntimeSpendingPolicyTest extends RuntimeBudgetFixture.TestScope {
         assertThat(health.health().getStatus().getCode()).isEqualTo("DOWN");
     }
 
+    @Test void renewedAuthoringSegmentTracksAfterIngressExpiryWithoutRevivingOldAuthority() {
+        service.setSpendingPolicy(command(0, TRACK_ONLY), "admin");
+        var original = caller("owner", "session", ASSIGNMENT).getAuthContext().toBuilder()
+            .grantedScopes(List.of("configuration:author")).expiresAt(now.plusSeconds(120)).build();
+        var root = service.recordVerifiedAuthoringIngress(RuntimeResolvedIdentity.builder().authContext(original).build());
+        var later = Clock.offset(clock, Duration.ofSeconds(121));
+        var restored = service(RELEASE, later);
+        var turns = new RuntimeBudgetTurnScopes(restored);
+        var guard = mock(RuntimeBudgetTurnScopes.SegmentGuard.class);
+        var fresh = original.toBuilder().expiresAt(now.plusSeconds(240)).build();
+        var renewed = RuntimeResolvedIdentity.builder().authContext(fresh).build();
+        var after = new JdbcProviderBudgetLedger(fixture.dataSource, later);
+        assertThatThrownBy(() -> after.reserveTrackedAttempt("test", SCOPE, root.trackedTurn(), UUID.randomUUID(), BOUND))
+            .isInstanceOf(BudgetException.class).hasMessage("EXPIRED");
+        for (var wrong : List.of(fresh.toBuilder().sessionId("other").build(),
+                fresh.toBuilder().subjectId("other").build(),
+                fresh.toBuilder().grantedScopes(List.of("configuration:author", ASSIGNMENT)).build())) {
+            var changed = RuntimeResolvedIdentity.builder().authContext(wrong).build();
+            assertThatThrownBy(() -> turns.openGoalSegment(changed, root, guard))
+                .isInstanceOf(OrchestrationControlException.class);
+        }
+        assertThatThrownBy(() -> new RuntimeBudgetTurnScopes(service("other", later)).openGoalSegment(renewed, root, guard))
+            .isInstanceOf(OrchestrationControlException.class);
+        var attempt = UUID.randomUUID();
+        try (var turn = turns.openGoalSegment(renewed, root, guard)) {
+            turn.verifyBeforeOrchestration();
+            verify(guard).verifyActive();
+            var receipt = turns.capture(OpenAiBudgetInvocation.Operation.CHAT_COMPLETION).trackedTurn();
+            assertThat(receipt).isNotEqualTo(root.trackedTurn());
+            assertThat(after.reserveTrackedAttempt("test", SCOPE, receipt, attempt, BOUND).newlyReserved()).isTrue();
+            after.settle("test", SCOPE, attempt, new Usage(10, 20, 100), "receipt");
+            var end = new JdbcProviderBudgetLedger(fixture.dataSource, Clock.offset(clock, Duration.ofSeconds(240)));
+            assertThatThrownBy(() -> end.reserveTrackedAttempt("test", SCOPE, receipt, UUID.randomUUID(), BOUND))
+                .isInstanceOf(BudgetException.class).hasMessage("EXPIRED");
+        }
+        assertThatThrownBy(() -> restored.requireTrackedTurn(root.trackedTurn(), null, null)).isInstanceOf(BudgetException.class);
+        assertThat(restored.spendingPolicy().tracked()).isEqualTo(new RuntimeSpendingPolicy.Totals(2, 1, 1, 0, 10, 20, 100));
+        assertThat(restored.readCurrent().chatAttempts()).isZero();
+        restored.setSpendingPolicy(command(1, ENFORCED), "admin");
+        restored.setSpendingPolicy(command(2, TRACK_ONLY), "admin");
+        assertThatThrownBy(() -> turns.openGoalSegment(renewed, root, guard)).isInstanceOf(OrchestrationControlException.class);
+    }
+
+    @Test void trackedSegmentCannotReissueSingleUseAssignments() {
+        service.setSpendingPolicy(command(0, TRACK_ONLY), "admin");
+        var auth = caller("owner", "session", ASSIGNMENT).getAuthContext().toBuilder()
+            .grantedScopes(List.of("configuration:author", ASSIGNMENT)).build();
+        var root = service.recordVerifiedAuthoringIngress(RuntimeResolvedIdentity.builder().authContext(auth).build());
+        var fresh = RuntimeResolvedIdentity.builder().authContext(auth.toBuilder().expiresAt(now.plusSeconds(600)).build()).build();
+        var turns = new RuntimeBudgetTurnScopes(service);
+        assertThatThrownBy(() -> turns.openGoalSegment(fresh, root, mock(OrchestrationTurnGuard.class)))
+            .isInstanceOf(OrchestrationControlException.class);
+        assertThat(service.spendingPolicy().tracked().admissions()).isOne();
+    }
+
     @Test void plainChatAndWorkerAreIndependentAndTasksStayEnforced() {
         service.setSpendingPolicy(command(0,TRACK_ONLY),"admin");
         var owner = caller("owner","session",ASSIGNMENT).getAuthContext().toBuilder();
