@@ -2238,7 +2238,9 @@ public class DeploymentService {
             && release.getId().equals(run.getReleaseId()) && version.getId().equals(run.getDeploymentVersionId())
             && deployment.getId().equals(run.getDeploymentId()),"FLEET_RECHECK_NOT_REQUESTED");
         var details=(ObjectNode)readJson(release.getProvisioningDetailsJson());
-        if ("FAILED".equals(item.state())) {
+        if (permit.environmentRecovery()) {
+            embeddedContinuation.requireEnvironmentFailure(release,details,item.sourceRelease());
+        } else if ("FAILED".equals(item.state())) {
             FleetEmbeddedContinuation.requireDeskRegistrationFailure(release,details);
             FleetReleaseTrust.require(embeddedContinuation.installed(item.deploymentId(),item.targetId(),item.sourceRelease()),
                 "FLEET_PLACEMENT_DRIFT");
@@ -2249,8 +2251,9 @@ public class DeploymentService {
         FleetReleaseTrust.require(operationKey.equals(auth.operationKey()) && PlatformSecurityContext.actorIdOrSystem().equals(auth.actorId()),
             "FLEET_APPLY_RECEIPT_MISSING");
         runtimeAuthorityService.requireReleaseUnchangedForProvisioning(deployment,version,release);
-        details.put("forceRecheck",run.getId());
-        details.set("previousForceProgress",details.remove("progress"));
+        details.put(permit.environmentRecovery() ? "environmentRecheck" : "forceRecheck",run.getId());
+        details.set(permit.environmentRecovery() ? "previousEnvironmentProgress" : "previousForceProgress",
+            details.remove("progress"));
         release.setProvisioningDetailsJson(details.toString());
         queueReviewedRetry(deployment,release,"Stopped writer recheck queued.");
         platformAuditService.record("FLEET_FORCE_RECHECK_REQUESTED","DEPLOYMENT_RELEASE",release.getId(),

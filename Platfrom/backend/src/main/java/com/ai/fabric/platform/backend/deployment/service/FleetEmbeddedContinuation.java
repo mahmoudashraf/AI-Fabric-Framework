@@ -113,21 +113,58 @@ final class FleetEmbeddedContinuation {
     static void requireDeskRegistrationFailure(DeploymentReleaseEntity release, JsonNode details) {
         require("502 BAD_GATEWAY \"LoomAI Desk is unavailable; no successful activation was recorded.\""
             .equals(release.getErrorMessage()),"FLEET_RECHECK_NOT_REQUESTED");
-        requirePreDispatchFailure(release,details,List.of("queue_release","preflight_verification","prepare_apply",
+        requirePreDispatchFailure(release,details,DESK_STEPS);
+    }
+
+    private static final List<String> DESK_STEPS = List.of("queue_release","preflight_verification","prepare_apply",
             "coolify_preflight","prepare_desk_target_binding","ensure_deployment_execution_secrets",
             "resolve_coolify_source","resolve_coolify_customer_scope","reconcile_coolify_runtime_application",
             "record_coolify_runtime_handle_provisional","reconcile_coolify_document_source_storage",
-            "register_desk_target_callback","apply_failed"));
+            "register_desk_target_callback","apply_failed");
+
+    // Partial settings are reconciled from inventory only for the same stopped app,
+    // after the failed Desk registration and before any deployment dispatch.
+    void requireEnvironmentFailure(DeploymentReleaseEntity release, JsonNode details, String source) {
+        var handle = handles.findFirstByDeploymentIdAndTargetProfileIdAndResourceKindOrderByUpdatedAtDesc(
+            release.getDeploymentId(), release.getTargetProfileId(), "APPLICATION").orElseThrow(() -> FleetReleaseTrust.denied(DRIFT));
+        require(source.equals(handle.getReleaseId()), DRIFT);
+        var pin = verify(release.getDeploymentId(), release.getTargetProfileId(), handle, read(handle.getMetadataJson()));
+        require(("Coolify API request failed with HTTP 429 for /applications/" + pin.application() + "/envs.")
+                .equals(release.getErrorMessage())
+            && !details.path("forceRecheck").asText("").isBlank() && !details.has("environmentRecheck")
+            && !details.path("forceRecheck").asText().equals(release.getVerificationRunId()),
+            "FLEET_RECHECK_NOT_REQUESTED");
+        requireSteps(details.at("/previousForceProgress/steps"), DESK_STEPS);
+        requireFailedRelease(release);
+        requireSteps(details.at("/progress/steps"),List.of("preflight_verification","prepare_apply",
+            "coolify_preflight","prepare_desk_target_binding","ensure_deployment_execution_secrets",
+            "resolve_coolify_source","resolve_coolify_customer_scope","reconcile_coolify_runtime_application",
+            "record_coolify_runtime_handle_provisional","reconcile_coolify_document_source_storage",
+            "register_desk_target_callback","reconcile_coolify_runtime_database",
+            "record_coolify_runtime_database_handle_provisional","remove_inactive_coolify_retrieval_environment",
+            "configure_coolify_runtime_environment","apply_failed"));
     }
 
     private static void requirePreDispatchFailure(DeploymentReleaseEntity release, JsonNode details, List<String> order) {
-        var steps=details.at("/progress/steps");
+        require(!details.has("forceRecheck"),"FLEET_RECHECK_NOT_REQUESTED");
+        requireFailedRelease(release);
+        requireSteps(details.at("/progress/steps"),order);
+    }
+
+    private static void requireFailedRelease(DeploymentReleaseEntity release) {
         require("FAILED".equals(release.getStatus()) && "FAILED".equals(release.getProvisioningStatus())
             && "SKIPPED".equals(release.getVerificationStatus()) && "apply_failed".equals(release.getCurrentStepKey())
-            && release.getProviderResourceHandleId()==null
-            && !details.has("forceRecheck") && steps.isArray() && steps.size()==order.size(),"FLEET_RECHECK_NOT_REQUESTED");
+            && release.getProviderResourceHandleId()==null,"FLEET_RECHECK_NOT_REQUESTED");
+    }
+
+    private static void requireSteps(JsonNode steps,List<String> order) {
+        require(steps.isArray() && steps.size()==order.size(),"FLEET_RECHECK_NOT_REQUESTED");
         for (int n=0;n<order.size();n++) {
-            String status=switch(n) {case 0 -> "QUEUED"; case 2 -> "RUNNING"; default -> n>=order.size()-2 ? "FAILED" : "COMPLETED";};
+            String status=switch(order.get(n)) {
+                case "queue_release" -> "QUEUED";
+                case "prepare_apply" -> "RUNNING";
+                default -> n>=order.size()-2 ? "FAILED" : "COMPLETED";
+            };
             require(order.get(n).equals(steps.get(n).path("key").asText())
                 && status.equals(steps.get(n).path("status").asText()),"FLEET_RECHECK_NOT_REQUESTED");
         }

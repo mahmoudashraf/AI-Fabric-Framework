@@ -290,7 +290,15 @@ class FleetCoordinatorTest {
         var recovered=tx.execute(status->step(failed,Op.RECHECK,desk));
         assertThat(recovered.run().state()).isEqualTo("APPLYING");
         assertThat(ledger.embeddedDispatch("brain","worker","old","new",version,"dsa-new")).isTrue();
-        assertThatThrownBy(()->step(step(recovered,Op.VERIFY,null),Op.RECHECK,desk)).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+        var secondFailure=step(recovered,Op.VERIFY,null);
+        assertThatThrownBy(()->step(secondFailure,Op.RECHECK,desk)).hasMessageContaining("FLEET_FRESH_PROOF_REQUIRED");
+        Thread.sleep(1100);
+        verified.add("environmentReadback");
+        var env=sign("observation",new Proof("staging","brain","worker","new",run.scopeHash(),"ENVIRONMENT_RECHECK",
+            digest,digest,Instant.now().getEpochSecond(),1000,500,10,verified));
+        var resumed=tx.execute(status->step(secondFailure,Op.RECHECK,env));
+        assertThat(resumed.run().state()).isEqualTo("APPLYING");
+        assertThatThrownBy(()->step(step(resumed,Op.VERIFY,null),Op.RECHECK,env)).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
     }
 
     @Test void workStopRequiresPreparedCanaryAndOneExplicitConfirmationWithoutApplying() throws Exception {

@@ -21,6 +21,17 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class CoolifyApiClientTest {
+    @Test
+    void lowRateWindowOnlySlowsEnvironmentReconciliation() {
+        for (String remaining : List.of("0","5","6","unknown")) {
+            var headers = java.net.http.HttpHeaders.of(java.util.Map.of(
+                "X-RateLimit-Limit",List.of("200"),"X-RateLimit-Remaining",List.of(remaining)), (k,v)->true);
+            assertThat(CoolifyApiClient.pauseSettingsBatch("/applications/app/envs",headers))
+                .isEqualTo("0".equals(remaining) || "5".equals(remaining));
+            assertThat(CoolifyApiClient.pauseSettingsBatch("/applications/app/start",headers)).isFalse();
+        }
+    }
+
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 

@@ -1245,6 +1245,11 @@ public class CoolifyApiClient {
                         sanitizedPath(path)
                     );
                 }
+                // Preview settings can require hundreds of separate writes. Leave room
+                // for other callers and wait out the minute, never replay a mutation.
+                if (pauseSettingsBatch(path, response.headers())) {
+                    Thread.sleep(Duration.ofSeconds(61));
+                }
                 return readJson(response.body());
             }
             throw new CoolifyApiException(
@@ -1271,6 +1276,16 @@ public class CoolifyApiClient {
             sanitizedPath(path),
             cause
         );
+    }
+
+    static boolean pauseSettingsBatch(String path, java.net.http.HttpHeaders headers) {
+        if (!path.startsWith("/applications/") || !path.contains("/envs")) return false;
+        try {
+            return headers.firstValueAsLong("X-RateLimit-Limit").orElse(0) >= 20
+                && headers.firstValueAsLong("X-RateLimit-Remaining").orElse(Long.MAX_VALUE) <= 5;
+        } catch (NumberFormatException invalidHeader) {
+            return false;
+        }
     }
 
     private boolean isRetryable(int statusCode) {

@@ -24,8 +24,14 @@ public class FleetCoordinator {
     // This capability never crosses the HTTP boundary. Only a checked, stopped canary gets one.
     static final class Replacement {
         private final Item item;
-        private Replacement(Item item) { this.item = item; }
+        private final boolean environmentRecovery;
+        private Replacement(Item item) { this(item, false); }
+        private Replacement(Item item, boolean environmentRecovery) {
+            this.item = item;
+            this.environmentRecovery = environmentRecovery;
+        }
         Item item() { return item; }
+        boolean environmentRecovery() { return environmentRecovery; }
     }
     public enum Op { APPROVE, START, PAUSE, RESUME, CANCEL, DRAIN, RELEASE, APPLY, RECHECK, REINDEX, VERIFY, FAIL, ROLLBACK }
     private final FleetLedger ledger;
@@ -278,9 +284,12 @@ public class FleetCoordinator {
                         if (pending && "FAILED".equals(run.state()) && "FAILED".equals(current.state())
                                 && "RELEASE_NOT_VERIFIED".equals(current.reason()) && "EMBEDDED".equals(current.mode())
                                 && current.rollbackRelease()==null && current.changedFields().isEmpty()) {
-                            require(report.evidence().stream().noneMatch(e -> itemId.equals(e.itemId()) && "RECHECK".equals(e.phase())),
-                                "FLEET_RECHECK_NOT_REQUESTED");
-                            proof=proof(report,current,request,"DESK_RECHECK",current.newRelease(),report.manifest().runtime().index());
+                            long rechecks = report.evidence().stream()
+                                .filter(e -> itemId.equals(e.itemId()) && "RECHECK".equals(e.phase())).count();
+                            require(rechecks <= 1,"FLEET_RECHECK_NOT_REQUESTED");
+                            boolean environment = rechecks == 1;
+                            proof=proof(report,current,request,environment ? "ENVIRONMENT_RECHECK" : "DESK_RECHECK",
+                                current.newRelease(),report.manifest().runtime().index());
                             require(proof.observedAt()>report.evidence().getLast().at().getEpochSecond(),"FLEET_FRESH_PROOF_REQUIRED");
                             // Renew only this same claim. The force receipt, failed step and original
                             // operator are checked before commit; a mismatch rolls back the renewal.
@@ -289,7 +298,7 @@ public class FleetCoordinator {
                             require(ledger.forcedDispatch(current.deploymentId(),current.targetId(),current.sourceRelease(),
                                 current.newRelease(),current.desiredVersion(),report.manifest().runtimeArtifact()),
                                 "FLEET_RECHECK_NOT_REQUESTED");
-                            deployments.recheckStoppedWriter(new Replacement(current),report.manifest().runtimeArtifact(),
+                            deployments.recheckStoppedWriter(new Replacement(current,environment),report.manifest().runtimeArtifact(),
                                 ledger.applyKey(itemId,actor));
                             state="APPLYING";
                             break;
@@ -486,7 +495,7 @@ public class FleetCoordinator {
             case "PREPARE" -> checks.addAll(List.of("registry","backup","restore","compatibility","clients","owner"));
             case "FORCED" -> checks.addAll(List.of("oldWriterStopped","admissionsClosed","workAbandoned",
                 "noReplay","sameDatabase","exclusive","backup","clients","compatibleSchema"));
-            case "DESK_RECHECK" -> checks.addAll(List.of("oldWriterStopped","admissionsClosed","noDispatch",
+            case "DESK_RECHECK","ENVIRONMENT_RECHECK" -> checks.addAll(List.of("oldWriterStopped","admissionsClosed","noDispatch",
                 "noReplay","sameDatabase","exclusive","backup","clients","compatibleSchema","deskReachable","idle"));
             case "DRAINED","ROLLBACK","INDEX_RECHECK","MOUNT_RECHECK" -> checks.addAll(List.of("drained","idle","exclusive","backup","clients","compatibleSchema"));
             default -> checks.addAll(List.of("permissions","isolation","readback","journey","clients","savedResult"));
@@ -503,7 +512,10 @@ public class FleetCoordinator {
         if ("MOUNT_RECHECK".equals(phase)) checks.addAll(List.of("readOnlyMount","noDispatch"));
         var proof = trust.proof(request.observation(),report.run().scopeHash(),phase,report.run().environment(),
             item.deploymentId(),item.targetId(),release,image,checks);
-        if ("FORCE_STOP".equals(item.state()) || "FORCED".equals(phase) || "DESK_RECHECK".equals(phase)) {
+        if ("ENVIRONMENT_RECHECK".equals(phase))
+            require(proof.checks().contains("environmentReadback"),"FLEET_FRESH_PROOF_REQUIRED");
+        if ("FORCE_STOP".equals(item.state()) || "FORCED".equals(phase) || "DESK_RECHECK".equals(phase)
+                || "ENVIRONMENT_RECHECK".equals(phase)) {
             var authorization = report.evidence().stream().filter(e -> item.id().equals(e.itemId())
                 && e.phase().startsWith("FORCE_")).findFirst().orElseThrow(() -> denied("FLEET_FORCE_NOT_APPROVED"));
             require(proof.observedAt()>authorization.at().getEpochSecond()

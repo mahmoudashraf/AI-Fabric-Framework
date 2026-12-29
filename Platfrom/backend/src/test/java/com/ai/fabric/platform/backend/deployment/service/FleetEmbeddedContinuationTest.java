@@ -221,6 +221,45 @@ class FleetEmbeddedContinuationTest {
     }
 
     @Test
+    void settingsRecoveryRequiresTheSameAppAndBothExactPreDispatchTraces() {
+        var failed=new DeploymentReleaseEntity();
+        failed.setDeploymentId("brain");
+        failed.setTargetProfileId("worker");
+        failed.setVerificationRunId("next");
+        failed.setStatus("FAILED");
+        failed.setProvisioningStatus("FAILED");
+        failed.setVerificationStatus("SKIPPED");
+        failed.setCurrentStepKey("apply_failed");
+        var details=mapper.createObjectNode().put("forceRecheck","first");
+        var previous=details.putObject("previousForceProgress").putArray("steps");
+        var current=details.putObject("progress").putArray("steps");
+        previous.addObject().put("key","queue_release").put("status","QUEUED");
+        for (String key:List.of("preflight_verification","prepare_apply","coolify_preflight","prepare_desk_target_binding",
+                "ensure_deployment_execution_secrets","resolve_coolify_source","resolve_coolify_customer_scope",
+                "reconcile_coolify_runtime_application","record_coolify_runtime_handle_provisional",
+                "reconcile_coolify_document_source_storage","register_desk_target_callback")) {
+            String status="prepare_apply".equals(key)?"RUNNING":"COMPLETED";
+            previous.addObject().put("key",key).put("status","register_desk_target_callback".equals(key)?"FAILED":status);
+            current.addObject().put("key",key).put("status",status);
+        }
+        previous.addObject().put("key","apply_failed").put("status","FAILED");
+        for (String key:List.of("reconcile_coolify_runtime_database","record_coolify_runtime_database_handle_provisional",
+                "remove_inactive_coolify_retrieval_environment")) current.addObject().put("key",key).put("status","COMPLETED");
+        current.addObject().put("key","configure_coolify_runtime_environment").put("status","FAILED");
+        current.addObject().put("key","apply_failed").put("status","FAILED");
+        Runnable check=()->service.requireEnvironmentFailure(failed,details,"rel");
+        failed.setErrorMessage("Coolify API request failed with HTTP 429 for /applications/other/envs.");
+        assertThatThrownBy(check::run).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+        failed.setErrorMessage("Coolify API request failed with HTTP 429 for /applications/app/envs.");
+        check.run();
+        details.put("environmentRecheck","next");
+        assertThatThrownBy(check::run).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+        details.remove("environmentRecheck");
+        current.addObject().put("key","deploy_application");
+        assertThatThrownBy(check::run).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+    }
+
+    @Test
     void installedOnlyRecognizesTheVerifiedApplicationOnItsCurrentRelease() {
         assertThat(service.installed("brain","worker","rel")).isTrue();
         assertThat(service.installed("brain","worker","another")).isFalse();
