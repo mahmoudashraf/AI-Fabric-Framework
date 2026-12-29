@@ -145,6 +145,31 @@ final class FleetEmbeddedContinuation {
             "configure_coolify_runtime_environment","apply_failed"));
     }
 
+    // A private bridge may go away when the temporary setup instance stops. Only
+    // the completed credential removal before the restricted start is recoverable.
+    static void requireInterruptedBootstrap(DeploymentReleaseEntity release, JsonNode details) {
+        requireFailedRelease(release);
+        require(DeploymentReleaseExecutionService.INTERRUPTED.equals(release.getErrorMessage())
+            && !details.has("bootstrapReapply") && !details.has("previousBootstrapProgress"), "FLEET_RECHECK_NOT_REQUESTED");
+        var steps = details.at("/progress/steps");
+        var tail = List.of("configure_coolify_runtime_environment", "cold_stop_previous_runtime",
+            "trigger_coolify_runtime_deploy", "wait_for_coolify_runtime",
+            "remove_embedded_connector_database_bootstrap_credentials", "apply_failed");
+        int start = steps.size() - tail.size();
+        require(steps.isArray() && start > 0,"FLEET_RECHECK_NOT_REQUESTED");
+        for (int i=0;i<steps.size();i++) {
+            String key=steps.get(i).path("key").asText();
+            if (i<start) {
+                require(!tail.contains(key) && !"start_restricted_embedded_connector".equals(key)
+                    && !"FAILED".equals(steps.get(i).path("status").asText()),"FLEET_RECHECK_NOT_REQUESTED");
+            } else {
+                String expected=i==steps.size()-1 ? "FAILED" : "COMPLETED";
+                require(tail.get(i-start).equals(key) && expected.equals(steps.get(i).path("status").asText()),
+                    "FLEET_RECHECK_NOT_REQUESTED");
+            }
+        }
+    }
+
     private static void requirePreDispatchFailure(DeploymentReleaseEntity release, JsonNode details, List<String> order) {
         require(!details.has("forceRecheck"),"FLEET_RECHECK_NOT_REQUESTED");
         requireFailedRelease(release);

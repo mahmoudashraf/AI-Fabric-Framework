@@ -221,6 +221,33 @@ class FleetEmbeddedContinuationTest {
     }
 
     @Test
+    void interruptedBootstrapRequiresRemovedCredentialsAndNoRestrictedDispatch() {
+        release.setStatus("FAILED");
+        release.setProvisioningStatus("FAILED");
+        release.setVerificationStatus("SKIPPED");
+        release.setCurrentStepKey("apply_failed");
+        release.setProviderResourceHandleId(null);
+        var details=mapper.createObjectNode();
+        var steps=details.putObject("progress").putArray("steps");
+        for (String key : List.of("prepare_apply","configure_coolify_runtime_environment","cold_stop_previous_runtime",
+                "trigger_coolify_runtime_deploy","wait_for_coolify_runtime")) {
+            steps.addObject().put("key",key).put("status","prepare_apply".equals(key) ? "RUNNING" : "COMPLETED");
+        }
+        var removal=steps.addObject().put("key","remove_embedded_connector_database_bootstrap_credentials").put("status","RUNNING");
+        steps.addObject().put("key","apply_failed").put("status","FAILED");
+        Runnable check=()->FleetEmbeddedContinuation.requireInterruptedBootstrap(release,details);
+        release.setErrorMessage(DeploymentReleaseExecutionService.INTERRUPTED);
+        assertThatThrownBy(check::run).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+        removal.put("status","COMPLETED");
+        check.run();
+        details.put("bootstrapReapply","previous");
+        assertThatThrownBy(check::run).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+        details.remove("bootstrapReapply");
+        steps.insertObject(steps.size()-1).put("key","start_restricted_embedded_connector").put("status","RUNNING");
+        assertThatThrownBy(check::run).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+    }
+
+    @Test
     void settingsRecoveryRequiresTheSameAppAndBothExactPreDispatchTraces() {
         var failed=new DeploymentReleaseEntity();
         failed.setDeploymentId("brain");

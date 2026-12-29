@@ -687,10 +687,12 @@ public class DeploymentReleaseExecutionService {
         reportOperationsOutcomeAfterCommit(releaseId);
     }
 
+    static final String INTERRUPTED =
+        "Deployment apply was interrupted by a Platform backend restart. Inspect the owned resources and submit an explicit new apply.";
+
     @Transactional
     public void markInterrupted(String releaseId, String deploymentId) {
-        markFailed(releaseId, deploymentId, new IllegalStateException(
-            "Deployment apply was interrupted by a Platform backend restart. Inspect the owned resources and submit an explicit new apply."));
+        markFailed(releaseId, deploymentId, new IllegalStateException(INTERRUPTED));
     }
 
     private void reportOperationsOutcomeAfterCommit(String releaseId) {

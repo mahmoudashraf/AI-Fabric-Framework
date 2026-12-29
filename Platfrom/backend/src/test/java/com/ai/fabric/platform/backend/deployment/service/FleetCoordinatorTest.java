@@ -298,7 +298,16 @@ class FleetCoordinatorTest {
             digest,digest,Instant.now().getEpochSecond(),1000,500,10,verified));
         var resumed=tx.execute(status->step(secondFailure,Op.RECHECK,env));
         assertThat(resumed.run().state()).isEqualTo("APPLYING");
-        assertThatThrownBy(()->step(step(resumed,Op.VERIFY,null),Op.RECHECK,env)).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+        var last=step(resumed,Op.VERIFY,null);
+        assertThatThrownBy(()->step(last,Op.RECHECK,env)).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+        rel.setErrorMessage(DeploymentReleaseExecutionService.INTERRUPTED);
+        assertThatThrownBy(()->step(last,Op.RECHECK,env)).hasMessageContaining("FLEET_FRESH_PROOF_REQUIRED");
+        Thread.sleep(1100);
+        verified.remove("noDispatch");
+        verified.addAll(Set.of("noPendingDeploy","bootstrapRemoved"));
+        var interrupted=sign("observation",new Proof("staging","brain","worker","new",run.scopeHash(),"STOPPED_REAPPLY",
+            digest,digest,Instant.now().getEpochSecond(),1000,500,10,verified));
+        assertThat(tx.execute(status->step(last,Op.RECHECK,interrupted)).run().state()).isEqualTo("APPLYING");
     }
 
     @Test void workStopRequiresPreparedCanaryAndOneExplicitConfirmationWithoutApplying() throws Exception {
