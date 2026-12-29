@@ -90,6 +90,8 @@ class SelfHostedManagedAssistantBootstrapTest {
         assertThat(hosted.environment(brain, version, release))
             .containsEntry("LOOMAI_CONFIGURATION_ASSISTANT_TOOL_KEY", "test-tool-key")
             .containsEntry("LOOMAI_CONFIGURATION_ASSISTANT_PROTECT_HISTORY", "true")
+            .containsEntry("AI_EXECUTION_ASYNC_REPOSITORY", "JDBC")
+            .containsEntry("AI_EXECUTION_ASYNC_INITIALIZE_SCHEMA", "false")
             .doesNotContainKeys("SPRING_PROFILES_ACTIVE", "LOOMAI_CONFIGURATION_ASSISTANT_ALLOW_PRIVATE_HTTP");
         var runtime = mock(ManagedAssistantRuntime.class, CALLS_REAL_METHODS);
         ReflectionTestUtils.setField(runtime, "properties", settings);

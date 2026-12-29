@@ -145,7 +145,9 @@ public class SelfHostedManagedAssistantBootstrap {
             || !"DEPLOYMENT_OVERRIDE".equals(key.summary().scopeType()) || !"DEPLOYMENT".equals(key.summary().ownerType())) throw invalid();
         var environment = new LinkedHashMap<String, String>();
         if (properties.fleetManaged()) {
-            // The normal Runtime profile supplies the database, budgeting and embedded connector.
+            // Protected workflow messages need the JDBC security provider on the standard Runtime.
+            environment.put("AI_EXECUTION_ASYNC_REPOSITORY", "JDBC");
+            environment.put("AI_EXECUTION_ASYNC_INITIALIZE_SCHEMA", "false");
             environment.put("LOOMAI_CONFIGURATION_ASSISTANT_PROTECT_HISTORY", "true");
         } else environment.put("SPRING_PROFILES_ACTIVE", "configured-authoring");
         String callback = requiredPlatformUrl();
