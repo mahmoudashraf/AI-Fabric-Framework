@@ -2238,7 +2238,13 @@ public class DeploymentService {
             && release.getId().equals(run.getReleaseId()) && version.getId().equals(run.getDeploymentVersionId())
             && deployment.getId().equals(run.getDeploymentId()),"FLEET_RECHECK_NOT_REQUESTED");
         var details=(ObjectNode)readJson(release.getProvisioningDetailsJson());
-        FleetEmbeddedContinuation.requireStoppedWriterFailure(release,details);
+        if ("FAILED".equals(item.state())) {
+            FleetEmbeddedContinuation.requireDeskRegistrationFailure(release,details);
+            FleetReleaseTrust.require(embeddedContinuation.installed(item.deploymentId(),item.targetId(),item.sourceRelease()),
+                "FLEET_PLACEMENT_DRIFT");
+        } else {
+            FleetEmbeddedContinuation.requireStoppedWriterFailure(release,details);
+        }
         var auth=deploymentOperations.require(deployment,version,release);
         FleetReleaseTrust.require(operationKey.equals(auth.operationKey()) && PlatformSecurityContext.actorIdOrSystem().equals(auth.actorId()),
             "FLEET_APPLY_RECEIPT_MISSING");

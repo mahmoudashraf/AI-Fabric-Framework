@@ -101,19 +101,33 @@ final class FleetEmbeddedContinuation {
         return new Pin(pin.handle(), pin.application(), pin.campaign(), forced);
     }
 
-    // Only the pre-update placement guard is safe to retry. Never requeue a failed
-    // deploy, an unknown provider response, or anything after an application update.
     static void requireStoppedWriterFailure(DeploymentReleaseEntity release, JsonNode details) {
-        var steps=details.at("/progress/steps");
-        var order=List.of("queue_release","preflight_verification","prepare_apply","coolify_preflight",
+        require("409 CONFLICT \"FLEET_PLACEMENT_DRIFT\"".equals(release.getErrorMessage()),"FLEET_RECHECK_NOT_REQUESTED");
+        requirePreDispatchFailure(release,details,List.of("queue_release","preflight_verification","prepare_apply","coolify_preflight",
             "ensure_deployment_execution_secrets","verify_mcp_connections","resolve_coolify_source",
-            "resolve_coolify_customer_scope","reconcile_coolify_runtime_application","apply_failed");
+            "resolve_coolify_customer_scope","reconcile_coolify_runtime_application","apply_failed"));
+    }
+
+    // Desk registration upserts the same workspace and callback with PUT. No runtime
+    // deployment may have been attempted, and the old application must still be installed.
+    static void requireDeskRegistrationFailure(DeploymentReleaseEntity release, JsonNode details) {
+        require("502 BAD_GATEWAY \"LoomAI Desk is unavailable; no successful activation was recorded.\""
+            .equals(release.getErrorMessage()),"FLEET_RECHECK_NOT_REQUESTED");
+        requirePreDispatchFailure(release,details,List.of("queue_release","preflight_verification","prepare_apply",
+            "coolify_preflight","prepare_desk_target_binding","ensure_deployment_execution_secrets",
+            "resolve_coolify_source","resolve_coolify_customer_scope","reconcile_coolify_runtime_application",
+            "record_coolify_runtime_handle_provisional","reconcile_coolify_document_source_storage",
+            "register_desk_target_callback","apply_failed"));
+    }
+
+    private static void requirePreDispatchFailure(DeploymentReleaseEntity release, JsonNode details, List<String> order) {
+        var steps=details.at("/progress/steps");
         require("FAILED".equals(release.getStatus()) && "FAILED".equals(release.getProvisioningStatus())
             && "SKIPPED".equals(release.getVerificationStatus()) && "apply_failed".equals(release.getCurrentStepKey())
-            && release.getProviderResourceHandleId()==null && "409 CONFLICT \"FLEET_PLACEMENT_DRIFT\"".equals(release.getErrorMessage())
+            && release.getProviderResourceHandleId()==null
             && !details.has("forceRecheck") && steps.isArray() && steps.size()==order.size(),"FLEET_RECHECK_NOT_REQUESTED");
         for (int n=0;n<order.size();n++) {
-            String status=switch(n) {case 0 -> "QUEUED"; case 2 -> "RUNNING"; case 8,9 -> "FAILED"; default -> "COMPLETED";};
+            String status=switch(n) {case 0 -> "QUEUED"; case 2 -> "RUNNING"; default -> n>=order.size()-2 ? "FAILED" : "COMPLETED";};
             require(order.get(n).equals(steps.get(n).path("key").asText())
                 && status.equals(steps.get(n).path("status").asText()),"FLEET_RECHECK_NOT_REQUESTED");
         }

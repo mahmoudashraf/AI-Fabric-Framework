@@ -263,9 +263,29 @@ class FleetCoordinatorTest {
         assertThatThrownBy(()->ledger.forcedDispatch("brain","worker","old","new",version,"wrong"))
             .hasMessageContaining("FLEET_FORCE_SCOPE_DRIFT");
         assertThatThrownBy(()->step(queued,Op.RECHECK,normal)).hasMessageContaining("FLEET_FRESH_PROOF_REQUIRED");
-        var retried=step(queued,Op.RECHECK,proof);
-        verify(deployments).recheckStoppedWriter(any(),eq("dsa-new"),anyString());
-        assertThatThrownBy(()->step(retried,Op.RECHECK,proof)).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+        tx.executeWithoutResult(status -> {
+            var retried=step(queued,Op.RECHECK,proof);
+            verify(deployments).recheckStoppedWriter(any(),eq("dsa-new"),anyString());
+            assertThatThrownBy(()->step(retried,Op.RECHECK,proof)).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+            status.setRollbackOnly();
+        });
+        rel.setStatus("FAILED");
+        var failed=step(queued,Op.VERIFY,null);
+        assertThat(failed.items().getFirst().reason()).isEqualTo("RELEASE_NOT_VERIFIED");
+        jdbc.update("update platform_fleet_claim set lease_until=?",java.sql.Timestamp.from(Instant.EPOCH));
+        assertThatThrownBy(()->step(failed,Op.RECHECK,proof)).hasMessageContaining("FLEET_FRESH_PROOF_REQUIRED");
+        verified.addAll(Set.of("deskReachable","noDispatch","idle"));
+        Thread.sleep(1100);
+        var desk=sign("observation",new Proof("staging","brain","worker","new",run.scopeHash(),"DESK_RECHECK",
+            digest,digest,Instant.now().getEpochSecond(),1000,500,10,verified));
+        login("different-operator",PlatformRole.PLATFORM_ADMIN);
+        assertThatThrownBy(()->tx.execute(status->step(failed,Op.RECHECK,desk))).hasMessageContaining("FLEET_APPLY_RECEIPT_MISSING");
+        assertThat(ledger.embeddedDispatch("brain","worker","old","new",version,"dsa-new")).isFalse();
+        login(PlatformRole.PLATFORM_ADMIN);
+        var recovered=tx.execute(status->step(failed,Op.RECHECK,desk));
+        assertThat(recovered.run().state()).isEqualTo("APPLYING");
+        assertThat(ledger.embeddedDispatch("brain","worker","old","new",version,"dsa-new")).isTrue();
+        assertThatThrownBy(()->step(step(recovered,Op.VERIFY,null),Op.RECHECK,desk)).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
     }
 
     @Test void workStopRequiresPreparedCanaryAndOneExplicitConfirmationWithoutApplying() throws Exception {

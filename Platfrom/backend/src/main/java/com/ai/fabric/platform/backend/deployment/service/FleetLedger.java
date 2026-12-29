@@ -113,6 +113,15 @@ public class FleetLedger {
             i.deploymentId(),i.id(),release)==1,"FLEET_CLAIM_DRIFT");
     }
 
+    void renewStoppedClaim(Item item) {
+        require(db.update("""
+            update platform_fleet_claim set lease_until=?
+            where deployment_id=? and item_id=? and release_id=?
+            """,Timestamp.from(Instant.now().plusSeconds(1800)),item.deploymentId(),item.id(),item.newRelease())==1,
+            "FLEET_CLAIM_DRIFT");
+        state(item.id(),"APPLYING",null);
+    }
+
     record Handover(Item item, Manifest manifest, boolean rollback) {}
 
     // A conversion belongs to the installed target. Only carry it across an

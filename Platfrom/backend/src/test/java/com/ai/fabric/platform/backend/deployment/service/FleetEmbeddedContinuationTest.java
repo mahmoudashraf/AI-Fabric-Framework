@@ -188,6 +188,39 @@ class FleetEmbeddedContinuationTest {
     }
 
     @Test
+    void deskRecoveryRequiresExactlyTheUnavailableRegistrationBeforeDispatch() {
+        release.setStatus("FAILED");
+        release.setProvisioningStatus("FAILED");
+        release.setVerificationStatus("SKIPPED");
+        release.setCurrentStepKey("apply_failed");
+        release.setProviderResourceHandleId(null);
+        var details=mapper.createObjectNode();
+        var steps=details.putObject("progress").putArray("steps");
+        for (var key:List.of("queue_release","preflight_verification","prepare_apply","coolify_preflight",
+                "prepare_desk_target_binding","ensure_deployment_execution_secrets","resolve_coolify_source",
+                "resolve_coolify_customer_scope","reconcile_coolify_runtime_application",
+                "record_coolify_runtime_handle_provisional","reconcile_coolify_document_source_storage",
+                "register_desk_target_callback","apply_failed")) {
+            steps.addObject().put("key",key).put("status",switch(key) {
+                case "queue_release" -> "QUEUED";
+                case "prepare_apply" -> "RUNNING";
+                case "register_desk_target_callback","apply_failed" -> "FAILED";
+                default -> "COMPLETED";
+            });
+        }
+        Runnable check=()->FleetEmbeddedContinuation.requireDeskRegistrationFailure(release,details);
+        release.setErrorMessage("Desk rejected the integration operation");
+        assertThatThrownBy(check::run).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+        release.setErrorMessage("502 BAD_GATEWAY \"LoomAI Desk is unavailable; no successful activation was recorded.\"");
+        check.run();
+        details.put("forceRecheck","already");
+        assertThatThrownBy(check::run).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+        details.remove("forceRecheck");
+        steps.addObject().put("key","deploy_application");
+        assertThatThrownBy(check::run).hasMessageContaining("FLEET_RECHECK_NOT_REQUESTED");
+    }
+
+    @Test
     void installedOnlyRecognizesTheVerifiedApplicationOnItsCurrentRelease() {
         assertThat(service.installed("brain","worker","rel")).isTrue();
         assertThat(service.installed("brain","worker","another")).isFalse();
