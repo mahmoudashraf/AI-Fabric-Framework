@@ -84,7 +84,7 @@ class SelfHostedManagedAssistantBootstrapTest {
         when(deploymentService.createManagedConfigurationAssistant("staging", settings, template)).thenReturn(summary);
         when(deployments.findById(brain.getId())).thenReturn(Optional.of(brain));
         hosted.installFleetDraft(new SelfHostedManagedAssistantBootstrap.Install(release.getTargetProfileId()), "staging");
-        verify(secrets).upsertManagedSecret(eq("AUTHORING_TOOLS_DEP_00AB1234"), anyString(), anyMap());
+        verify(secrets).upsertManagedSecret(eq("MANAGED_AUTHORING_TOOLS_DEP_00AB1234"), anyString(), anyMap());
         when(secrets.resolveSecret(settings.getApiKeySecretRef())).thenReturn("test-tool-key");
         ownedKey("DEPLOYMENT_OVERRIDE", "DEPLOYMENT", "REQUIRE_OVERRIDE", false);
         assertThat(hosted.environment(brain, version, release))

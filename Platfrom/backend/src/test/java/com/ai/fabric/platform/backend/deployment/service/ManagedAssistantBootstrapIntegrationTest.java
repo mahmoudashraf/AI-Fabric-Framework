@@ -3,6 +3,10 @@ package com.ai.fabric.platform.backend.deployment.service;
 import static org.assertj.core.api.Assertions.*;
 
 import com.ai.fabric.platform.backend.assistant.AuthoringProperties;
+import com.ai.fabric.platform.backend.assistant.SelfHostedManagedAssistantBootstrap;
+import com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity;
+import com.ai.fabric.platform.backend.deployment.model.DeploymentProviderType;
+import com.ai.fabric.platform.backend.secret.service.PlatformSecretService;
 import com.ai.fabric.platform.backend.assistant.ConfigurationAssistantTemplate;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentDraftEntity;
 import com.ai.fabric.platform.backend.deployment.entity.DeploymentVersionEntity;
@@ -41,6 +45,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 @SpringBootTest(properties = {"platform.bootstrap.sample-enabled=false", "platform.auth.bootstrap-admin-enabled=false",
     "platform.assistant.deployment-id=dep-00000a11", "platform.assistant.fleet-target-id=dtp-fleet-test",
+    "platform.assistant.platform-base-url=https://platform.example.test",
     "spring.datasource.url=jdbc:h2:mem:managed-assistant-bootstrap;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE"})
 @ActiveProfiles("test")
 @Transactional
@@ -53,6 +58,8 @@ class ManagedAssistantBootstrapIntegrationTest {
     @Autowired PlatformTenantRepository tenants;
     @Autowired ConfigurationAssistantTemplate template;
     @Autowired AuthoringProperties fleet;
+    @Autowired SelfHostedManagedAssistantBootstrap bootstrap;
+    @Autowired PlatformSecretService secrets;
     @Autowired ObjectMapper mapper;
     @Autowired EntityManager entities;
     AuthoringProperties settings;
@@ -67,27 +74,39 @@ class ManagedAssistantBootstrapIntegrationTest {
     @AfterEach void clearAuthentication() { PlatformTestSecurity.clearAuthentication(); }
 
     @Test void fleetTemplatePublishesAnEmbeddedAutonomousTeamWithNormalPrivateAuthority() throws Exception {
-        fleet.setCustomerId(settings.getCustomerId());
-        fleet.setTenantId(settings.getTenantId());
-        try {
-            service.createManagedConfigurationAssistant("staging", fleet, template);
-            var brain = deployments.findById(fleet.getDeploymentId()).orElseThrow();
-            var published = service.publishDraft(brain.getActiveDraftId());
-            var version = versions.findById(published.id()).orElseThrow();
-            var workflow = mapper.readTree(version.getBehaviorConfigJson()).path("workflowAssistance");
-            var provider = mapper.readTree(version.getProviderConfigJson());
-            var security = mapper.readTree(version.getSecurityConfigJson());
-            assertThat(ConnectorPlacement.from(provider)).isEqualTo(ConnectorPlacement.EMBEDDED);
-            assertThat(provider.path("aiStateStorageMode").asText()).isEqualTo("MANAGED_POSTGRES");
-            assertThat(security.path("publicRuntimeBootstrapEnabled").asBoolean(true)).isFalse();
-            assertThat(ManagedDeploymentProfileCatalog.connectorApiKeyEnabled(security)).isTrue();
-            assertThat(workflow.at("/compiled/goal/enabled").asBoolean()).isTrue();
-            assertThat(workflow.at("/compiled/managedTeam/version").asInt()).isEqualTo(1);
-            assertThat(workflow.at("/compiled/profiles").size()).isGreaterThan(1);
-        } finally {
-            fleet.setCustomerId("loomai-internal");
-            fleet.setTenantId("loomai-platform");
-        }
+        var target = new DeploymentTargetProfileEntity();
+        target.setId(fleet.getFleetTargetId());
+        target.setName("Private embedded");
+        target.setSourceStrategy("IMAGE_SOURCE");
+        target.setEnvironmentName("staging");
+        target.setProviderType(DeploymentProviderType.COOLIFY);
+        target.setResourceDefaultsJson("{\"allowEmbeddedConnector\":true,\"runtimeDatabaseMode\":\"COOLIFY_POSTGRES\"}");
+        target.setProviderConfigJson("{}");
+        target.setNetworkPolicyJson("{}");
+        target.setCreatedAt(Instant.now());
+        target.setUpdatedAt(Instant.now());
+        target.setActive(true);
+        entities.persist(target);
+        var request = new SelfHostedManagedAssistantBootstrap.Install(target.getId());
+        var installed = bootstrap.installFleetDraft(request, "staging");
+        entities.flush();
+        entities.clear();
+        var callback = secrets.resolveSecretForDeployment(fleet.getApiKeySecretRef(), installed.deploymentId(), target.getId());
+        assertThat(callback).isNotBlank();
+        assertThat(bootstrap.installFleetDraft(request, "staging")).isEqualTo(installed);
+        assertThat(secrets.resolveSecret(fleet.getApiKeySecretRef())).isEqualTo(callback);
+        var published = service.publishDraft(installed.draftId());
+        var version = versions.findById(published.id()).orElseThrow();
+        var workflow = mapper.readTree(version.getBehaviorConfigJson()).path("workflowAssistance");
+        var provider = mapper.readTree(version.getProviderConfigJson());
+        var security = mapper.readTree(version.getSecurityConfigJson());
+        assertThat(ConnectorPlacement.from(provider)).isEqualTo(ConnectorPlacement.EMBEDDED);
+        assertThat(provider.path("aiStateStorageMode").asText()).isEqualTo("MANAGED_POSTGRES");
+        assertThat(security.path("publicRuntimeBootstrapEnabled").asBoolean(true)).isFalse();
+        assertThat(ManagedDeploymentProfileCatalog.connectorApiKeyEnabled(security)).isTrue();
+        assertThat(workflow.at("/compiled/goal/enabled").asBoolean()).isTrue();
+        assertThat(workflow.at("/compiled/managedTeam/version").asInt()).isEqualTo(1);
+        assertThat(workflow.at("/compiled/profiles").size()).isGreaterThan(1);
     }
 
     @Test void newInternalAssistantSeedsOnlyTheGenerationBudgetWithItsExistingModelAndAuthority() throws Exception {

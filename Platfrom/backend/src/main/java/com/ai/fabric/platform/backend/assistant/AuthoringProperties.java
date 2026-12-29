@@ -51,7 +51,7 @@ public class AuthoringProperties {
     public void setEncryptionKey(String value) { encryptionKey = value; }
     public String getApiKeySecretRef() {
         // A fresh installation must never inherit the former service's callback credential.
-        return fleetManaged() ? "AUTHORING_TOOLS_" + deploymentId.toUpperCase(java.util.Locale.ROOT).replace('-', '_') : apiKeySecretRef;
+        return fleetManaged() ? "MANAGED_AUTHORING_TOOLS_" + deploymentId.toUpperCase(java.util.Locale.ROOT).replace('-', '_') : apiKeySecretRef;
     }
     public void setApiKeySecretRef(String value) { apiKeySecretRef = value; }
     public String getSigningKeySecretRef() { return signingKeySecretRef; }
