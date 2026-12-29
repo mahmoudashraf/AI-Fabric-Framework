@@ -192,6 +192,10 @@ class FleetCoordinatorTest {
         verify(deployments,never()).applyVersion(any(),any(),any(),any(),any(),any());
     }
 
+    void restrictRecoveryRole(JdbcTemplate database) {
+        // Only the PostgreSQL suite models staging's separate schema owner.
+    }
+
     @Test void forceStopsOnlyTheConfirmedCanaryAndCannotUseOrdinaryDrainProof() throws Exception {
         var tx=new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
         var oldImage="sha256:"+"c".repeat(64);
@@ -273,6 +277,7 @@ class FleetCoordinatorTest {
         var failed=step(queued,Op.VERIFY,null);
         assertThat(failed.items().getFirst().reason()).isEqualTo("RELEASE_NOT_VERIFIED");
         jdbc.update("update platform_fleet_claim set lease_until=?",java.sql.Timestamp.from(Instant.EPOCH));
+        restrictRecoveryRole(jdbc);
         assertThatThrownBy(()->step(failed,Op.RECHECK,proof)).hasMessageContaining("FLEET_FRESH_PROOF_REQUIRED");
         verified.addAll(Set.of("deskReachable","noDispatch","idle"));
         Thread.sleep(1100);

@@ -284,7 +284,8 @@ public class FleetCoordinator {
                             require(proof.observedAt()>report.evidence().getLast().at().getEpochSecond(),"FLEET_FRESH_PROOF_REQUIRED");
                             // Renew only this same claim. The force receipt, failed step and original
                             // operator are checked before commit; a mismatch rolls back the renewal.
-                            ledger.renewStoppedClaim(current);
+                            ledger.clear(current,current.newRelease());
+                            ledger.claim(current,current.desiredVersion(),current.newRelease(),false);
                             require(ledger.forcedDispatch(current.deploymentId(),current.targetId(),current.sourceRelease(),
                                 current.newRelease(),current.desiredVersion(),report.manifest().runtimeArtifact()),
                                 "FLEET_RECHECK_NOT_REQUESTED");
