@@ -91,6 +91,11 @@ public class AuthoringBrainBindingService {
             || !release.getDeploymentVersionId().equals(deployment.getActiveVersionId())
             || !release.getDeploymentVersionId().equals(version.getId()) || !deployment.getId().equals(version.getDeploymentId())
             || !"PUBLISHED".equals(version.getStatus())) throw unavailable();
+        if (properties.fleetManaged() && (!properties.validFleetIdentity()
+            || !"managed-configuration-assistant".equals(deployment.getTemplateId())
+            || !properties.getFleetTargetId().equals(release.getTargetProfileId())
+            || !"ACTIVE".equals(release.getProvisioningStatus())
+            || !"EMBEDDED".equals(endpoints.details(release).path("connectorPlacement").asText()))) throw unavailable();
         JsonNode behavior;
         try { behavior = mapper.readTree(version.getBehaviorConfigJson()); }
         catch (Exception invalid) { throw unavailable(); }
@@ -140,6 +145,11 @@ public class AuthoringBrainBindingService {
         return new Candidate(deployment, version, release, binding);
     }
     boolean renewable(Binding pinned) {
+        // Fleet pins each goal to the verified publication at admission. renewHeaders reloads and
+        // compares the entire binding before every renewal, including release, profile and scope.
+        if (properties.fleetManaged()) return properties.validFleetIdentity()
+            && properties.getDeploymentId().equals(pinned.deploymentId())
+            && !pinned.assignments().isEmpty() && pinned.autonomousEnabled();
         return !pinned.assignments().isEmpty() && pinned.autonomousEnabled()
             && ("RENEWABLE_V1/" + pinned.deploymentId() + "/" + pinned.releaseId() + "/" + pinned.bundleHash())
                 .equals(properties.getWorkflowAuthorityPin());

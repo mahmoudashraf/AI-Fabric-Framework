@@ -19,6 +19,13 @@ public class BrainFleetController {
     private final FleetConsumerHandoff handoff;
     private final FleetPlacement placement;
     private final FleetWorkStop workStop;
+    private final FleetFirstInstallation firstInstallation;
+
+    @PostMapping("/installations")
+    public com.ai.fabric.platform.backend.deployment.model.DeploymentReleaseSummary install(
+            @RequestBody FleetFirstInstallation.Apply request) {
+        return firstInstallation.apply(request);
+    }
 
     @PostMapping("/runs/{id}/supersede")
     public FleetLedger.Report supersede(@PathVariable String id, @RequestBody FleetCoordinator.Supersession request) {

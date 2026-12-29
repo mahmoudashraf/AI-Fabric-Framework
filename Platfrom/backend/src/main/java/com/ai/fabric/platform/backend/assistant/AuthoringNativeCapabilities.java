@@ -13,6 +13,7 @@ public final class AuthoringNativeCapabilities {
     public static SpecialistAssistanceCompiler.Authority add(DeploymentEntity deployment, AuthoringProperties properties,
         SpecialistAssistanceCompiler.Authority installed) {
         if (properties == null || !properties.getDeploymentId().equals(deployment.getId())
+            || properties.fleetManaged() && !"managed-configuration-assistant".equals(deployment.getTemplateId())
             || !properties.getCustomerId().equals(deployment.getCustomerId()) || !properties.getTenantId().equals(deployment.getTenantId())) return installed;
         var reads = new LinkedHashMap<>(installed.readActionScopes()); var writes = new LinkedHashMap<>(installed.writeActionScopes());
         READS.forEach(name -> reads.put(name, Set.of("configuration:author")));

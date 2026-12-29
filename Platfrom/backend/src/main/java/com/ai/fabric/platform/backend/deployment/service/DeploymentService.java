@@ -191,7 +191,7 @@ public class DeploymentService {
 
     private final List<DeploymentTemplateSummary> templates = List.of(
         template("managed-configuration-assistant", "Configuration Assistant",
-            "Configured authoring specialists with scoped draft tools. Installed on the existing internal service through its reviewed adoption workflow.",
+            "Configured authoring specialists with scoped draft tools.",
             "openai", "openai", "memory"),
         template(
             "custom-start-from-scratch",
@@ -921,6 +921,10 @@ public class DeploymentService {
         provider.put("openaiModel", "gpt-5.4-mini").put("generationLlmProvider", "openai")
             .put("generationModel", "gpt-5.4-mini").put("generationMaxTokens", 8192).put("generationTimeout", 40)
             .put("canonicalConversationsEnabled", true);
+        if (settings.fleetManaged()) {
+            provider.put("connectorPlacement", ConnectorPlacement.EMBEDDED.name());
+            provider.put("aiStateStorageMode", "MANAGED_POSTGRES");
+        }
         draft.setProviderConfigJson(writeJson(provider));
         var security = (ObjectNode) readJson(draft.getSecurityConfigJson());
         security.put("authzMode", "ALLOW_VERIFIED").put("publicRuntimeBootstrapEnabled", false);

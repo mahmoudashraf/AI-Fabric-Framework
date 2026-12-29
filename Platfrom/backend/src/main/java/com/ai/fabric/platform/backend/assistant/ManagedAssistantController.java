@@ -19,4 +19,9 @@ public class ManagedAssistantController {
     public SelfHostedManagedAssistantBootstrap.Installation installLocal(@RequestBody SelfHostedManagedAssistantBootstrap.Install request) {
         return localBootstrap.install(request);
     }
+    @PostMapping("/drafts/{environment:staging|production}")
+    public SelfHostedManagedAssistantBootstrap.Installation createDraft(@PathVariable String environment,
+            @RequestBody SelfHostedManagedAssistantBootstrap.Install request) {
+        return localBootstrap.installFleetDraft(request, environment);
+    }
 }

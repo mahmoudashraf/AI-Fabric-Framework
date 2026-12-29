@@ -68,11 +68,22 @@ public class SelfHostedManagedAssistantBootstrap {
 
     @Transactional
     public Installation install(Install request) {
+        if (!installation.selfHosted() || properties.fleetManaged()) throw new ResponseStatusException(NOT_FOUND);
+        return prepare(request, null);
+    }
+
+    @Transactional
+    public Installation installFleetDraft(Install request, String environment) {
+        if (installation.selfHosted() || !properties.validFleetIdentity() || environment == null) throw invalid();
+        return prepare(request, environment);
+    }
+
+    private Installation prepare(Install request, String fleetEnvironment) {
         var actor = PlatformSecurityContext.currentPrincipal();
         if (actor == null || actor.role() != PlatformRole.PLATFORM_ADMIN) throw new ResponseStatusException(FORBIDDEN);
-        if (!installation.selfHosted()) throw new ResponseStatusException(NOT_FOUND);
         if (request == null) throw invalid();
         var target = requireLocalTarget(request.targetProfileId());
+        if (fleetEnvironment != null && !fleetEnvironment.equals(target.getEnvironmentName())) throw invalid();
         requiredPlatformUrl();
         if (properties.getManagedReleaseId() != null && !properties.getManagedReleaseId().isBlank()) throw invalid();
         if (adopted()) throw invalid();
@@ -81,30 +92,36 @@ public class SelfHostedManagedAssistantBootstrap {
         var created = deploymentService.getObject().createManagedConfigurationAssistant(target.getEnvironmentName(), properties, template);
         var deployment = deployments.findById(created.id()).orElseThrow(SelfHostedManagedAssistantBootstrap::invalid);
         if (!usesLocalLifecycle(deployment) || deployment.getActiveDraftId() == null) throw invalid();
-        if (creating) {
+        if (creating && fleetEnvironment == null) {
             var draft = deploymentService.getObject().getActiveDraftForDeployment(deployment.getId());
             var provider = (ObjectNode) draft.providerConfig().deepCopy();
             provider.put("aiStateStorageMode", "MANAGED_POSTGRES");
             deploymentService.getObject().updateDraft(draft.id(),
                 new UpdateDeploymentDraftRequest(null, null, null, provider, null, null));
         }
-        // This is the local tool callback credential, not a paid-provider key or a wallet grant.
+        // Never adopt a different deployment's tool credential, even on first installation.
         String existingToolKey = secrets.resolveSecret(properties.getApiKeySecretRef());
+        if (fleetEnvironment != null && (creating != (existingToolKey == null || existingToolKey.isBlank())
+            || !"DRAFT".equals(deployment.getStatus()) || deployment.getActiveVersionId() != null)) throw invalid();
         if (existingToolKey == null || existingToolKey.isBlank()) {
             byte[] bytes = new byte[32]; new SecureRandom().nextBytes(bytes);
             secrets.upsertManagedSecret(properties.getApiKeySecretRef(), Base64.getUrlEncoder().withoutPadding().encodeToString(bytes),
                 Map.of("deploymentId", deployment.getId(), "purpose", "LOCAL_CONFIGURATION_ASSISTANT_TOOLS"));
         }
-        audit.record("AUTHORING_LOCAL_DRAFT_INSTALLED", "DEPLOYMENT", deployment.getId(),
+        audit.record(fleetEnvironment == null ? "AUTHORING_LOCAL_DRAFT_INSTALLED" : "AUTHORING_FLEET_DRAFT_INSTALLED",
+            "DEPLOYMENT", deployment.getId(),
             Map.of("targetProfileId", target.getId(), "draftId", deployment.getActiveDraftId()));
         return new Installation(deployment.getId(), deployment.getActiveDraftId(), target.getId(), deployment.getStatus());
     }
 
     public boolean usesLocalLifecycle(DeploymentEntity deployment) {
-        if (!installation.selfHosted() || deployment == null || !properties.getDeploymentId().equals(deployment.getId())) return false;
+        if (deployment == null || !properties.getDeploymentId().equals(deployment.getId())) return false;
+        if (properties.fleetManaged()) {
+            if (!properties.validFleetIdentity() || installation.selfHosted() || adopted()) throw invalid();
+        } else if (!installation.selfHosted()) return false;
         // The system identity and any adopted service are not transferable to another customer or lifecycle.
         if (!properties.getCustomerId().equals(deployment.getCustomerId()) || !properties.getTenantId().equals(deployment.getTenantId())) throw invalid();
-        if (adopted()) return false;
+        if (!properties.fleetManaged() && adopted()) return false;
         if (!"managed-configuration-assistant".equals(deployment.getTemplateId())) throw invalid();
         return true;
     }
@@ -127,7 +144,10 @@ public class SelfHostedManagedAssistantBootstrap {
             || key.summary().fallbackUsed() || !"REQUIRE_OVERRIDE".equals(key.summary().bindingMode())
             || !"DEPLOYMENT_OVERRIDE".equals(key.summary().scopeType()) || !"DEPLOYMENT".equals(key.summary().ownerType())) throw invalid();
         var environment = new LinkedHashMap<String, String>();
-        environment.put("SPRING_PROFILES_ACTIVE", "configured-authoring");
+        if (properties.fleetManaged()) {
+            // The normal Runtime profile supplies the database, budgeting and embedded connector.
+            environment.put("LOOMAI_CONFIGURATION_ASSISTANT_PROTECT_HISTORY", "true");
+        } else environment.put("SPRING_PROFILES_ACTIVE", "configured-authoring");
         String callback = requiredPlatformUrl();
         environment.put("LOOMAI_CONFIGURATION_ASSISTANT_PLATFORM_BASE_URL", callback);
         if ("http".equals(URI.create(callback).getScheme())) {
@@ -162,6 +182,19 @@ public class SelfHostedManagedAssistantBootstrap {
             .anyMatch(handle -> PreservedExternalBindingKinds.MANAGED_ASSISTANT.equals(handle.getResourceKind()));
     }
     private com.ai.fabric.platform.backend.deployment.entity.DeploymentTargetProfileEntity requireLocalTarget(String id) {
+        if (properties.fleetManaged()) {
+            if (!properties.validFleetIdentity() || !properties.getFleetTargetId().equals(id)) throw invalid();
+            var target = targets.requireActiveProfile(id);
+            if (!id.equals(target.getId()) || target.getProviderType() != DeploymentProviderType.COOLIFY
+                || !"IMAGE_SOURCE".equals(target.getSourceStrategy())) throw invalid();
+            try {
+                var defaults = mapper.readTree(target.getResourceDefaultsJson());
+                if (defaults == null || !defaults.path("allowEmbeddedConnector").isBoolean()
+                    || !defaults.path("allowEmbeddedConnector").booleanValue()
+                    || !"COOLIFY_POSTGRES".equals(defaults.path("runtimeDatabaseMode").asText())) throw invalid();
+            } catch (java.io.IOException | IllegalArgumentException malformed) { throw invalid(); }
+            return target;
+        }
         if (id == null || !LOCAL_TARGETS.contains(id)) throw invalid();
         var target = targets.requireActiveProfile(id);
         if (target.getProviderType() != DeploymentProviderType.COOLIFY
@@ -172,7 +205,7 @@ public class SelfHostedManagedAssistantBootstrap {
     private String requiredPlatformUrl() {
         try {
             URI uri = URI.create(platformUrl);
-            boolean local = "http".equals(uri.getScheme()) && uri.getHost() != null
+            boolean local = installation.selfHosted() && "http".equals(uri.getScheme()) && uri.getHost() != null
                 && uri.getHost().matches("[a-zA-Z][a-zA-Z0-9-]{0,62}") && !"localhost".equalsIgnoreCase(uri.getHost())
                 && uri.getPort() > 0 && uri.getPort() <= 65535;
             // Only server configuration may select a private Docker callback address, never assistant input.

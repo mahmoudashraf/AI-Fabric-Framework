@@ -51,6 +51,26 @@ class AuthoringBrainBindingServiceTest {
         assertThat(selected.scopes()).contains("configuration:author", "chat:messages");
         verify(authority).requireReleaseUnchangedForProvisioning(brain, version, release);
     }
+    @Test void fleetRenewalIsPinnedToOneVerifiedEmbeddedReleaseWithoutAHostReleaseOverride() {
+        properties.setDeploymentId("dep-ab12cd34");
+        properties.setFleetTargetId("dtp-fleet-staging");
+        setup();
+        brain.setTemplateId("managed-configuration-assistant");
+        release.setTargetProfileId(properties.getFleetTargetId());
+        release.setProvisioningStatus("ACTIVE");
+        when(endpoints.details(release)).thenReturn(mapper.createObjectNode().put("connectorPlacement", "EMBEDDED"));
+        var selected = service.resolve("ACTIONS");
+        assertThat(service.renewable(selected)).isTrue();
+        service.renewHeaders(selected, "ACTIONS", "session");
+        verify(authority).issueReviewedIntegrationSessionHeaders(brain, version, release, "authoring:session", selected.scopes());
+        release.setId("rel-changed");
+        assertThatThrownBy(() -> service.renewHeaders(selected, "ACTIONS", "session")).hasMessageContaining("409");
+        release.setTargetProfileId("other");
+        assertThatThrownBy(() -> service.resolve("ACTIONS")).hasMessageContaining("503");
+        release.setTargetProfileId(properties.getFleetTargetId());
+        when(endpoints.details(release)).thenReturn(mapper.createObjectNode().put("connectorPlacement", "SEPARATE"));
+        assertThatThrownBy(() -> service.resolve("ACTIONS")).hasMessageContaining("503");
+    }
     @Test void newerUnverifiedReleaseCannotSilentlyFallBackToOldSuccessfulHistory() {
         release.setStatus("PROVISIONING");
         assertThatThrownBy(() -> service.resolve("ACTIONS")).hasMessageContaining("MANAGED_BRAIN_UNAVAILABLE");

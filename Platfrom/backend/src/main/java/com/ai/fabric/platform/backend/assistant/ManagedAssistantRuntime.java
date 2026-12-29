@@ -79,9 +79,13 @@ public class ManagedAssistantRuntime {
     }
     public record SpendingTarget(DeploymentReleaseEntity release, String endpoint, UUID store, String approval, String fingerprint) {}
 
+    public boolean privateFleetRuntime(DeploymentEntity deployment) {
+        return properties.fleetManaged() && properties.getDeploymentId().equals(deployment.getId());
+    }
+
     /** A mounted assistant's original wallet belongs to its service handle, not a customer allocation. */
     public Optional<SpendingTarget> spendingTarget(String deployment, String target) {
-        if (!properties.getDeploymentId().equals(deployment)) return Optional.empty();
+        if (!properties.getDeploymentId().equals(deployment) || properties.fleetManaged()) return Optional.empty();
         var release = releaseRows.findByDeploymentIdAndTargetProfileIdOrderByCreatedAtDesc(deployment, target).stream()
             .filter(r -> "ACTIVE".equals(r.getProvisioningStatus())).findFirst().orElseThrow(ManagedAssistantRuntime::changed);
         var profile = targets.requireActiveProfile(target);
@@ -109,6 +113,7 @@ public class ManagedAssistantRuntime {
         return local == null ? Map.of() : local.environment(deployment, version, release);
     }
     public Map<String, Object> install(Install request) {
+        if (properties.fleetManaged()) throw changed();
         var actor = PlatformSecurityContext.currentPrincipal();
         if (actor == null || actor.role() != PlatformRole.PLATFORM_ADMIN) throw new ResponseStatusException(FORBIDDEN);
         if (request == null || request.applicationId() == null || !request.applicationId().matches("[a-zA-Z0-9-]{8,128}")) throw changed();

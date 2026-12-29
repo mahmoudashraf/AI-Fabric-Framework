@@ -20,6 +20,15 @@ public class AuthoringProperties {
     private String apiKeySecretRef = "MANAGED_CONFIGURATION_ASSISTANT_API_KEY";
     private String signingKeySecretRef = "MANAGED_CONFIGURATION_ASSISTANT_SIGNING_KEY";
     private String deploymentId = "loomai-configuration-assistant";
+    private String fleetTargetId = "";
+    public String getFleetTargetId() { return fleetTargetId; }
+    public void setFleetTargetId(String value) { fleetTargetId = value; }
+    public boolean fleetManaged() { return fleetTargetId != null && !fleetTargetId.isBlank(); }
+    public boolean validFleetIdentity() {
+        return fleetManaged() && deploymentId != null && deploymentId.matches("dep-[a-f0-9]{8}")
+            && "loomai-internal".equals(customerId) && "loomai-platform".equals(tenantId)
+            && managedReleaseId.isBlank() && workflowAuthorityPin.isBlank() && runtimeUrl.isBlank();
+    }
     private String customerId = "loomai-internal";
     private String tenantId = "loomai-platform";
     private String issuer = "loomai-platform-authoring";
@@ -40,7 +49,10 @@ public class AuthoringProperties {
     public void setRuntimeUrl(String value) { runtimeUrl = value; }
     public String getEncryptionKey() { return encryptionKey; }
     public void setEncryptionKey(String value) { encryptionKey = value; }
-    public String getApiKeySecretRef() { return apiKeySecretRef; }
+    public String getApiKeySecretRef() {
+        // A fresh installation must never inherit the former service's callback credential.
+        return fleetManaged() ? "AUTHORING_TOOLS_" + deploymentId.toUpperCase(java.util.Locale.ROOT).replace('-', '_') : apiKeySecretRef;
+    }
     public void setApiKeySecretRef(String value) { apiKeySecretRef = value; }
     public String getSigningKeySecretRef() { return signingKeySecretRef; }
     public void setSigningKeySecretRef(String value) { signingKeySecretRef = value; }

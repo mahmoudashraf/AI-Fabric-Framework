@@ -40,6 +40,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @SpringBootTest(properties = {"platform.bootstrap.sample-enabled=false", "platform.auth.bootstrap-admin-enabled=false",
+    "platform.assistant.deployment-id=dep-00000a11", "platform.assistant.fleet-target-id=dtp-fleet-test",
     "spring.datasource.url=jdbc:h2:mem:managed-assistant-bootstrap;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE"})
 @ActiveProfiles("test")
 @Transactional
@@ -51,6 +52,7 @@ class ManagedAssistantBootstrapIntegrationTest {
     @Autowired PlatformCustomerRepository customers;
     @Autowired PlatformTenantRepository tenants;
     @Autowired ConfigurationAssistantTemplate template;
+    @Autowired AuthoringProperties fleet;
     @Autowired ObjectMapper mapper;
     @Autowired EntityManager entities;
     AuthoringProperties settings;
@@ -63,6 +65,30 @@ class ManagedAssistantBootstrapIntegrationTest {
         settings.setCustomerId(owner.customerId()); settings.setTenantId(owner.tenantId());
     }
     @AfterEach void clearAuthentication() { PlatformTestSecurity.clearAuthentication(); }
+
+    @Test void fleetTemplatePublishesAnEmbeddedAutonomousTeamWithNormalPrivateAuthority() throws Exception {
+        fleet.setCustomerId(settings.getCustomerId());
+        fleet.setTenantId(settings.getTenantId());
+        try {
+            service.createManagedConfigurationAssistant("staging", fleet, template);
+            var brain = deployments.findById(fleet.getDeploymentId()).orElseThrow();
+            var published = service.publishDraft(brain.getActiveDraftId());
+            var version = versions.findById(published.id()).orElseThrow();
+            var workflow = mapper.readTree(version.getBehaviorConfigJson()).path("workflowAssistance");
+            var provider = mapper.readTree(version.getProviderConfigJson());
+            var security = mapper.readTree(version.getSecurityConfigJson());
+            assertThat(ConnectorPlacement.from(provider)).isEqualTo(ConnectorPlacement.EMBEDDED);
+            assertThat(provider.path("aiStateStorageMode").asText()).isEqualTo("MANAGED_POSTGRES");
+            assertThat(security.path("publicRuntimeBootstrapEnabled").asBoolean(true)).isFalse();
+            assertThat(ManagedDeploymentProfileCatalog.connectorApiKeyEnabled(security)).isTrue();
+            assertThat(workflow.at("/compiled/goal/enabled").asBoolean()).isTrue();
+            assertThat(workflow.at("/compiled/managedTeam/version").asInt()).isEqualTo(1);
+            assertThat(workflow.at("/compiled/profiles").size()).isGreaterThan(1);
+        } finally {
+            fleet.setCustomerId("loomai-internal");
+            fleet.setTenantId("loomai-platform");
+        }
+    }
 
     @Test void newInternalAssistantSeedsOnlyTheGenerationBudgetWithItsExistingModelAndAuthority() throws Exception {
         service.createManagedConfigurationAssistant("staging", settings, template);

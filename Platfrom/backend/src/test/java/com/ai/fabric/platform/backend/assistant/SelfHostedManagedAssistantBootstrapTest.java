@@ -55,6 +55,69 @@ class SelfHostedManagedAssistantBootstrapTest {
     }
     @AfterEach void clear() { PlatformTestSecurity.clearAuthentication(); }
 
+    private SelfHostedManagedAssistantBootstrap hosted() {
+        settings.setDeploymentId("dep-00ab1234");
+        settings.setFleetTargetId("dtp-fleet-staging");
+        settings.setCustomerId("loomai-internal");
+        settings.setTenantId("loomai-platform");
+        brain.setId(settings.getDeploymentId());
+        brain.setCustomerId(settings.getCustomerId());
+        brain.setTenantId(settings.getTenantId());
+        release.setDeploymentId(brain.getId());
+        release.setTargetProfileId(settings.getFleetTargetId());
+        version.setDeploymentId(brain.getId());
+        var target = new DeploymentTargetProfileEntity();
+        target.setId(settings.getFleetTargetId());
+        target.setSourceStrategy("IMAGE_SOURCE");
+        target.setEnvironmentName("staging");
+        target.setProviderType(DeploymentProviderType.COOLIFY);
+        target.setResourceDefaultsJson("{\"allowEmbeddedConnector\":true,\"runtimeDatabaseMode\":\"COOLIFY_POSTGRES\"}");
+        when(targets.requireActiveProfile(target.getId())).thenReturn(target);
+        return create(InstallationProperties.Mode.SAAS, "https://platform.example.test");
+    }
+
+    @Test void fleetBrainUsesNormalRuntimeAndIsolatedCallbackWithNoAdoptionOrLegacyWallet() {
+        var hosted = hosted();
+        PlatformTestSecurity.authenticateAsPlatformAdmin();
+        var summary = mock(DeploymentSummary.class);
+        when(summary.id()).thenReturn(brain.getId());
+        when(deploymentService.createManagedConfigurationAssistant("staging", settings, template)).thenReturn(summary);
+        when(deployments.findById(brain.getId())).thenReturn(Optional.of(brain));
+        hosted.installFleetDraft(new SelfHostedManagedAssistantBootstrap.Install(release.getTargetProfileId()), "staging");
+        verify(secrets).upsertManagedSecret(eq("AUTHORING_TOOLS_DEP_00AB1234"), anyString(), anyMap());
+        when(secrets.resolveSecret(settings.getApiKeySecretRef())).thenReturn("test-tool-key");
+        ownedKey("DEPLOYMENT_OVERRIDE", "DEPLOYMENT", "REQUIRE_OVERRIDE", false);
+        assertThat(hosted.environment(brain, version, release))
+            .containsEntry("LOOMAI_CONFIGURATION_ASSISTANT_TOOL_KEY", "test-tool-key")
+            .containsEntry("LOOMAI_CONFIGURATION_ASSISTANT_PROTECT_HISTORY", "true")
+            .doesNotContainKeys("SPRING_PROFILES_ACTIVE", "LOOMAI_CONFIGURATION_ASSISTANT_ALLOW_PRIVATE_HTTP");
+        var runtime = mock(ManagedAssistantRuntime.class, CALLS_REAL_METHODS);
+        ReflectionTestUtils.setField(runtime, "properties", settings);
+        ReflectionTestUtils.setField(runtime, "localBootstrap", provider(hosted));
+        assertThat(runtime.matches(brain)).isFalse();
+        assertThat(runtime.spendingTarget(brain.getId(), release.getTargetProfileId())).isEmpty();
+        assertThatThrownBy(() -> runtime.install(null)).hasMessageContaining("409");
+    }
+
+    @Test void hostedInstallationRejectsWrongTargetOrEnvironmentInsecureCallbackAndAdoptedService() {
+        var hosted = hosted();
+        var request = new SelfHostedManagedAssistantBootstrap.Install(release.getTargetProfileId());
+        assertThatThrownBy(() -> hosted.installFleetDraft(request, "staging")).hasMessageContaining("403");
+        PlatformTestSecurity.authenticateAsPlatformAdmin();
+        assertThatThrownBy(() -> hosted.installFleetDraft(request, "production")).hasMessageContaining("409");
+        assertThatThrownBy(() -> hosted.installFleetDraft(new SelfHostedManagedAssistantBootstrap.Install("other"), "staging"))
+            .hasMessageContaining("409");
+        assertThatThrownBy(() -> create(InstallationProperties.Mode.SAAS, "http://platform-api:8080")
+            .installFleetDraft(request, "staging")).hasMessageContaining("409");
+        var adopted = new DeploymentProviderResourceHandleEntity();
+        adopted.setResourceKind(PreservedExternalBindingKinds.MANAGED_ASSISTANT);
+        when(handles.findByDeploymentIdOrderByUpdatedAtDesc(brain.getId())).thenReturn(List.of(adopted));
+        assertThatThrownBy(() -> hosted.usesLocalLifecycle(brain)).hasMessageContaining("409");
+        settings.setManagedReleaseId("rel-old");
+        assertThatThrownBy(() -> hosted.installFleetDraft(request, "staging")).hasMessageContaining("409");
+        verifyNoInteractions(deploymentService, managedRuntime, secrets, providerSecrets);
+    }
+
     @Test void freshInstallCreatesTheTemplateDraftAndLocalCallbackKeyButNeverInventsDeploymentOrFundingEvidence() {
         PlatformTestSecurity.authenticateAsPlatformAdmin();
         var summary = mock(DeploymentSummary.class); when(summary.id()).thenReturn(brain.getId());
